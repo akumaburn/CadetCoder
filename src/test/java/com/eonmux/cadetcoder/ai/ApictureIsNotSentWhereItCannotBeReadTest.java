@@ -2,6 +2,7 @@ package com.eonmux.cadetcoder.ai;
 
 import com.eonmux.cadetcoder.net.ImageMediaTypes;
 import com.eonmux.cadetcoder.net.LLMBackend;
+import com.eonmux.cadetcoder.test.PinnedCatalog;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -14,6 +15,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static com.eonmux.cadetcoder.test.PinnedCatalog.model;
+import static com.eonmux.cadetcoder.test.PinnedCatalog.provider;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -96,11 +99,16 @@ public class ApictureIsNotSentWhereItCannotBeReadTest {
     void amodelThatDoesNotReadPicturesLosesItEvenOnAwireThatCouldCarryIt() {
         // Support is per model, not per provider: the same OpenAI account serves models that read
         // a picture and models that answer 400 for one.
-        PromptData fitted = ImageChannel.fit(withPicture, TAKES_IMAGES, "openai", "gpt-3.5-turbo");
+        try (PinnedCatalog catalog = PinnedCatalog.of(Map.of("openai", provider(
+                model("gpt-3.5-turbo", false), model("gpt-4o", true))))) {
+            PromptData fitted = ImageChannel.fit(withPicture, TAKES_IMAGES, "openai",
+                                                 "gpt-3.5-turbo");
 
-        assertThat(fitted.hasImages()).isFalse();
-        assertThat(fitted.getUserPrompt()).isEqualTo("what is this");
-        assertThat(ImageChannel.modelReadsImages("openai", "gpt-3.5-turbo")).isFalse();
+            assertThat(fitted.hasImages()).isFalse();
+            assertThat(fitted.getUserPrompt()).isEqualTo("what is this");
+            assertThat(ImageChannel.modelReadsImages("openai", "gpt-3.5-turbo")).isFalse();
+            assertThat(ImageChannel.modelReadsImages("openai", "gpt-4o")).isTrue();
+        }
     }
 
     @Test

@@ -7,25 +7,23 @@ import com.eonmux.cadetcoder.ai.catalog.ProviderModelListing;
 import com.eonmux.cadetcoder.ai.providers.ProviderConnector;
 import com.eonmux.cadetcoder.ai.providers.ProviderRegistry;
 import com.eonmux.cadetcoder.config.ConfigManager;
+import com.eonmux.cadetcoder.test.PinnedCatalog;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
-import org.mockito.Mockito;
 
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static com.eonmux.cadetcoder.test.PinnedCatalog.provider;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.spy;
 
 /**
  * A GLM connector offers the models its platform says the key may call.
@@ -80,7 +78,7 @@ public class AplanListsTheModelsItCoversTest {
     public void withAKeyThePlatformsListDecidesAndTheCatalogDescribes() {
         keys().put(PLAN, "0f1e2d3c4b5a69788796a5b4c3d2e1f0.Ab12Cd34Ef56Gh78");
 
-        try (MockedStatic<ModelCatalog> catalog = catalogOf(Map.of(
+        try (PinnedCatalog catalog = PinnedCatalog.of(Map.of(
                      PLAN, provider(model("glm-4.7", "GLM-4.7", 204_800)),
                      "zai", provider(model("glm-5.1", "GLM-5.1", 200_000))));
              MockedStatic<ProviderModelListing> listing = listingOf("glm-5.1", "glm-4.7", "glm-9")) {
@@ -105,7 +103,7 @@ public class AplanListsTheModelsItCoversTest {
     public void withoutAKeyThePlatformIsNotAskedAndTheCatalogAnswers() {
         keys().remove(PLAN);
 
-        try (MockedStatic<ModelCatalog> catalog = catalogOf(Map.of(
+        try (PinnedCatalog catalog = PinnedCatalog.of(Map.of(
                      PLAN, provider(model("glm-4.7", "GLM-4.7", 204_800))));
              MockedStatic<ProviderModelListing> listing = listingOf("glm-5.1")) {
 
@@ -122,7 +120,7 @@ public class AplanListsTheModelsItCoversTest {
 
     @Test
     public void aPlansModelIsDescribedByItsPlatformsEntryWhereverItIsLookedUp() {
-        try (MockedStatic<ModelCatalog> catalog = catalogOf(Map.of(
+        try (PinnedCatalog catalog = PinnedCatalog.of(Map.of(
                      PLAN, provider(model("glm-4.7", "GLM-4.7", 204_800)),
                      "zai", provider(model("glm-5.1", "GLM-5.1", 200_000))))) {
 
@@ -146,7 +144,7 @@ public class AplanListsTheModelsItCoversTest {
         cost.setInput(1.4);
         described.setCost(cost);
 
-        try (MockedStatic<ModelCatalog> catalog = catalogOf(Map.of(PLAN, provider(described)));
+        try (PinnedCatalog catalog = PinnedCatalog.of(Map.of(PLAN, provider(described)));
              MockedStatic<ProviderModelListing> listing = listingOf("GLM-5.1")) {
 
             ModelsDevModel offered = ConnectorSupport.models(connector).get(0);
@@ -163,7 +161,7 @@ public class AplanListsTheModelsItCoversTest {
 
     @Test
     public void aRelatedEntryIsFoundWhateverTheLetterCase() {
-        try (MockedStatic<ModelCatalog> catalog = catalogOf(Map.of(
+        try (PinnedCatalog catalog = PinnedCatalog.of(Map.of(
                      PLAN, provider(model("glm-4.7", "GLM-4.7", 204_800)),
                      "zai", provider(model("glm-5.1", "GLM-5.1", 200_000))))) {
 
@@ -180,7 +178,7 @@ public class AplanListsTheModelsItCoversTest {
         // the catalog and only a list of the one connector asks the platform.
         keys().put(PLAN, "0f1e2d3c4b5a69788796a5b4c3d2e1f0.Ab12Cd34Ef56Gh78");
 
-        try (MockedStatic<ModelCatalog> catalog = catalogOf(Map.of(
+        try (PinnedCatalog catalog = PinnedCatalog.of(Map.of(
                      PLAN, provider(model("glm-4.7", "GLM-4.7", 204_800))));
              MockedStatic<ProviderModelListing> listing = listingOf("glm-5.1")) {
 
@@ -195,21 +193,6 @@ public class AplanListsTheModelsItCoversTest {
 
     // ------------------------------------------------------------------ fixtures
 
-    /** Replaces the catalog with one holding exactly these providers. */
-    private static MockedStatic<ModelCatalog> catalogOf(Map<String, ModelsDevProvider> providers) {
-        ModelCatalog real = ModelCatalog.getInstance();
-        ModelCatalog fake = spy(real);
-        Map<String, ModelsDevProvider> keyed = new LinkedHashMap<>();
-        providers.forEach((id, p) -> {
-            p.setId(id);
-            keyed.put(id, p);
-        });
-        doReturn(keyed).when(fake).getProviders();
-        MockedStatic<ModelCatalog> mock = mockStatic(ModelCatalog.class, Mockito.CALLS_REAL_METHODS);
-        mock.when(ModelCatalog::getInstance).thenReturn(fake);
-        return mock;
-    }
-
     /** Has every provider answer its model list with these ids. */
     private static MockedStatic<ProviderModelListing> listingOf(String... ids) {
         MockedStatic<ProviderModelListing> mock = mockStatic(ProviderModelListing.class);
@@ -218,16 +201,6 @@ public class AplanListsTheModelsItCoversTest {
                                                    any(), any()))
             .thenReturn(java.util.Arrays.stream(ids).map(id -> model(id, id, 0)).toList());
         return mock;
-    }
-
-    private static ModelsDevProvider provider(ModelsDevModel... models) {
-        ModelsDevProvider provider = new ModelsDevProvider();
-        Map<String, ModelsDevModel> byId = new LinkedHashMap<>();
-        for (ModelsDevModel m : models) {
-            byId.put(m.getId(), m);
-        }
-        provider.setModels(byId);
-        return provider;
     }
 
     private static ModelsDevModel model(String id, String name, long context) {

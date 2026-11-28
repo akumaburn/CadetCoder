@@ -6,6 +6,7 @@ import com.eonmux.cadetcoder.net.ImageMediaTypes;
 import com.eonmux.cadetcoder.net.LLMBackend;
 import com.eonmux.cadetcoder.net.OpenAIBackend;
 import com.eonmux.cadetcoder.session.SessionManager;
+import com.eonmux.cadetcoder.test.PinnedCatalog;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -21,6 +22,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static com.eonmux.cadetcoder.test.PinnedCatalog.model;
+import static com.eonmux.cadetcoder.test.PinnedCatalog.provider;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
@@ -155,7 +158,9 @@ class ApictureIsSpentOnlyWhenItWasSentTest {
     void acustomEndpointIsNotOpenAiJustBecauseItSpeaksTheSameProtocol() {
         System.setProperty("cadet.test.mode", "true");
 
-        try (MockedStatic<ConfigManager> configs = mockStatic(ConfigManager.class);
+        try (PinnedCatalog catalog = PinnedCatalog.of(Map.of(
+                     "openai", provider(model("gpt-3.5-turbo", false))));
+             MockedStatic<ConfigManager> configs = mockStatic(ConfigManager.class);
              MockedConstruction<OpenAIBackend> backends = mockConstruction(
                      OpenAIBackend.class, (wire, context) ->
                              when(wire.imageMediaTypes())
