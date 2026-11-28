@@ -120,7 +120,7 @@ public class TranscriptCompactorTest {
 
     /** A transcript past the trigger that still fits the budget: twenty entries, 90% of it. */
     private static List<String> transcriptPastTheTriggerThatFits() {
-        int          perEntry   = (int) (TranscriptCompactor.effectiveBudgetTokens() * 0.9 / 20);
+        int          perEntry   = (int) (com.eonmux.cadetcoder.ai.PromptBudget.tokens() * 0.9 / 20);
         List<String> transcript = new ArrayList<>();
         for (int i = 0; i < 20; i++) {
             transcript.add(textOfAbout(perEntry));
@@ -258,7 +258,7 @@ public class TranscriptCompactorTest {
      */
     @Test
     public void afoldLeavesRoomForTheSystemPromptItWasMeasuredWith() {
-        int    budget = TranscriptCompactor.effectiveBudgetTokens();
+        int    budget = com.eonmux.cadetcoder.ai.PromptBudget.tokens();
         String system = textOfAbout((int) (budget * SYSTEM_SHARE));
 
         // A tail whose entries come to about the old limit -- the target measured against the
@@ -403,62 +403,174 @@ public class TranscriptCompactorTest {
                 .startsWith("Start a new session");
     }
 
-    @Test
-    public void theBudgetLeavesRoomForTheResponse() {
-        // The window is what the model accepts in total; the generation limit comes out of it.
-        int budget = TranscriptCompactor.effectiveBudgetTokens();
-
-        assertThat(budget).isLessThan(com.eonmux.cadetcoder.ai.ContextWindow.tokens());
-        assertThat(budget).isGreaterThanOrEqualTo(TranscriptCompactor.MINIMUM_BUDGET_TOKENS);
-    }
-
-    @Test
-    public void roomIsHeldBackEvenWhenNoCeilingWasAsked() {
-        // ai.maxTokens is zero by default, meaning no ceiling is sent. Reading that number here
-        // would reserve nothing and let the prompt grow into the whole window, leaving the model
-        // no room to answer in.
-        int original = ConfigManager.getInstance().getConfig().getAi().getMaxTokens();
-        try {
-            ConfigManager.getInstance().getConfig().getAi().setMaxTokens(0);
-
-            assertThat(TranscriptCompactor.replyReserveTokens(4096)).isPositive();
-        } finally {
-            ConfigManager.getInstance().getConfig().getAi().setMaxTokens(original);
-        }
-    }
-
-    @Test
-    public void theReserveNeverClaimsMoreThanHalfTheWindow() {
-        // A model whose published output limit is its whole context would otherwise leave the
-        // prompt nothing but the floor.
-        int original = ConfigManager.getInstance().getConfig().getAi().getMaxTokens();
-        try {
-            ConfigManager.getInstance().getConfig().getAi().setMaxTokens(1_000_000);
-
-            assertThat(TranscriptCompactor.replyReserveTokens(4096)).isEqualTo(2048);
-        } finally {
-            ConfigManager.getInstance().getConfig().getAi().setMaxTokens(original);
-        }
-    }
-
-    @Test
-    public void aCeilingSomebodyAskedForIsTheReserve() {
-        int original = ConfigManager.getInstance().getConfig().getAi().getMaxTokens();
-        try {
-            ConfigManager.getInstance().getConfig().getAi().setMaxTokens(512);
-
-            assertThat(TranscriptCompactor.replyReserveTokens(100_000)).isEqualTo(512);
-        } finally {
-            ConfigManager.getInstance().getConfig().getAi().setMaxTokens(original);
-        }
-    }
-
     /** The harness compacts at the same size, so both loops agree on when a prompt is too big. */
     @Test
     public void theTriggerIsItsShareOfTheBudget() {
         settings.setTrigger(0.5);
 
         assertThat(TranscriptCompactor.triggerTokens())
-                .isEqualTo((long) (0.5 * TranscriptCompactor.effectiveBudgetTokens()));
+                .isEqualTo((long) (0.5 * com.eonmux.cadetcoder.ai.PromptBudget.tokens()));
+    }
+    /** A restored session's opening, the run's request and reply, then many large steps. */
+    private static List<String> aRunInARestoredSession(int sessionEntries, int steps) {
+        List<String> transcript = new ArrayList<>();
+        transcript.add("System: [Resumed session. The conversation so far follows.]");
+        for (int i = 0; i < sessionEntries; i++) {
+            transcript.add("AI: restored " + i + " " + "r".repeat(200));
+        }
+        transcript.add("System: [End of the resumed conversation. What follows is new.]");
+        transcript.add("User request: rename the parser's entry point");
+        transcript.add("LLM: ACTION_START read Parser.java ACTION_END");
+        for (int i = 0; i < steps; i++) {
+            transcript.add("System: step " + i + " " + "x".repeat(2_000));
+        }
+        return transcript;
+    }
+
+    /**
+     * A fold in a restored session keeps the task of the run it belongs to.
+     *
+     * <p><b>The defect</b>: the head was counted from the start of the transcript, which in a
+     * restored session is the restored conversation. The head kept the oldest restored entries, the
+     * run's request sat in the middle, and the fold gave it up. The model went on with the end of
+     * the work and no statement of what the work was for. The line that closes the restored
+     * conversation went with it, so the run's own steps read as more of the old session.</p>
+     */
+    @Test
+    public void afoldInArestoredSessionKeepsTheRunsRequest() {
+        settings.setKeepHeadEntries(6);
+        settings.setKeepTailEntries(9);
+        List<String> transcript = aRunInARestoredSession(12, 40);
+        int          session    = 14;
+
+        String summary = TranscriptCompactor.forRun(session, session)
+                                            .compactIfNeeded(transcript, "system", true);
+
+        assertThat(summary).isNotNull().contains("folded");
+        assertThat(transcript)
+                .as("the request, the reply to it, and the line that ends the restored conversation")
+                .containsSubsequence("System: [End of the resumed conversation. What follows is new.]",
+                                     "User request: rename the parser's entry point",
+                                     "LLM: ACTION_START read Parser.java ACTION_END");
+        assertThat(transcript.get(transcript.size() - 1)).startsWith("System: step 39 ");
+    }
+
+    /** The compactor follows the run's opening as one fold after another moves it. */
+    @Test
+    public void everyLaterFoldStillKeepsTheRunsRequest() {
+        settings.setKeepHeadEntries(6);
+        settings.setKeepTailEntries(9);
+        List<String>        transcript = aRunInARestoredSession(12, 40);
+        TranscriptCompactor compactor  = TranscriptCompactor.forRun(14, 14);
+        assertThat(compactor.compactIfNeeded(transcript, "system", true)).isNotNull();
+
+        for (int i = 40; i < 80; i++) {
+            transcript.add("System: step " + i + " " + "x".repeat(2_000));
+        }
+        assertThat(compactor.compactIfNeeded(transcript, "system", true)).isNotNull();
+
+        assertThat(compactor.compactions()).isEqualTo(2);
+        assertThat(transcript).contains("User request: rename the parser's entry point",
+                                        "LLM: ACTION_START read Parser.java ACTION_END");
+    }
+
+    /** A head of nothing gives up the cache's prefix, not the task. */
+    @Test
+    public void aheadOfNothingStillKeepsTheTurnThatOpenedTheRun() {
+        settings.setKeepHeadEntries(0);
+        settings.setKeepTailEntries(3);
+        List<String> transcript = new ArrayList<>();
+        transcript.add("User request: make the build pass");
+        transcript.add("LLM: ACTION_START run mvn ACTION_END");
+        transcript.addAll(longTranscript(30));
+
+        assertThat(TranscriptCompactor.forRun(0, 0).compactIfNeeded(transcript, "system", true))
+                .as("the run has to have been folded for the case to say anything")
+                .isNotNull()
+                .contains("folded");
+        assertThat(transcript.get(0)).isEqualTo("User request: make the build pass");
+        assertThat(transcript.get(1)).isEqualTo("LLM: ACTION_START run mvn ACTION_END");
+    }
+
+    /**
+     * The count a marker states is of everything it stands for, across folds.
+     *
+     * <p>A second fold gives up the first fold's marker with the rest. Counted as one entry, the
+     * new marker said a handful of steps were left out when dozens were.</p>
+     */
+    @Test
+    public void amarkerCountsWhatEarlierFoldsLeftOutToo() {
+        settings.setKeepHeadEntries(2);
+        settings.setKeepTailEntries(4);
+        List<String>        transcript = longTranscript(30);
+        TranscriptCompactor compactor  = new TranscriptCompactor();
+        compactor.compactIfNeeded(transcript, "system", true);
+        transcript.addAll(longTranscript(30));
+        compactor.compactIfNeeded(transcript, "system", true);
+
+        java.util.regex.Pattern counted = java.util.regex.Pattern.compile("^System: \\[(\\d+) earlier");
+        int stated = 0;
+        int shown  = 0;
+        for (String entry : transcript) {
+            java.util.regex.Matcher marker = counted.matcher(entry);
+            if (marker.find()) {
+                stated += Integer.parseInt(marker.group(1));
+            } else {
+                shown++;
+            }
+        }
+        assertThat(compactor.compactions()).isEqualTo(2);
+        assertThat(stated + shown)
+                .as("every entry the run wrote is either shown or counted by a marker")
+                .isEqualTo(60);
+    }
+    /**
+     * A turn a step sent of its own is kept, wherever in the run it came.
+     *
+     * <p>A chat opened without a request asks for one first, so the request arrives turns after
+     * the run began, past the run's first turn.</p>
+     */
+    @Test
+    public void entriesKeptOnTheWayAreKeptByEveryFold() {
+        settings.setKeepHeadEntries(2);
+        settings.setKeepTailEntries(3);
+        List<String> transcript = longTranscript(10);
+        transcript.add("User request: tidy the imports");
+        transcript.add("LLM: ACTION_START read Main.java ACTION_END");
+        TranscriptCompactor compactor = TranscriptCompactor.forRun(0, 0);
+        compactor.keepEntries(10, 12);
+        transcript.addAll(longTranscript(30));
+
+        assertThat(compactor.compactIfNeeded(transcript, "system", true)).isNotNull();
+        transcript.addAll(longTranscript(30));
+        assertThat(compactor.compactIfNeeded(transcript, "system", true)).isNotNull();
+
+        assertThat(transcript).containsSubsequence("User request: tidy the imports",
+                                                   "LLM: ACTION_START read Main.java ACTION_END");
+    }
+
+    /**
+     * The turn being answered is kept whole, not only its newest entry.
+     *
+     * <p>A message the person sent while the step ran follows the step's prompt. Keeping only the
+     * newest entry kept the message and could give up the prompt it was sent beside.</p>
+     */
+    @Test
+    public void theTurnBeingAnsweredIsKeptWhole() {
+        settings.setKeepHeadEntries(2);
+        settings.setKeepTailEntries(3);
+        List<String> transcript = longTranscript(40);
+        int          turnFrom   = transcript.size();
+        transcript.add("System: the step's output " + "o".repeat(2_000));
+        transcript.add("Next prompt: decide the next step " + "p".repeat(2_000));
+        transcript.add("User: also keep the old name as an alias");
+
+        new TranscriptCompactor().compactIfNeeded(transcript, "system", true, turnFrom);
+
+        assertThat(transcript.subList(transcript.size() - 3, transcript.size()))
+                .satisfiesExactly(
+                        entry -> assertThat(entry).startsWith("System: the step's output "),
+                        entry -> assertThat(entry).startsWith("Next prompt: decide the next step "),
+                        entry -> assertThat(entry).isEqualTo("User: also keep the old name as an alias"));
     }
 }

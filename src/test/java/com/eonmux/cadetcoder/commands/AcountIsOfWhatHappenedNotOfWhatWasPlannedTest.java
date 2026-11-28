@@ -75,7 +75,7 @@ class AcountIsOfWhatHappenedNotOfWhatWasPlannedTest {
      */
     private static List<String> aLongRun() {
         int          entry      = 2_000;
-        int          needed     = TranscriptCompactor.effectiveBudgetTokens() * 3;
+        int          needed     = com.eonmux.cadetcoder.ai.PromptBudget.tokens() * 3;
         int          entries    = Math.max(60, needed / TokenEstimator.estimate("x".repeat(entry)));
         List<String> transcript = new ArrayList<>();
         for (int i = 0; i < entries; i++) {

@@ -65,6 +65,10 @@ public class PromptBuilder implements Comparable<PromptBuilder> {
 
     private final String              commandType;
     private final List<String>        codeFiles;
+    /** Each code file's block as it goes in the prompt, by name, for files the line cut left whole. */
+    private final Map<String, String> wholeCodeFiles = new HashMap<>();
+    /** The names of every code file added. */
+    private final Set<String>         codeFileNames  = new HashSet<>();
     private final List<String>        contextFiles;
     private final Map<String, Object> parameters;
     private final List<String> userDialogues   = new GapList<>();
@@ -91,9 +95,9 @@ public class PromptBuilder implements Comparable<PromptBuilder> {
         this.codeFiles    = new ArrayList<>();
         this.contextFiles = new ArrayList<>();
         this.parameters   = new HashMap<>();
-        // The INPUT budget, not the completion limit. These were the same field, so the space
-        // available for a prompt was whatever max_tokens happened to be.
-        this.tokenBudget  = ContextWindow.tokens();
+        // The INPUT budget: the window less the room the reply needs, which is what every loop
+        // measures its prompt against.
+        this.tokenBudget  = PromptBudget.tokens();
         // Use configured template
         String chatTemplateName = ConfigManager.getInstance().getConfig().getAi().getChatTemplate();
         this.template = mapChatTemplateToEnum(chatTemplateName);
@@ -138,8 +142,37 @@ public class PromptBuilder implements Comparable<PromptBuilder> {
      * @return This PromptBuilder for chaining
      */
     public PromptBuilder addCodeFile(String filename, String content) {
-        codeFiles.add(formatCodeFile(filename, content));
+        String formatted = formatCodeFile(filename, content);
+        codeFiles.add(formatted);
+        codeFileNames.add(filename);
+        if (content == null || withinLineAllowance(filename, content).equals(content)) {
+            wholeCodeFiles.put(filename, formatted);
+        }
         return this;
+    }
+
+    /**
+     * @param filename a file's name as it was added
+     * @return whether a code file of that name was added
+     */
+    public boolean hasCodeFile(String filename) {
+        return codeFileNames.contains(filename);
+    }
+
+    /**
+     * Whether a prompt this builder made shows a code file whole.
+     *
+     * <p>A file can lose its end twice: to the line allowance when it is added, and to the budget
+     * when the prompt is cut. A model shown part of a file has not read it in the sense an edit
+     * needs, so a caller that records what the model has seen asks this of the prompt it sent.</p>
+     *
+     * @param filename the file's name as it was added
+     * @param prompt   the user prompt that was built
+     * @return whether the whole file is in {@code prompt}
+     */
+    public boolean showsWhole(String filename, String prompt) {
+        String formatted = wholeCodeFiles.get(filename);
+        return formatted != null && prompt != null && prompt.contains(formatted);
     }
 
     /**
@@ -224,10 +257,10 @@ public class PromptBuilder implements Comparable<PromptBuilder> {
     }
 
     /**
-     * Sets the token budget for the prompt
+     * Sets the token budget for the whole prompt, the system half included.
      *
-     * @param tokenBudget The token budget
-     * @return This PromptBuilder for chaining
+     * @param tokenBudget the budget in tokens
+     * @return this builder, for chaining
      */
     public PromptBuilder setTokenBudget(int tokenBudget) {
         this.tokenBudget = tokenBudget;
@@ -235,28 +268,21 @@ public class PromptBuilder implements Comparable<PromptBuilder> {
     }
 
     /**
-     * Builds the complete prompt for AI processing.
+     * Builds the user prompt for a request, cut to the budget.
      *
-     * @param editRequest The edit request text
-     * @param snippets    Relevant code snippets
-     * @param fileContent The content of the target file
-     * @param config      The configuration settings
-     * @return The complete prompt
+     * <p>The request, the project context and the code files come first, and {@code details} last.
+     * The cut takes the end, so the details are what is given up first.</p>
+     *
+     * @param request what was asked for
+     * @param details further context, such as search results; may be {@code null} or empty
+     * @return the user prompt
      */
-    public String buildPrompt(String editRequest, List<String> snippets, String fileContent, Configuration config) {
-        String systemPrompt = buildSystemPrompt();
-        String userPrompt   = buildUserPrompt(editRequest);
-
-        // Append additional context details to the user prompt.
-        if (fileContent != null && !fileContent.isEmpty()) {
-            userPrompt += "\nCONTEXT DETAILS:\n" + fileContent;
+    public String buildPrompt(String request, String details) {
+        String userPrompt = buildUserPrompt(request);
+        if (details != null && !details.isEmpty()) {
+            userPrompt += "\nCONTEXT DETAILS:\n" + details;
         }
-
-        // Manage token budget
-        userPrompt = truncateToTokenBudget(userPrompt);
-
-        // Return the built prompt
-        return userPrompt;
+        return truncateToTokenBudget(userPrompt, opening(request).length());
     }
 
     /**
@@ -275,15 +301,16 @@ public class PromptBuilder implements Comparable<PromptBuilder> {
     }
 
     /**
-     * Builds the user prompt with code files and context
+     * The start of the user prompt: what kind of help is asked for, and the request itself.
      *
-     * @return The user prompt
+     * <p>A cut to the budget never goes into it. Without the request the prompt asks the model
+     * for nothing, and a reply to nothing is not a smaller failure than a refusal.</p>
+     *
+     * @param request what was asked for
+     * @return the opening, ending in a blank line
      */
-    public String buildUserPrompt(String request) {
-        StringBuilder prompt = new StringBuilder();
-
-        // Add command-specific instructions
-        prompt.append("I need help with the following code ");
+    private String opening(String request) {
+        StringBuilder prompt = new StringBuilder("I need help with the following code ");
         switch (commandType) {
             case "analyze":
                 prompt.append("analysis. Please analyze the structure, quality, and potential issues.");
@@ -303,7 +330,17 @@ public class PromptBuilder implements Comparable<PromptBuilder> {
         }
         prompt.append("\n\n");
 
-        prompt.append(request).append("\n\n");
+        prompt.append(request == null ? "" : request).append("\n\n");
+        return prompt.toString();
+    }
+
+    /**
+     * Builds the user prompt with code files and context
+     *
+     * @return The user prompt
+     */
+    public String buildUserPrompt(String request) {
+        StringBuilder prompt = new StringBuilder(opening(request));
 
         // Where the work stands, when the user asked to be told; a few lines, so it goes before
         // anything that can be crowded out.
@@ -334,12 +371,6 @@ public class PromptBuilder implements Comparable<PromptBuilder> {
     }
 
     /**
-     * Truncates the prompt to fit within the token budget
-     *
-     * @param prompt The prompt to truncate
-     * @return The truncated prompt
-     */
-    /**
      * Share of the prompt budget the project context may occupy.
      *
      * <p>{@code CADET.md} is background, and the code the user asked about is the subject. Because
@@ -349,9 +380,6 @@ public class PromptBuilder implements Comparable<PromptBuilder> {
      * the size of the whole budget is not hypothetical: this repository's own reached it.</p>
      */
     private static final double PROJECT_CONTEXT_BUDGET_SHARE = 0.25;
-
-    /** Tokens held back from the budget for the system prompt and the model's reply. */
-    private static final int RESERVED_TOKENS = 500;
 
     /**
      * Trims the project context to its share of the budget.
@@ -363,8 +391,7 @@ public class PromptBuilder implements Comparable<PromptBuilder> {
         if (context == null || context.isEmpty()) {
             return "";
         }
-        int allowance = (int) (PromptSize.charsFor(tokenBudget - RESERVED_TOKENS)
-                               * PROJECT_CONTEXT_BUDGET_SHARE);
+        int allowance = (int) (PromptSize.charsFor(userTokens()) * PROJECT_CONTEXT_BUDGET_SHARE);
         if (allowance <= 0 || context.length() <= allowance) {
             return context;
         }
@@ -372,16 +399,41 @@ public class PromptBuilder implements Comparable<PromptBuilder> {
                + "\n\n[Project context trimmed here to leave room for the code; see CADET.md for the rest.]";
     }
 
-    private String truncateToTokenBudget(String prompt) {
-        int availableTokens = tokenBudget - RESERVED_TOKENS;
+    /**
+     * The tokens the user half of the prompt may spend.
+     *
+     * <p>The budget is for the whole request, and the system half is sent with the principles in
+     * front of it. A fixed 500 tokens used to stand in for both the system half and the reply. The
+     * principles alone are larger than that, and the reply could be thousands of tokens, so a prompt
+     * cut to fit was still too big to send.</p>
+     *
+     * @return the allowance, never below none
+     */
+    private int userTokens() {
+        return Math.max(0, tokenBudget - PromptSize.tokens(SystemPromptProvider.compose(
+                buildSystemPrompt())));
+    }
+
+    /**
+     * Cuts the user prompt's end off when the whole prompt would not fit the budget.
+     *
+     * <p>The opening, which holds the request, always stays. A prompt whose opening alone is over
+     * the budget is sent as it is, and the provider's refusal says so.</p>
+     *
+     * @param prompt the user prompt
+     * @param keep   how many leading characters stay whatever the budget
+     * @return the prompt, or its leading part with a line that says it was cut
+     */
+    private String truncateToTokenBudget(String prompt, int keep) {
+        int availableTokens = userTokens();
 
         if (PromptSize.tokens(prompt) <= availableTokens) {
             return prompt;
         }
 
-        // An exhausted budget (tokenBudget < RESERVED_TOKENS) yields a zero-length allowance, so
-        // the result is the marker alone rather than a StringIndexOutOfBoundsException.
-        int targetLength = PromptSize.charsFor(availableTokens);
+        // An exhausted budget yields a zero-length allowance, so the result is the marker alone
+        // rather than a StringIndexOutOfBoundsException.
+        int targetLength = Math.max(PromptSize.charsFor(availableTokens), keep);
         if (targetLength < prompt.length()) {
             return prompt.substring(0, targetLength) + "\n\n[Content truncated to fit token budget]";
         }
@@ -394,18 +446,8 @@ public class PromptBuilder implements Comparable<PromptBuilder> {
      *
      * @return The complete prompt
      */
-    public PromptData buildCompletePromptData() { // Renamed to return PromptData
-        String systemPrompt = buildSystemPrompt();
-        String userPrompt   = buildUserPrompt("");
-
-        // Manage token budget
-        userPrompt = truncateToTokenBudget(userPrompt);
-
-        // Get chat template from configuration
-        Configuration config           = ConfigManager.getInstance().getConfig();
-        String        chatTemplateName = config.getAi().getChatTemplate();
-
-        return new PromptData(systemPrompt, userPrompt, this.template, chatTemplateName);
+    public PromptData buildCompletePromptData() {
+        return buildCompletePromptData("");
     }
 
     /**
@@ -415,10 +457,8 @@ public class PromptBuilder implements Comparable<PromptBuilder> {
      */
     public PromptData buildCompletePromptData(String request) { // Renamed to return PromptData
         String systemPrompt = buildSystemPrompt();
-        String userPrompt   = buildUserPrompt(request);
-
-        // Manage token budget
-        userPrompt = truncateToTokenBudget(userPrompt);
+        String userPrompt   = truncateToTokenBudget(buildUserPrompt(request),
+                                                opening(request).length());
 
         // Get chat template from configuration
         Configuration config           = ConfigManager.getInstance().getConfig();

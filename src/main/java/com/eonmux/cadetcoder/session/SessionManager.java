@@ -538,8 +538,8 @@ public class SessionManager {
     /**
      * Floor for {@link #maxHistoryChars()}.
      *
-     * <p>An uncatalogued endpoint reports the 8k default, and trimming a session to what that model
-     * could restore would throw away context the user's real model can hold.</p>
+     * <p>A small window, such as a local model's, would trim the session to what that model can
+     * restore, and throw away context that a model with a larger window could hold later.</p>
      */
     private static final int MINIMUM_HISTORY_CHARS = 65_536;
 

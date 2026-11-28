@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.ai.PromptBudget;
 import com.eonmux.cadetcoder.ai.PromptSize;
 import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
@@ -44,7 +45,7 @@ final class AgentHistoryFit {
         if (settings == null || !settings.isEnabled()) {
             return null;
         }
-        int budget = TranscriptCompactor.effectiveBudgetTokens();
+        int budget = PromptBudget.tokens();
         int prompt = PromptSize.tokens(systemPrompt) + PromptSize.tokens(userPrompt);
         if (!refused && prompt < settings.getTrigger() * budget) {
             return null;

@@ -219,6 +219,16 @@ public class IterativeExecutor {
     }
 
     /**
+     * How many entries of the session's conversation the run's transcript starts with.
+     *
+     * @param context the run's context
+     * @return the count, {@code 0} for a session that was not restored
+     */
+    private static int sessionEntries(Map<String, Object> context) {
+        return context.get(SESSION_TRANSCRIPT) instanceof List<?> session ? session.size() : 0;
+    }
+
+    /**
      * The context the last run ended with.
      *
      * <p>Read by a command that saves where its run stopped. The executor owns the run's transcript,
@@ -316,8 +326,9 @@ public class IterativeExecutor {
         QueuedMessages.Conversation queued = QueuedMessages.in(context);
         // One guard and one compactor per run: their history describes this run and no other.
         IterationProgressGuard guard      = new IterationProgressGuard();
-        TranscriptCompactor    compactor  = new TranscriptCompactor();
         List<String>           transcript = transcriptOf(context);
+        TranscriptCompactor    compactor  = TranscriptCompactor.forRun(sessionEntries(context),
+                                                                       transcript.size());
 
         String llmResponse = null;
         int    iteration   = 0;
@@ -325,10 +336,13 @@ public class IterativeExecutor {
         while (iteration < maxIterations) {
             iteration++;
 
+            int                         before     = transcript.size();
             IterativeCommand.StepResult stepResult =
                     iteration == 1 && hasInitialPrompt
                     ? new IterativeCommand.StepResult(false, "", context, initialPrompt)
                     : takeAStep(command, args, context, llmResponse);
+            // A turn the step sent of its own carries the request: chat's first analysis.
+            compactor.keepEntries(before, transcript.size());
 
             if (stepResult.isComplete()) {
                 // Kept, so the context the run ended with holds what its last step knew.
@@ -350,6 +364,7 @@ public class IterativeExecutor {
             // would rewind, and every following request would miss the cache. The old guard only
             // caught null, which left the more damaging case -- a non-null replacement -- silent.
             context.put("conversationHistory", transcript);
+            int turnFrom = transcript.size();
             recordTurn(transcript, stepResult, nextPrompt);
 
             boolean toThePerson = ask.requiresUserInput(stepResult);
@@ -365,7 +380,8 @@ public class IterativeExecutor {
                           // the same thing here put two consecutive sub-headers on screen (and, in
                           // the shell, opened two nested sections for one prompt).
                           ? ask.getUserInput(nextPrompt, stepResult.getOutput())
-                          : askTheModel(command, iteration, nextPrompt, transcript, guard, compactor);
+                          : askTheModel(command, iteration, nextPrompt, transcript, guard, compactor,
+                                        turnFrom);
             if (!toThePerson) {
                 queued.delivered();
             }
@@ -510,11 +526,12 @@ public class IterativeExecutor {
      * turns lose the catalog and the format, and the model emits unparseable output that ends the
      * loop prematurely.</p>
      *
+     * @param turnFrom where the entries of the turn being answered start in {@code transcript}
      * @return the model's reply
      */
     private String askTheModel(IterativeCommand command, int iteration, String nextPrompt,
                                List<String> transcript, IterationProgressGuard guard,
-                               TranscriptCompactor compactor) {
+                               TranscriptCompactor compactor, int turnFrom) {
         // Marks where one iteration ends and the next begins. Collapsed with the rest of the
         // bookkeeping: a number that counts turns says nothing about what the turn did, and a run
         // of twenty spent a fifth of the screen saying so. A focused result has them all, in order.
@@ -533,9 +550,13 @@ public class IterativeExecutor {
         // -- and so the render below is the only one. Refused while the guard is seeing repeats,
         // unless the prompt would not fit: rewriting history under a model that is already going in
         // circles removes the context that would let it notice.
-        String composed = SystemPromptProvider.compose(systemPrompt);
-        String folded   = compactor.compactIfNeeded(transcript, composed,
-                                                    guard.consecutiveRepeats() == 0);
+        // The turn's entries are the newest, and a fold keeps them, so they are counted from the
+        // end: a fold moves where they start.
+        int    turnEntries = transcript.size() - turnFrom;
+        String composed    = SystemPromptProvider.compose(systemPrompt);
+        String folded      = compactor.compactIfNeeded(transcript, composed,
+                                                       guard.consecutiveRepeats() == 0,
+                                                       transcript.size() - turnEntries);
         if (folded != null) {
             OutputFormatter.printInfo("Context compacted: " + folded + ".");
         }
@@ -544,7 +565,8 @@ public class IterativeExecutor {
         } catch (LLMContextOverflowException tooLong) {
             // The provider's count decides, and it can exceed the estimate. One fold on its word
             // and one more request; a second refusal ends the run as any other does.
-            String refit = compactor.fitAfterRefusal(transcript, composed);
+            String refit = compactor.fitAfterRefusal(transcript, composed,
+                                                     transcript.size() - turnEntries);
             if (refit == null) {
                 throw tooLong;
             }

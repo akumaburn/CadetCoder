@@ -3,6 +3,7 @@ package com.eonmux.cadetcoder.commands;
 import com.eonmux.cadetcoder.CommandRegistry;
 import com.eonmux.cadetcoder.OutputFormatter;
 import com.eonmux.cadetcoder.ai.ContextWindow;
+import com.eonmux.cadetcoder.ai.PromptBudget;
 import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
 
@@ -54,7 +55,7 @@ public class CompactCommand implements CommandRegistry.Command {
     private int showStatus() {
         Configuration.CompactionConfig settings = settings();
         int window = ContextWindow.tokens();
-        int budget = TranscriptCompactor.effectiveBudgetTokens();
+        int budget = PromptBudget.tokens();
 
         OutputFormatter.printHeader("Context compaction");
         OutputFormatter.printInfo(

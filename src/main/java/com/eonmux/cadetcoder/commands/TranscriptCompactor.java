@@ -2,13 +2,16 @@ package com.eonmux.cadetcoder.commands;
 
 import com.eonmux.cadetcoder.OutputFormatter;
 import com.eonmux.cadetcoder.ai.ContextWindow;
-import com.eonmux.cadetcoder.ai.OutputWindow;
+import com.eonmux.cadetcoder.ai.PromptBudget;
 import com.eonmux.cadetcoder.ai.PromptSize;
 import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.TreeSet;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Folds a long run's transcript down so it keeps fitting in the model's input window.
@@ -46,14 +49,20 @@ import java.util.List;
  * transcript. {@code ActionLoopGuard} and the action history live in the context map, so "I already
  * ran that and it produced nothing new" survives a compaction even when the entry that showed it is
  * gone.</p>
+ *
+ * <h2>What a fold never gives up</h2>
+ *
+ * <p>A run in a restored session does not start its transcript with its own words. The restored
+ * conversation comes first, then what an interrupted run did when this run carries it on, and only
+ * then the turn that states this run's task. A head counted from the start of the transcript then
+ * keeps the oldest restored entries and lets the task fall into the middle, where it is folded
+ * away. The model is left with the end of the work and no statement of what the work is for. The
+ * same happens in any run when the head is set to nothing. A compactor made with
+ * {@link #forRun} therefore keeps the turn that opened the run, and the line that closes each part
+ * of what came before it, whatever the head is. It tracks where those entries move to as the
+ * transcript is folded.</p>
  */
 public final class TranscriptCompactor {
-
-    /** Headroom left for the response and for estimator error, in tokens. */
-    static final int SAFETY_MARGIN_TOKENS = 512;
-
-    /** Smallest input budget worth reasoning about. */
-    static final int MINIMUM_BUDGET_TOKENS = 1024;
 
     /**
      * Reduction below which a fold the prompt does not need is not applied.
@@ -71,25 +80,73 @@ public final class TranscriptCompactor {
      */
     static final double MINIMUM_RECLAIM = 0.20;
 
+    /** Reads the count back out of a marker an earlier fold wrote; see {@link #marker}. */
+    private static final Pattern MARKER = Pattern.compile(
+            "^System: \\[(\\d{1,9}) earlier steps? omitted to stay within the model's context window\\.");
+
     private int compactions;
+
+    /** Where, in the transcript as it now stands, the entries a fold never gives up are. */
+    private int[] pinned = new int[0];
+
+    /** A compactor that keeps the configured head and tail, and nothing else in particular. */
+    public TranscriptCompactor() {
+    }
+
+    /**
+     * A compactor for one run, which never folds away the turn that opened it.
+     *
+     * <p>The transcript opens with what the run did not write: a restored session's conversation,
+     * then an interrupted run's, each of which ends with a line that says where it ends. The run's
+     * own first turn follows, and it states the task. Those closing lines and that first turn are
+     * kept by every fold.</p>
+     *
+     * @param sessionEntries how many entries of a restored session lead the transcript
+     * @param openingEntries how many entries lead the transcript before the run's own, the
+     *                       session's included
+     * @return the compactor
+     */
+    static TranscriptCompactor forRun(int sessionEntries, int openingEntries) {
+        TreeSet<Integer> kept = new TreeSet<>();
+        if (sessionEntries > 0) {
+            kept.add(sessionEntries - 1);
+        }
+        if (openingEntries > sessionEntries) {
+            kept.add(openingEntries - 1);
+        }
+        // A turn is two entries: what was put to the model and what came back, or what a step
+        // reported and the prompt it led to.
+        kept.add(openingEntries);
+        kept.add(openingEntries + 1);
+        TranscriptCompactor compactor = new TranscriptCompactor();
+        compactor.pinned = kept.stream().mapToInt(Integer::intValue).toArray();
+        return compactor;
+    }
+
+    /**
+     * Keeps entries out of every later fold.
+     *
+     * <p>For a turn a step sends of its own: chat's first analysis puts the person's request to the
+     * model, and a chat opened without one asks for it first, so the request can arrive turns after
+     * the run began.</p>
+     *
+     * @param from        the first entry to keep
+     * @param toExclusive one past the last
+     */
+    void keepEntries(int from, int toExclusive) {
+        TreeSet<Integer> kept = new TreeSet<>();
+        for (int at : pinned) {
+            kept.add(at);
+        }
+        for (int at = Math.max(0, from); at < toExclusive; at++) {
+            kept.add(at);
+        }
+        pinned = kept.stream().mapToInt(Integer::intValue).toArray();
+    }
 
     /** @return how many times this run has compacted */
     public int compactions() {
         return compactions;
-    }
-
-    /**
-     * The input budget a prompt has to fit inside.
-     *
-     * <p>The context window less what the model may generate, less a margin. The window is the total
-     * the model accepts; the completion has to come out of the same allowance.</p>
-     *
-     * @return the budget in tokens
-     */
-    public static int effectiveBudgetTokens() {
-        int window = ContextWindow.tokens();
-        return Math.max(MINIMUM_BUDGET_TOKENS,
-                        window - replyReserveTokens(window) - SAFETY_MARGIN_TOKENS);
     }
 
     /**
@@ -101,26 +158,7 @@ public final class TranscriptCompactor {
         Configuration.CompactionConfig settings = settings();
         double share = settings == null ? new Configuration.CompactionConfig().getTrigger()
                                         : settings.getTrigger();
-        return Math.max(1L, (long) (share * effectiveBudgetTokens()));
-    }
-
-    /**
-     * Room held back in the input window for a reply that has not been written yet.
-     *
-     * <p>Taken from {@link OutputWindow} rather than from {@code ai.maxTokens}. That setting is zero
-     * by default, meaning no ceiling is sent, so reading it here would reserve nothing and let a
-     * prompt grow into the whole window. The question the reserve asks is how much the model may
-     * produce, which is what {@link OutputWindow} answers.</p>
-     *
-     * <p>Capped at half the window. A model whose published output limit is its whole context, which
-     * several small local models report, would otherwise claim every token and leave the prompt the
-     * floor.</p>
-     *
-     * @param window the input window in tokens
-     * @return the reserve in tokens
-     */
-    static int replyReserveTokens(int window) {
-        return Math.min(OutputWindow.tokens(), Math.max(0, window / 2));
+        return Math.max(1L, (long) (share * PromptBudget.tokens()));
     }
 
     /**
@@ -150,12 +188,30 @@ public final class TranscriptCompactor {
      */
     public String compactIfNeeded(List<String> transcript, String systemPrompt,
                                   boolean safeToCompact) {
+        return compactIfNeeded(transcript, systemPrompt, safeToCompact,
+                               transcript == null ? 0 : transcript.size() - 1);
+    }
+
+    /**
+     * Folds {@code transcript} in place when the prompt has grown past the trigger, keeping the
+     * turn being answered whole.
+     *
+     * @param transcript    the run's transcript; modified in place when compaction happens
+     * @param systemPrompt  the system half of the prompt, which counts against the same budget
+     * @param safeToCompact whether the run is in a state where rewriting history is sensible
+     * @param turnFrom      where the entries of the turn being answered start; a message the
+     *                      person sent can follow the step's prompt, so the newest entry alone
+     *                      is not the whole of it
+     * @return a description of what was folded, or {@code null} when nothing was done
+     */
+    public String compactIfNeeded(List<String> transcript, String systemPrompt,
+                                  boolean safeToCompact, int turnFrom) {
         Configuration.CompactionConfig settings = settings();
         if (transcript == null || transcript.isEmpty() || settings == null
             || !settings.isEnabled()) {
             return null;
         }
-        int budget = effectiveBudgetTokens();
+        int budget = PromptBudget.tokens();
         int system = PromptSize.tokens(systemPrompt);
         int before = estimateTranscript(transcript);
         if (system + before < settings.getTrigger() * budget) {
@@ -165,7 +221,7 @@ public final class TranscriptCompactor {
         if (fits && !safeToCompact) {
             return null;
         }
-        return fold(transcript, settings, budget, system, before, fits);
+        return fold(transcript, settings, budget, system, before, fits, turnFrom);
     }
 
     /**
@@ -180,13 +236,28 @@ public final class TranscriptCompactor {
      * @return a description of what was folded, or {@code null} when nothing could be
      */
     public String fitAfterRefusal(List<String> transcript, String systemPrompt) {
+        return fitAfterRefusal(transcript, systemPrompt,
+                               transcript == null ? 0 : transcript.size() - 1);
+    }
+
+    /**
+     * Folds {@code transcript} in place after a refusal for length, keeping the turn being
+     * answered whole.
+     *
+     * @param transcript   the run's transcript; modified in place when compaction happens
+     * @param systemPrompt the system half of the prompt, which counts against the same budget
+     * @param turnFrom     where the entries of the turn being answered start
+     * @return a description of what was folded, or {@code null} when nothing could be
+     */
+    public String fitAfterRefusal(List<String> transcript, String systemPrompt, int turnFrom) {
         Configuration.CompactionConfig settings = settings();
         if (transcript == null || transcript.isEmpty() || settings == null
             || !settings.isEnabled()) {
             return null;
         }
-        return fold(transcript, settings, effectiveBudgetTokens(),
-                    PromptSize.tokens(systemPrompt), estimateTranscript(transcript), false);
+        return fold(transcript, settings, PromptBudget.tokens(),
+                    PromptSize.tokens(systemPrompt), estimateTranscript(transcript), false,
+                    turnFrom);
     }
 
     /**
@@ -195,7 +266,7 @@ public final class TranscriptCompactor {
      * @param fits whether the prompt fits as it is, which makes a small reclaim not worth the cache
      */
     private String fold(List<String> transcript, Configuration.CompactionConfig settings,
-                        int budget, int system, int before, boolean fits) {
+                        int budget, int system, int before, boolean fits, int turnFrom) {
         int head = Math.max(0, settings.getKeepHeadEntries());
         int tail = Math.max(1, settings.getKeepTailEntries());
         if (transcript.size() <= head + tail) {
@@ -203,17 +274,19 @@ public final class TranscriptCompactor {
             return cannotFit(system + before, budget);
         }
 
-        List<String> folded = folded(transcript, head, tail, budget, settings.getTarget(), system);
-        int          after  = estimateTranscript(folded);
+        Fold folded = folded(transcript, head, tail, budget, settings.getTarget(), system,
+                             turnFrom);
+        int  after  = estimateTranscript(folded.entries());
         if (after >= before || (fits && after > before * (1.0 - MINIMUM_RECLAIM))) {
             // Either the fold reclaims nothing, or the prompt fits without it and the saving is
             // too small to be worth the cache.
             return cannotFit(system + before, budget);
         }
 
-        int dropped = transcript.size() - folded.size() + 1; // +1: the marker replaced them
+        int dropped = folded.givenUp();
         transcript.clear();
-        transcript.addAll(folded);
+        transcript.addAll(folded.entries());
+        pinned = folded.pinned();
         compactions++;
 
         String summary = dropped + " earlier step" + (dropped == 1 ? "" : "s") + " folded, ~"
@@ -257,10 +330,10 @@ public final class TranscriptCompactor {
      * @return the sentence to print under the measurement
      */
     static String whereTheLimitComesFrom(ContextWindow.Window window) {
-        int reserve = replyReserveTokens(window.tokens());
+        int reserve = PromptBudget.replyReserveTokens(window.tokens());
         return "The limit is the " + count(window.tokens()) + "-token input window ("
                + window.source() + ") less " + count(reserve) + " held back for the reply and "
-               + count(SAFETY_MARGIN_TOKENS) + " for measurement error.";
+               + count(PromptBudget.SAFETY_MARGIN_TOKENS) + " for measurement error.";
     }
 
     /**
@@ -310,38 +383,109 @@ public final class TranscriptCompactor {
     }
 
     /**
-     * Builds the folded transcript: a verbatim head, one marker, then a verbatim tail.
+     * A folded transcript.
      *
-     * <p>Entries are taken back from the OLDEST end of the middle while the result is still over
-     * target, so the most recent context survives longest.</p>
+     * @param entries what the model is shown
+     * @param givenUp how many entries of the transcript it was made from are not in it, not counting
+     *                the markers of earlier folds
+     * @param pinned  where the entries a fold never gives up now are
+     */
+    private record Fold(List<String> entries, int givenUp, int[] pinned) {
+    }
+
+    /**
+     * Builds the folded transcript: a verbatim head, the pinned entries, and a verbatim tail, with
+     * one marker in place of each run of entries given up.
      *
+     * <p>Entries are taken back from the OLDEST end of the tail while the result is still over
+     * target, so the most recent context survives longest. The entries of the turn being answered
+     * always stay, and so does the newest entry.</p>
+     *
+     * @param turnFrom     where the entries of the turn being answered start
      * @param systemTokens the system prompt's share of the budget, which the transcript does not
      *                     get to spend; counting the transcript alone against the target left a
      *                     fold satisfied while the prompt it belonged to was still too big
      */
-    private static List<String> folded(List<String> transcript, int head, int tail, int budget,
-                                       double target, int systemTokens) {
-        List<String> result   = new ArrayList<>(transcript.subList(0, Math.min(head,
-                                                                        transcript.size())));
-        int          tailFrom = Math.max(head, transcript.size() - tail);
-
-        // Written with the count as it stands, and rewritten once the fold has finished. It goes in
-        // now rather than at the end so the loop below weighs a transcript that includes it.
-        result.add(marker(tailFrom - head));
-        result.addAll(transcript.subList(tailFrom, transcript.size()));
-
-        // Still over target: give up more of the tail's oldest entries, keeping the newest.
-        String model = PromptSize.configuredModel();
-        int    limit = Math.max(0, (int) (target * budget) - systemTokens);
-        int    size  = estimateTranscript(result);
-        while (size > limit && result.size() > head + 2) {
-            size -= PromptSize.tokens(model, result.remove(head + 1));
+    private Fold folded(List<String> transcript, int head, int tail, int budget, double target,
+                        int systemTokens, int turnFrom) {
+        int       size  = transcript.size();
+        boolean[] keep  = new boolean[size];
+        boolean[] fixed = new boolean[size];
+        for (int i = 0; i < Math.min(head, size); i++) {
+            keep[i]  = true;
+            fixed[i] = true;
+        }
+        for (int at : pinned) {
+            if (at >= 0 && at < size) {
+                keep[at]  = true;
+                fixed[at] = true;
+            }
+        }
+        for (int i = Math.max(0, Math.min(turnFrom, size - 1)); i < size; i++) {
+            keep[i]  = true;
+            fixed[i] = true;
+        }
+        int tailFrom = Math.max(head, size - tail);
+        for (int i = tailFrom; i < size; i++) {
+            keep[i] = true;
         }
 
-        // result is: the head, one marker, and whatever survived of the tail -- so everything the
-        // model can still see is result.size() - 1 of the original entries.
-        result.set(head, marker(transcript.size() - (result.size() - 1)));
+        // Still over target: give up more of the tail's oldest entries, keeping the newest.
+        int  limit  = Math.max(0, (int) (target * budget) - systemTokens);
+        Fold result = assemble(transcript, keep);
+        int  next   = tailFrom;
+        while (estimateTranscript(result.entries()) > limit) {
+            while (next < size && (!keep[next] || fixed[next])) {
+                next++;
+            }
+            if (next == size) {
+                break;
+            }
+            keep[next] = false;
+            result     = assemble(transcript, keep);
+        }
         return result;
+    }
+
+    /**
+     * The entries that are kept, in order, with one marker in place of each run that is not.
+     *
+     * @param transcript the transcript being folded
+     * @param keep       which of its entries stay
+     * @return the folded transcript, and where its pinned entries now are
+     */
+    private Fold assemble(List<String> transcript, boolean[] keep) {
+        List<String> entries  = new ArrayList<>();
+        int[]        movedTo  = new int[transcript.size()];
+        int          givenUp  = 0;
+        int          omitted  = 0;
+        for (int i = 0; i < transcript.size(); i++) {
+            String entry = transcript.get(i);
+            if (!keep[i]) {
+                int earlier = omittedBy(entry);
+                omitted += earlier > 0 ? earlier : 1;
+                givenUp += earlier > 0 ? 0 : 1;
+                continue;
+            }
+            if (omitted > 0) {
+                entries.add(marker(omitted));
+                omitted = 0;
+            }
+            movedTo[i] = entries.size();
+            entries.add(entry);
+        }
+        if (omitted > 0) {
+            entries.add(marker(omitted));
+        }
+        // A pinned entry inside the transcript is always kept. One past its end is not written yet,
+        // and it will arrive as many places earlier as the fold removed.
+        int   removed = transcript.size() - entries.size();
+        int[] moved   = new int[pinned.length];
+        for (int p = 0; p < pinned.length; p++) {
+            int at = pinned[p];
+            moved[p] = at < transcript.size() ? movedTo[at] : at - removed;
+        }
+        return new Fold(entries, givenUp, moved);
     }
 
     /**
@@ -354,6 +498,17 @@ public final class TranscriptCompactor {
         return "System: [" + omitted + " earlier step" + (omitted == 1 ? "" : "s")
                + " omitted to stay within the model's context window. The work they"
                + " describe was done; the steps below continue from it.]";
+    }
+
+    /**
+     * How many entries an earlier fold's marker stands for.
+     *
+     * @param entry a transcript entry
+     * @return the count the marker states, or {@code 0} when the entry is not a marker
+     */
+    private static int omittedBy(String entry) {
+        Matcher marker = entry == null ? null : MARKER.matcher(entry);
+        return marker != null && marker.find() ? Integer.parseInt(marker.group(1)) : 0;
     }
 
     /** @return the estimated token cost of the transcript as it would be rendered */

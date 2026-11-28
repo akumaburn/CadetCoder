@@ -94,7 +94,7 @@ public class AclassicAgentRunFitsTheContextWindowTest {
         String prompt = userPrompt(state);
         assertThat(prompt).doesNotContain("listing 0").contains("listing 11")
                           .contains(AgentPrompts.LEFT_OUT);
-        int budget = TranscriptCompactor.effectiveBudgetTokens();
+        int budget = com.eonmux.cadetcoder.ai.PromptBudget.tokens();
         assertThat(com.eonmux.cadetcoder.ai.PromptSize.tokens(prompt))
                 .as("back under the target")
                 .isLessThanOrEqualTo((int) (compaction.getTarget() * budget));

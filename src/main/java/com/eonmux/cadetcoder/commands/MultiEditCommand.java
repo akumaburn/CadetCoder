@@ -33,6 +33,18 @@ public class MultiEditCommand extends LoggingCommandSupport implements Iterative
     @Option (names = {"-r", "--replace-all"}, description = "Replace all occurrences for each edit")
     boolean replaceAll = false;
 
+    /** How the model is told to write the edits a request in words describes. */
+    private static final String EDIT_FORMAT =
+            "\n\nYou must respond with a list of edit operations in the following format:\n"
+            + "EDIT_START\n"
+            + "OLD: <exact string to replace, including all whitespace>\n"
+            + "NEW: <replacement string>\n"
+            + "REPLACE_ALL: <true or false>\n"
+            + "EDIT_END\n"
+            + "\nYou can provide multiple EDIT_START/EDIT_END blocks for multiple edits.\n"
+            + "IMPORTANT: The OLD string must match EXACTLY, including all spaces, tabs, and newlines.\n"
+            + "For multi-line replacements, include all lines in the OLD and NEW sections.";
+
     /** Maximum directory depth to traverse when searching for a file by pattern. */
     private static final int FILE_SEARCH_MAX_DEPTH = 10;
 
@@ -263,7 +275,7 @@ public class MultiEditCommand extends LoggingCommandSupport implements Iterative
                         return StepResult.failure(malformedRequest(currentArgs[0]), context);
                     } else if (isNaturalLanguageRequest(editRequestPartsLocal)) {
                         // Use AI to determine operations
-                        operations = getAIEditOperations(originalContent, combinedRequest);
+                        operations = getAIEditOperations(path, originalContent, combinedRequest);
                     } else {
                         // Direct positional old/new edit operations
                         operations = parseDirectEditOperations(editRequestPartsLocal);
@@ -559,29 +571,29 @@ public class MultiEditCommand extends LoggingCommandSupport implements Iterative
     }
 
     /**
-     * Uses AI to determine edit operations from natural language request
+     * Asks the model for the edit operations a request in words describes.
+     *
+     * @param path        the file being edited
+     * @param fileContent what the file holds now
+     * @param request     what the person asked for
+     * @return the operations the model wrote, empty when none parsed
      */
-    private List<EditOperation> getAIEditOperations(String fileContent, String request) throws Exception {
+    private List<EditOperation> getAIEditOperations(Path path, String fileContent, String request)
+            throws Exception {
         List<EditOperation> operations = new ArrayList<>();
 
-        // Build AI prompt
+        // The format rules are part of the builder's system prompt, so the budget the user prompt
+        // is cut to counts them.
         PromptBuilder promptBuilder = new PromptBuilder("multiedit",
                 PromptConstants.EDIT_BLOCK_MAIN_SYSTEM,
-                PromptConstants.SYSTEM_REMINDER);
-        promptBuilder.addCodeFile(filePath, fileContent);
+                PromptConstants.SYSTEM_REMINDER + EDIT_FORMAT);
+        promptBuilder.addCodeFile(path.toString(), fileContent);
+        String systemPrompt = promptBuilder.buildSystemPrompt();
 
-        String systemPrompt = promptBuilder.buildSystemPrompt() +
-                              "\n\nYou must respond with a list of edit operations in the following format:\n" +
-                              "EDIT_START\n" +
-                              "OLD: <exact string to replace, including all whitespace>\n" +
-                              "NEW: <replacement string>\n" +
-                              "REPLACE_ALL: <true or false>\n" +
-                              "EDIT_END\n" +
-                              "\nYou can provide multiple EDIT_START/EDIT_END blocks for multiple edits.\n" +
-                              "IMPORTANT: The OLD string must match EXACTLY, including all spaces, tabs, and newlines.\n" +
-                              "For multi-line replacements, include all lines in the OLD and NEW sections.";
-
-        String userPrompt = "Apply the following changes to the file: " + request;
+        // The file goes in the prompt. Without it the model was asked for OLD: text that matches
+        // the file exactly, and had never been shown the file.
+        String userPrompt = promptBuilder.buildPrompt(
+                "Apply the following changes to " + path + ": " + request, null);
 
         PromptData promptData = new PromptData(systemPrompt, userPrompt);
         String     aiResponse = AIManager.getInstance().complete(promptData, new java.util.HashMap<>());

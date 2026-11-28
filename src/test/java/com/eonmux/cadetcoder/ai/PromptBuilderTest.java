@@ -6,8 +6,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 
-import java.util.Arrays;
-
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
 
@@ -332,13 +330,11 @@ public class PromptBuilderTest {
 
     @Test
     void testBuildPrompt() {
-        Configuration config = new Configuration();
-        String result = builder.buildPrompt("edit request",
-                Arrays.asList("snippet1", "snippet2"),
-                "file content",
-                config);
+        String result = builder.addCodeFile("Named.java", "class Named {}")
+                               .buildPrompt("edit request", "file content");
 
         assertThat(result).contains("edit request");
+        assertThat(result).contains("class Named {}");
         assertThat(result).contains("file content");
     }
 
@@ -389,8 +385,12 @@ public class PromptBuilderTest {
     @Test
     void aPromptIsCutToTheBudgetInTheModelsOwnTokens() {
         PromptBuilder builder = new PromptBuilder("analyze")
-                .setTokenBudget(1_500)
                 .addCodeFile("Subject.java", "int answer = 42;\n".repeat(160));
+        // At two characters per token the system half doubles, and the user half is left about
+        // 1,000 tokens either way the ratio goes.
+        int system = PromptSize.tokens(SystemPromptProvider.compose(builder.buildSystemPrompt()));
+        int budget = 2 * system + 1_000;
+        builder.setTokenBudget(budget);
         assertThat(builder.buildCompletePromptData("analyze this").getUserPrompt())
                 .doesNotContain("[Content truncated to fit token budget]");
 
@@ -400,10 +400,43 @@ public class PromptBuilderTest {
             String cut = builder.buildCompletePromptData("analyze this").getUserPrompt();
 
             assertThat(cut).contains("[Content truncated to fit token budget]");
-            assertThat(PromptSize.tokens(cut)).as("the budget, and the note saying it was cut")
-                                              .isLessThanOrEqualTo(1_000 + 30);
+            int systemThen = PromptSize.tokens(SystemPromptProvider.compose(builder.buildSystemPrompt()));
+            assertThat(systemThen + PromptSize.tokens(cut))
+                    .as("the whole prompt, system half included, within the budget and the note")
+                    .isLessThanOrEqualTo(budget + 30);
         } finally {
             com.eonmux.cadetcoder.ai.metrics.TokenCalibration.clear();
         }
+    }
+    /** A budget the system half has used up still sends the request, rather than nothing. */
+    @Test
+    void theRequestIsKeptWhenTheBudgetHasNoRoomForIt() {
+        PromptBuilder builder = new PromptBuilder("analyze")
+                .setTokenBudget(1)
+                .addCodeFile("Subject.java", "int answer = 42;\n".repeat(160));
+
+        String cut = builder.buildCompletePromptData("explain the answer field").getUserPrompt();
+
+        assertThat(cut).contains("explain the answer field");
+        assertThat(cut).contains("[Content truncated to fit token budget]");
+        assertThat(cut).doesNotContain("int answer = 42;");
+    }
+
+    /** Whether a file reached the model whole is asked of the prompt that was built. */
+    @Test
+    void aFileIsShownWholeOnlyWhenNothingCutIt() {
+        PromptBuilder roomy = new PromptBuilder("analyze").setTokenBudget(1_000_000)
+                .addCodeFile("Small.java", "class Small {}");
+        String whole = roomy.buildPrompt("look", null);
+        assertThat(roomy.hasCodeFile("Small.java")).isTrue();
+        assertThat(roomy.showsWhole("Small.java", whole)).isTrue();
+
+        PromptBuilder tight = new PromptBuilder("analyze").setTokenBudget(1)
+                .addCodeFile("Big.java", "int answer = 42;\n".repeat(160));
+        String cut = tight.buildPrompt("look", null);
+        assertThat(tight.showsWhole("Big.java", cut))
+                .as("the budget cut the file, so the model did not see all of it")
+                .isFalse();
+        assertThat(tight.showsWhole("Unknown.java", cut)).isFalse();
     }
 }

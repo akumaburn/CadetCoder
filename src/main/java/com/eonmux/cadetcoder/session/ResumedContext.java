@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.session;
 
+import com.eonmux.cadetcoder.ai.PromptBudget;
 import com.eonmux.cadetcoder.ai.PromptSize;
 
 import java.util.ArrayList;
@@ -69,7 +70,7 @@ public final class ResumedContext {
     /** @return the prompt budget the restored share is measured against */
     private static int budgetTokens() {
         try {
-            return com.eonmux.cadetcoder.commands.TranscriptCompactor.effectiveBudgetTokens();
+            return PromptBudget.tokens();
         } catch (RuntimeException e) {
             return com.eonmux.cadetcoder.ai.ContextWindow.tokens();
         }

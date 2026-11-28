@@ -37,6 +37,26 @@ public class EditCommand extends LoggingCommandSupport implements IterativeComma
         this.interruptionContext = context;
     }
 
+    /** The context key for the files loaded into the prompt, by the name the prompt shows. */
+    static final String LOADED_FILES = "loadedFiles";
+
+    /**
+     * The files loaded into this edit's prompt so far.
+     *
+     * @param context the edit's context
+     * @return the live map, created when the context holds none
+     */
+    @SuppressWarnings ("unchecked")
+    private static Map<String, Path> loadedFiles(Map<String, Object> context) {
+        Object held = context.get(LOADED_FILES);
+        if (held instanceof Map<?, ?>) {
+            return (Map<String, Path>) held;
+        }
+        Map<String, Path> created = new LinkedHashMap<>();
+        context.put(LOADED_FILES, created);
+        return created;
+    }
+
     /**
      * Puts the whole project files this edit should see in front of the model.
      *
@@ -53,22 +73,28 @@ public class EditCommand extends LoggingCommandSupport implements IterativeComma
      * <p>One file used to be loaded this way and it was named in the source: {@code README.md}.
      * Every other file in the project was left to the search.</p>
      *
-     * @param editRequest   what was asked for, in the user's own words
+     * <p>A file the builder already holds is not added a second time, so a later step can load the
+     * files a reply names without repeating the ones the request named.</p>
+     *
+     * @param editRequest   what was asked for, or a reply that names files, in words
      * @param promptBuilder the prompt being assembled
      * @param projectRoot   the directory names resolve against
+     * @return each file this call added, by the name the prompt shows it under
      */
-    void loadContextFiles(String editRequest, PromptBuilder promptBuilder, Path projectRoot) {
-        Path root = projectRoot.toAbsolutePath().normalize();
+    Map<String, Path> loadContextFiles(String editRequest, PromptBuilder promptBuilder,
+                                       Path projectRoot) {
+        Path              root   = projectRoot.toAbsolutePath().normalize();
+        Map<String, Path> loaded = new LinkedHashMap<>();
         for (Path file : ContextFiles.forRequest(editRequest, root)) {
             String name = root.relativize(file).toString();
+            if (promptBuilder.hasCodeFile(name)) {
+                continue;
+            }
             logStep("Loading a file for context", name);
             try {
                 String content = TextFiles.readText(file);
                 promptBuilder.addCodeFile(name, content);
-                // The model that writes this edit's SEARCH/REPLACE blocks is being handed the file
-                // in the same request, so it has read it in the only sense that matters; see
-                // ReadBeforeEdit.
-                ReadBeforeEdit.sawContents(file);
+                loaded.put(name, file);
                 logFileOperation("read", name, true,
                                  String.format("Loaded %d characters", content.length()));
             } catch (IOException e) {
@@ -76,6 +102,7 @@ public class EditCommand extends LoggingCommandSupport implements IterativeComma
                 OutputFormatter.printWarning("Failed to load " + name + ": " + e.getMessage());
             }
         }
+        return loaded;
     }
 
     @Override
@@ -130,7 +157,8 @@ public class EditCommand extends LoggingCommandSupport implements IterativeComma
 
                     // The files this edit should see whole: the ones it names, and the ones
                     // the project always wants (context.priorityFiles)
-                    loadContextFiles(editReq, promptBuilder, Paths.get(System.getProperty("user.dir")));
+                    context.put(LOADED_FILES, new LinkedHashMap<>(loadContextFiles(
+                            editReq, promptBuilder, Paths.get(System.getProperty("user.dir")))));
 
                     // Retrieve relevant snippets from context using ContextEngine
                     logStep("Searching for relevant code snippets");
@@ -201,6 +229,11 @@ public class EditCommand extends LoggingCommandSupport implements IterativeComma
                                 "Please specify the file names more clearly. For example: 'Edit Main.java' or 'Edit src/Main.java'");
                     }
                     context.put("targetFiles", targetFiles);
+                    // Named so the model could be shown them, so they go in the prompt.
+                    if (context.get("promptBuilder") instanceof PromptBuilder builder) {
+                        loadedFiles(context).putAll(loadContextFiles(
+                                llmResponse, builder, Paths.get(System.getProperty("user.dir"))));
+                    }
                     context.put("step", "generate_changes");
                     return executeStep(args, context, null);
                 }
@@ -212,8 +245,17 @@ public class EditCommand extends LoggingCommandSupport implements IterativeComma
                     PromptBuilder promptBuilder  = (PromptBuilder) context.get("promptBuilder");
                     String        fileContent    = (String) context.get("fileContent");
 
-                    // Build the user prompt with the edit request and context
-                    String userPrompt = editRequestStr + "\n\nContext:\n" + fileContent;
+                    // The builder holds the files the request names; the search's snippets and the
+                    // source tree follow them, so a cut to the budget gives those up first.
+                    String userPrompt = promptBuilder.buildPrompt(editRequestStr, fileContent);
+                    // The model that writes this edit's SEARCH/REPLACE blocks is handed these files
+                    // in this request, so it has read them in the only sense that matters -- but only
+                    // those the prompt carries whole. See ReadBeforeEdit.
+                    for (Map.Entry<String, Path> loaded : loadedFiles(context).entrySet()) {
+                        if (promptBuilder.showsWhole(loaded.getKey(), userPrompt)) {
+                            ReadBeforeEdit.sawContents(loaded.getValue());
+                        }
+                    }
 
                     // Check for interruption before AI call
                     if (shouldInterrupt()) {

@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.commands;
 
 import com.eonmux.cadetcoder.ai.PromptBuilder;
+import com.eonmux.cadetcoder.test.StubbedProvider;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -8,6 +9,8 @@ import org.junit.rules.TemporaryFolder;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -53,6 +56,36 @@ public class EditShowsTheModelTheFilesTheRequestNamesTest {
 
         assertThat(promptFor("make the action parser reject an empty ARGS block"))
                 .doesNotContain("README says this.");
+    }
+
+    /**
+     * The files the builder holds are the files the model is sent.
+     *
+     * <p><b>The defect</b>: the step that asks the model built a prompt of its own from the request,
+     * the search's snippets and the source tree, and never read the builder. The files the request
+     * named were loaded, counted as read, and left out of the request.</p>
+     */
+    @Test
+    public void theRequestTheModelIsSentCarriesTheFilesTheRequestNames() throws IOException {
+        file("CONTRIBUTING.md", "Run the tests before opening a pull request.");
+        String        request = "soften the tone of CONTRIBUTING.md";
+        PromptBuilder builder = new PromptBuilder("edit", "system", "reminder");
+        edit.loadContextFiles(request, builder, project.getRoot().toPath());
+
+        Map<String, Object> context = new HashMap<>();
+        context.put("step", "generate_changes");
+        context.put("editRequest", request);
+        context.put("promptBuilder", builder);
+        context.put("fileContent", "SOURCE TREE:\nCONTRIBUTING.md");
+
+        try (StubbedProvider model = StubbedProvider.answering("No change is needed.")) {
+            edit.executeStep(new String[] {request}, context, null);
+
+            assertThat(model.lastUserPrompt())
+                    .contains(request)
+                    .contains("Run the tests before opening a pull request.")
+                    .contains("SOURCE TREE:");
+        }
     }
 
     private String promptFor(String request) {

@@ -19,7 +19,7 @@ whose models do not all answer on one wire protocol chooses per model through
 `ModelWire`.
 
 Build with Maven. The entry point is `com.eonmux.cadetcoder.Main`. The artifact
-is `target/CadetCoder-1.0-SNAPSHOT.jar`.
+is `target/CadetCoder-1.3-SNAPSHOT.jar`.
 
 ## Architecture
 
@@ -365,6 +365,21 @@ is skipped when it reclaims less than a fifth. Nothing switches compaction off
 for the rest of a run: a fold costs no request to measure, so every turn past
 the trigger measures it again.
 
+`TranscriptCompactor.forRun` makes the executor's compactor. It pins the run's
+first turn and the last entry of each part of the opening: the restored
+session's conversation, then an interrupted run's transcript. A fold keeps a
+pinned entry wherever it sits, and puts one marker in place of each run of
+entries it gives up. The compactor moves the pins as a fold moves their
+entries. A marker that a later fold gives up adds its own count to the new
+marker. Without the pins, a fold in a restored session kept the oldest restored
+entries as the head and gave up the run's request.
+
+The executor also pins any entry a step appends to the transcript itself, with
+`keepEntries`. That is chat's first analysis, which holds the request, and a
+chat opened without a request reaches it some turns into the run. A fold keeps
+every entry of the turn being answered, not only the newest entry, because a
+message the person sent while the step ran can follow the step's prompt.
+
 The compactor waits while `IterationProgressGuard` sees repeats, because a
 rewrite of history under a model that goes in circles removes the context that
 would let it notice. It waits only while the prompt fits; a prompt over the
@@ -412,6 +427,17 @@ entry appended straight after it provably contains the body, so nothing is lost.
 It removes text that is not sent yet and leaves sent text alone, so the prompt
 stays append-only. On a four-turn run, prompts are 28% smaller from turn 2, and
 turn 0 is byte-identical.
+
+`ai/PromptBudget` holds the input budget that every prompt is measured against:
+the window, less `OutputWindow`'s room for the reply, less a margin. The chat
+loop, the classic agent, `ResumedContext` and `PromptBuilder` all read it.
+`PromptBuilder` counts the composed system prompt against the budget before it
+cuts the user prompt, and the cut never goes into the opening that holds the
+request. `PromptBuilder.buildPrompt` is the user prompt that `edit` and
+`multiedit` send, so the files a builder holds reach the model. `edit` loads the
+files that its `identify_files` step names too. It counts a file as read for
+`ReadBeforeEdit` only when `PromptBuilder.showsWhole` finds the whole file in
+the prompt it sent.
 
 `PromptBuilder` appends `CADET.md` before the code files. An oversized context
 would push the files past the budget, `truncateToTokenBudget` would drop them,

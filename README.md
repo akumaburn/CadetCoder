@@ -14,7 +14,7 @@ shell, timers, background jobs, sessions, themes and prompt templates. Requests
 ask providers for zero data retention by default.
 
 Build it with `mvn clean package -DskipTests`. The jar lands at
-`target/CadetCoder-1.0-SNAPSHOT.jar`.
+`target/CadetCoder-1.3-SNAPSHOT.jar`.
 
 ![A session in the CadetCoder interactive shell. The user lists and searches a
 small Java project, then asks in plain English why it crashes. The model reads
@@ -85,17 +85,17 @@ cd cadetcoder
 mvn clean package -DskipTests
 ```
 
-The executable jar lands at `target/CadetCoder-1.0-SNAPSHOT.jar`. Define an
+The executable jar lands at `target/CadetCoder-1.3-SNAPSHOT.jar`. Define an
 alias for the examples below.
 
 ```bash
-alias cadet='java -jar /absolute/path/to/target/CadetCoder-1.0-SNAPSHOT.jar'
+alias cadet='java -jar /absolute/path/to/target/CadetCoder-1.3-SNAPSHOT.jar'
 ```
 
 On a machine with several JDKs, pin 17 in the alias.
 
 ```bash
-alias cadet='/usr/lib/jvm/java-17-openjdk/bin/java -jar /absolute/path/to/target/CadetCoder-1.0-SNAPSHOT.jar'
+alias cadet='/usr/lib/jvm/java-17-openjdk/bin/java -jar /absolute/path/to/target/CadetCoder-1.3-SNAPSHOT.jar'
 ```
 
 CadetCoder writes its state to `~/.cadet/` on first run. That covers the
@@ -1679,6 +1679,12 @@ turn. At 80% of the usable input budget the run folds its own history into
 three parts: a verbatim head, a marker that says how many steps were omitted,
 and the most recent steps verbatim.
 
+A fold always keeps the turn that opened the run, because that turn states the
+task. In a restored session the transcript starts with the restored
+conversation, so the head holds old turns and the task comes later. A fold
+keeps the task there too, together with the lines that mark where the restored
+conversation ends. A head of zero keeps the task as well.
+
 CadetCoder keeps the head deliberately. A cache matches a leading prefix, so
 the kept head is what stops a fold from discarding the whole cache. A fold
 rewrites the prompt's start, which is expensive, so it is threshold-driven and
@@ -1720,7 +1726,7 @@ cadet compact status              # thresholds, and the budget they are measured
 cadet compact off                 # or: on
 cadet compact trigger 0.9         # fold at 90% of the usable budget
 cadet compact target 0.5          # fold back down to 50%
-cadet compact keep-head 8         # entries kept verbatim at each end
+cadet compact keep-head 8         # entries kept verbatim at the start
 cadet compact keep-tail 12
 ```
 
@@ -1943,7 +1949,7 @@ change how hard a run is pushed.
 ## Limitations
 
 Both items below were reproduced against
-`target/CadetCoder-1.0-SNAPSHOT.jar`.
+`target/CadetCoder-1.3-SNAPSHOT.jar`.
 
 ### `login` cannot accept a key without a TTY
 
