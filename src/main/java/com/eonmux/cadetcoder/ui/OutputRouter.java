@@ -39,12 +39,12 @@ public class OutputRouter {
         this.originalErr = System.err;
 
         // Add a shutdown hook to ensure console state is always restored
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+        com.eonmux.cadetcoder.util.ShutdownHooks.register("OutputRouter-Restore", () -> {
             if (isRouting) {
                 System.setOut(originalOut);
                 System.setErr(originalErr);
             }
-        }));
+        });
     }
 
     public static synchronized OutputRouter getInstance() {

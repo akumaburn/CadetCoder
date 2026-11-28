@@ -393,7 +393,7 @@ public final class JobRegistry {
             return;
         }
         hookInstalled = true;
-        Runtime.getRuntime().addShutdownHook(new Thread(JobRegistry::stopAll, "cadet-job-cleanup"));
+        com.eonmux.cadetcoder.util.ShutdownHooks.register("cadet-job-cleanup", JobRegistry::stopAll);
     }
 
     /**

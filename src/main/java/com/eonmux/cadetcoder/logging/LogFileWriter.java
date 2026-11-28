@@ -226,8 +226,8 @@ final class LogFileWriter {
         writerThread.setDaemon(true);
         writerThread.start();
 
-        Runtime.getRuntime().addShutdownHook(
-                new Thread(this::shutdown, WRITER_THREAD_NAME + "-Shutdown"));
+        com.eonmux.cadetcoder.util.ShutdownHooks.register(WRITER_THREAD_NAME + "-Shutdown",
+                                                          this::shutdown);
     }
 
     private void drainQueue() {

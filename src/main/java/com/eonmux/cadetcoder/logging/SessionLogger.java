@@ -126,8 +126,7 @@ public class SessionLogger {
             loggerThread.setDaemon(true);
             loggerThread.start();
             
-            // Register shutdown hook
-            Runtime.getRuntime().addShutdownHook(new Thread(this::shutdown));
+            com.eonmux.cadetcoder.util.ShutdownHooks.register("SessionLogger-Shutdown", this::shutdown);
             
             // Log session start
             logSessionStart();

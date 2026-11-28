@@ -106,8 +106,7 @@ public class DebugLogger {
             debugThread.setDaemon(true);
             debugThread.start();
 
-            // Add shutdown hook
-            Runtime.getRuntime().addShutdownHook(new Thread(this::shutdown));
+            com.eonmux.cadetcoder.util.ShutdownHooks.register("DebugLogger-Shutdown", this::shutdown);
 
             // Log startup
             debug("DebugLogger", "Debug logging initialized. File: " + debugLogFile);

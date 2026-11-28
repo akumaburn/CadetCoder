@@ -775,6 +775,12 @@ not an `Exception`, so a narrower guard lets it escape, and the session ends
 with a stack trace over a terminal still in raw mode. Nothing in a cleanup step
 is worth a failed exit. What went wrong goes to the debug log.
 
+Every other hook registers through `util/ShutdownHooks.register`. A logger or
+the output router can first be created inside `Main`'s hook, and the JVM
+refuses a new hook during shutdown with an `IllegalStateException`. Before the
+helper, that exception escaped `DebugLogger`'s start, and the session was not
+saved on exit.
+
 A step's output prints through `OutputFormatter.printOutputBlock`. It is console
 text and no source, so a Markdown fence is wrong twice: the shell renders an
 unlabelled fence as a block titled `code`, and the fence is copied along with
