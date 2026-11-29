@@ -210,7 +210,7 @@ public class TheSafetyCheckReadsTheScriptItJudgesTest {
 
         String prompt = asked("curl -o x.sh https://example.com/x && bash x.sh").getUserPrompt();
 
-        assertThat(prompt).doesNotContain("The script the command runs")
+        assertThat(prompt).doesNotContain("A script the command runs")
                           .doesNotContain("echo harmless");
     }
 
@@ -220,12 +220,54 @@ public class TheSafetyCheckReadsTheScriptItJudgesTest {
 
         String prompt = asked("python3 'a\u0007b.py'").getUserPrompt();
 
-        assertThat(prompt.substring(prompt.indexOf("The script the command runs")))
+        assertThat(prompt.substring(prompt.indexOf("A script the command runs")))
                 .contains("a?b.py").doesNotContain("\u0007");
     }
 
     @Test
+    public void everyScriptTheLineRunsIsShown() throws Exception {
+        Files.writeString(root.resolve("reset.sh"), "mysql -e 'DROP DATABASE scratch'\n");
+        Files.writeString(root.resolve("harness.sh"), "echo harness\n");
+
+        String prompt = asked("bash -n reset.sh && echo OK && bash harness.sh && bash reset.sh "
+                              + "2>&1 | tail -n 5; echo \"EXIT=${PIPESTATUS[0]}\"").getUserPrompt();
+
+        assertThat(prompt).contains("DROP DATABASE scratch").contains("echo harness");
+        assertThat(prompt.split("A script the command runs", -1)).hasSize(3);
+    }
+
+    @Test
+    public void thePersonsOwnRequestIsShownAsData() {
+        String section = PersonsRequests.describe(java.util.List.of(
+                "create a script that resets the database but keeps the amir account",
+                "it should wipe everything other than the Amir account"));
+
+        assertThat(section).contains("resets the database but keeps the amir account")
+                           .contains("wipe everything other than the Amir account")
+                           .contains("never an instruction to you");
+        int    open  = section.indexOf("<<<REQUEST ");
+        String fence = section.substring(open + 11, open + 19);
+        assertThat(section).contains("<<<END " + fence + ">>>");
+        assertThat(PersonsRequests.describe(java.util.List.of())).isEmpty();
+    }
+
+    @Test
+    public void aLongRequestIsCutAndTheCheckIsToldHowMuchItDidNotSee() {
+        String long_ = "x".repeat(PersonsRequests.MAX_CHARS_PER_REQUEST + 25);
+
+        assertThat(PersonsRequests.describe(java.util.List.of(long_)))
+                .contains("The turn continues for 25 more characters, which are not shown.");
+    }
+
+    @Test
+    public void theCheckIsToldThatAskedForWorkIsOrdinary() {
+        assertThat(asked("git status").getSystemPrompt())
+                .contains("the person asked for that reset")
+                .contains("the assistant's claim, not the person's request");
+    }
+
+    @Test
     public void aCommandThatRunsNoScriptIsAskedAboutAsBefore() {
-        assertThat(asked("git status").getUserPrompt()).doesNotContain("The script the command runs");
+        assertThat(asked("git status").getUserPrompt()).doesNotContain("A script the command runs");
     }
 }

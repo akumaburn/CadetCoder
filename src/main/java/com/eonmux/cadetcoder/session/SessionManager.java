@@ -40,6 +40,9 @@ public class SessionManager {
                       .thenComparing(File::getName, Comparator.reverseOrder());
 
     private static SessionManager instance;
+
+    /** What marks the person's own turn in the conversation history. */
+    private static final String USER_TURN = "User: ";
     private final  ObjectMapper   mapper;
     private        String         sessionFilePath;
     private        String         sessionHistoryPath;
@@ -604,7 +607,25 @@ public class SessionManager {
         if (request == null || request.isBlank()) {
             return;
         }
-        addToConversationHistory("User: " + request.strip());
+        addToConversationHistory(USER_TURN + request.strip());
+    }
+
+    /**
+     * The person's most recent turns, as {@link #addUserRequest} recorded them.
+     *
+     * @param count how many to return at most
+     * @return the turns without their marker, oldest first
+     */
+    public synchronized List<String> recentUserRequests(int count) {
+        List<String> history = sessionState.getConversationHistory();
+        List<String> found   = new ArrayList<>();
+        for (int i = history.size() - 1; i >= 0 && found.size() < count; i--) {
+            String entry = history.get(i);
+            if (entry != null && entry.startsWith(USER_TURN)) {
+                found.add(0, entry.substring(USER_TURN.length()));
+            }
+        }
+        return found;
     }
 
     /**

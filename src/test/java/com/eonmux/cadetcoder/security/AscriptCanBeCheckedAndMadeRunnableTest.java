@@ -116,12 +116,12 @@ public class AscriptCanBeCheckedAndMadeRunnableTest {
 
     @Test
     public void aScriptRunWithAvariableSetIsNamed() {
-        assertThat(ProgramFiles.scriptOf("RESET_CHECK_ONLY=true bash reset.sh", root, SAFE_PATH))
-                .contains(root.resolve("reset.sh"));
-        assertThat(ProgramFiles.scriptOf("A=1 B=2 ./reset.sh", root, SAFE_PATH))
-                .contains(root.resolve("reset.sh"));
-        assertThat(ProgramFiles.scriptOf("CHECK_ONLY=1 python3 tool.py", root, SAFE_PATH))
-                .contains(root.resolve("tool.py"));
+        assertThat(ProgramFiles.scriptsOf("RESET_CHECK_ONLY=true bash reset.sh", root, SAFE_PATH))
+                .containsExactly(root.resolve("reset.sh"));
+        assertThat(ProgramFiles.scriptsOf("A=1 B=2 ./reset.sh", root, SAFE_PATH))
+                .containsExactly(root.resolve("reset.sh"));
+        assertThat(ProgramFiles.scriptsOf("CHECK_ONLY=1 python3 tool.py", root, SAFE_PATH))
+                .containsExactly(root.resolve("tool.py"));
     }
 
     @Test
@@ -131,7 +131,7 @@ public class AscriptCanBeCheckedAndMadeRunnableTest {
                                          "LD_PRELOAD=x.so bash reset.sh",
                                          "ENV=other.sh sh reset.sh",
                                          "PYTHONWARNINGS=ignore::x.Y python3 tool.py"}) {
-            assertThat(ProgramFiles.scriptOf(line, root, SAFE_PATH)).as(line).isEmpty();
+            assertThat(ProgramFiles.scriptsOf(line, root, SAFE_PATH)).as(line).isEmpty();
         }
     }
 

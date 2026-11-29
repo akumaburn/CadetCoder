@@ -19,7 +19,7 @@ whose models do not all answer on one wire protocol chooses per model through
 `ModelWire`.
 
 Build with Maven. The entry point is `com.eonmux.cadetcoder.Main`. The artifact
-is `target/CadetCoder-1.5.1-SNAPSHOT.jar`.
+is `target/CadetCoder-1.5.2-SNAPSHOT.jar`.
 
 ## Architecture
 
@@ -1451,14 +1451,24 @@ yes without a request. `allow` does not reach a question `forThePerson` marks,
 and no mode reaches a refusal. `/permissions` refuses a model through
 `ModelDispatch.refuseSetupChange`.
 
-The model is also shown the script a command runs, where the line makes the
-script certain. `security/ProgramFiles` names it only for a line of this
+The model is also shown the person's last three turns of the session
+(`ai/PersonsRequests`, from `SessionManager.recentUserRequests`), so it can
+tell work the person asked for from work they did not. Only turns that
+`addUserRequest` recorded are shown. What the assistant says a command is for
+is labelled as the assistant's claim.
+
+The model is also shown the scripts a command runs, where the line makes them
+certain. `security/ProgramFiles.scriptsOf` names them only for a line of this
 shape:
 
 ```text
-[cd DIR &&] PROGRAM [options] SCRIPT [arguments] [> FILE] [2>&1] [| READER ...]
+[cd DIR &&] STEP [| READER ...] [OPERATOR STEP [| READER ...] ...] [;]
 ```
 
+- `OPERATOR` is `&&`, `||` or `;`. `ShellCommandLine.operatorAfter` reports
+  the operator after each segment.
+- A `STEP` runs a script (`PROGRAM [options] SCRIPT [arguments]`), checks one
+  with `bash -n`, or is an `echo` with no variable assignment before it.
 - Variable assignments may come before `PROGRAM`, as in
   `CHECK_ONLY=true bash reset.sh`, unless one changes what runs: `PATH`, `ENV`,
   `IFS`, `PS4`, the loader's `LD_` and `DYLD_` variables, and every variable
@@ -1467,21 +1477,29 @@ shape:
   extensions, as in `python3 tool.py`, or a shell and any file, or the script
   is run by its path. Interpreters that load code named in a configuration
   file, such as `bun`, are not on the list.
-- `DIR` is absolute or starts with `./`, and exists.
+- `DIR` is absolute or starts with `./`, and exists. `cd` may only come first,
+  followed by `&&`.
 - `READER` is `head`, `tail`, `grep`, `wc` or `cat`.
-- The line holds no expansion, pattern, substitution, `~`, `;`, `<`, `..`,
-  parenthesis, backslash or line break, and no `&` except that `&&` and `2>&1`.
+- The scan is quote-aware. Outside quotes the line holds no pattern, brace,
+  substitution, `~`, `<`, parenthesis, `#` or `!`, and no `&` except in `&&`
+  and `2>&1`. Outside single quotes it holds no backslash or backtick. It holds
+  no line break anywhere. The only expansions are `$NAME`, `${NAME}`,
+  `${NAME[0]}` and special parameters such as `$?`. None of them may name a
+  program, an option before a script, a script, a directory or a redirection.
+- No path has a `..` step.
 - Each option before the script is on the program's short list of options that
   take no value, load no code and change no directory, such as `python3 -u` and
   `bash -euo pipefail`.
-- No redirection writes into the script under any name, as a hard link would.
+- Every redirection writes, and none writes into any of the line's scripts
+  under any name, as a hard link would.
 - `PATH` holds only absolute directories.
 
 For any other line the model sees the line alone. A shell line can change a
 file before it runs it, or run a different file, in more ways than a reader of
 the line can follow, so the list is closed.
 
-`ai/CommandFiles` shows the script only when its real path, through any link,
+`ai/CommandFiles` shows up to four scripts and 40,000 characters, 20,000 at
+most from one. It shows a script only when its real path, through any link,
 lies inside the project, whatever `security.allowOutsideProject` says. It also
 applies the credential and file rules `read` applies, and reads at most what it
 shows: 20,000 characters. A file with a NUL byte or a zip archive's end record

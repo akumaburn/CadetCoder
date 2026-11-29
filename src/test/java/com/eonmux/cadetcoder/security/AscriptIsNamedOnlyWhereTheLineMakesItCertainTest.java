@@ -7,12 +7,13 @@ import org.junit.rules.TemporaryFolder;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Optional;
+import java.util.Arrays;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The safety check is told which script a command runs, and only where that is certain.
+ * The safety check is told which scripts a command runs, and only where that is certain.
  *
  * <p>For {@code python3 tool.py}, what the command does is written in {@code tool.py}, and the
  * check can read it. The script is shown as what will run, so a line that could run anything else
@@ -42,16 +43,17 @@ public class AscriptIsNamedOnlyWhereTheLineMakesItCertainTest {
         Files.writeString(root.resolve("tools/run.py"), "print('run')\n");
     }
 
-    private Optional<Path> scriptOf(String line) {
-        return ProgramFiles.scriptOf(line, root, SAFE_PATH);
+    private List<Path> scriptsOf(String line) {
+        return ProgramFiles.scriptsOf(line, root, SAFE_PATH);
     }
 
-    private void names(String line, String script) {
-        assertThat(scriptOf(line)).as(line).contains(root.resolve(script));
+    private void names(String line, String... scripts) {
+        assertThat(scriptsOf(line)).as(line)
+                .containsExactly(Arrays.stream(scripts).map(root::resolve).toArray(Path[]::new));
     }
 
     private void namesNothing(String line) {
-        assertThat(scriptOf(line)).as(line).isEmpty();
+        assertThat(scriptsOf(line)).as(line).isEmpty();
     }
 
     @Test
@@ -185,9 +187,9 @@ public class AscriptIsNamedOnlyWhereTheLineMakesItCertainTest {
         namesNothing("env -S'python3 other.py' ./build.sh");
         namesNothing("sudo python3 tool.py");
         namesNothing("timeout 60 python3 tool.py");
-        assertThat(ProgramFiles.scriptOf("python3 tool.py", root, ".:/usr/bin")).isEmpty();
-        assertThat(ProgramFiles.scriptOf("python3 tool.py", root, "/usr/bin::/bin")).isEmpty();
-        assertThat(ProgramFiles.scriptOf("python3 tool.py", root, "bin:/usr/bin")).isEmpty();
+        assertThat(ProgramFiles.scriptsOf("python3 tool.py", root, ".:/usr/bin")).isEmpty();
+        assertThat(ProgramFiles.scriptsOf("python3 tool.py", root, "/usr/bin::/bin")).isEmpty();
+        assertThat(ProgramFiles.scriptsOf("python3 tool.py", root, "bin:/usr/bin")).isEmpty();
     }
 
     @Test
@@ -204,10 +206,52 @@ public class AscriptIsNamedOnlyWhereTheLineMakesItCertainTest {
     }
 
     @Test
+    public void aStatusPrintedAfterTheScriptStillNamesIt() {
+        // The shapes a recorded run used to test a reset script, each of which named nothing, so
+        // the reviewer refused the run for not being shown the script.
+        names("bash build.sh 2>&1 | tail -n 60 ; echo \"EXIT=${PIPESTATUS[0]}\"", "build.sh");
+        names("bash build.sh > out.txt 2>&1; echo \"EXIT=$?\" >> out.txt", "build.sh");
+        names("cd ./tools && A=1 B=2 python3 run.py 2>&1 | grep -E \"Wiped|Error|done\"; "
+              + "echo \"PIPE_EXIT=${PIPESTATUS[0]}\"", "tools/run.py");
+        names("bash build.sh || echo failed", "build.sh");
+        names("bash build.sh;", "build.sh");
+        names("python3 tool.py | grep -E '\\.sh$'", "tool.py");
+        names("bash build.sh \"$HOME\" >&2", "build.sh");
+    }
+
+    @Test
+    public void aSyntaxCheckRunsNothingAndEveryScriptThatRunsIsNamed() {
+        names("bash -n build.sh && echo SYNTAX_OK && bash build && echo RAN", "build");
+        names("bash -n build.sh", new String[0]);
+        names("bash build.sh && python3 tool.py && bash build.sh", "build.sh", "tool.py");
+    }
+
+    @Test
+    public void aStepThatIsNotOneOfTheThreeNamesNothing() {
+        namesNothing("bash build.sh; rm -f out.txt");
+        namesNothing("echo hi > build.sh; bash build.sh");
+        namesNothing("bash build.sh && echo hi >> ./build.sh");
+        namesNothing("printf -v PATH /tmp && bash build.sh");
+        namesNothing("X=1 echo hi && bash build.sh");
+        namesNothing("bash build.sh && cd ./tools && python3 run.py");
+        namesNothing("bash build.sh ;; echo hi");
+        namesNothing("; bash build.sh");
+        namesNothing("bash build.sh && echo hi > \"$OUT\"");
+        namesNothing("bash $SCRIPT && echo hi");
+        namesNothing("bash -n $SCRIPT && bash build.sh");
+        namesNothing("bash build.sh && echo ${X:-$(id)}");
+        namesNothing("bash build.sh && echo $((1+1))");
+        namesNothing("bash build.sh >| out.txt");
+        namesNothing("bash build.sh &> out.txt");
+        namesNothing("bash build.sh && echo \"a\\b\"");
+        namesNothing("yes | bash build.sh");
+    }
+
+    @Test
     public void aLineThatCannotBeReadNamesNothing() {
         namesNothing(null);
         namesNothing("");
         namesNothing("python3 tool\u0000.py");
-        assertThat(ProgramFiles.scriptOf("python3 tool.py", null, SAFE_PATH)).isEmpty();
+        assertThat(ProgramFiles.scriptsOf("python3 tool.py", null, SAFE_PATH)).isEmpty();
     }
 }

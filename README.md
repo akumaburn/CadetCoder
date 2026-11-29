@@ -14,7 +14,7 @@ shell, timers, background jobs, sessions, themes and prompt templates. Requests
 ask providers for zero data retention by default.
 
 Build it with `mvn clean package -DskipTests`. The jar lands at
-`target/CadetCoder-1.5.1-SNAPSHOT.jar`.
+`target/CadetCoder-1.5.2-SNAPSHOT.jar`.
 
 ![A session in the CadetCoder interactive shell. The user lists and searches a
 small Java project, then asks in plain English why it crashes. The model reads
@@ -86,17 +86,17 @@ cd cadetcoder
 mvn clean package -DskipTests
 ```
 
-The executable jar lands at `target/CadetCoder-1.5.1-SNAPSHOT.jar`. Define an
+The executable jar lands at `target/CadetCoder-1.5.2-SNAPSHOT.jar`. Define an
 alias for the examples below.
 
 ```bash
-alias cadet='java -jar /absolute/path/to/target/CadetCoder-1.5.1-SNAPSHOT.jar'
+alias cadet='java -jar /absolute/path/to/target/CadetCoder-1.5.2-SNAPSHOT.jar'
 ```
 
 On a machine with several JDKs, pin 17 in the alias.
 
 ```bash
-alias cadet='/usr/lib/jvm/java-17-openjdk/bin/java -jar /absolute/path/to/target/CadetCoder-1.5.1-SNAPSHOT.jar'
+alias cadet='/usr/lib/jvm/java-17-openjdk/bin/java -jar /absolute/path/to/target/CadetCoder-1.5.2-SNAPSHOT.jar'
 ```
 
 CadetCoder writes its state to `~/.cadet/` on first run. That covers the
@@ -1659,13 +1659,19 @@ These are the settings the code actually consults.
   on the screen rather than filed into the step's transcript, and the answer
   comes from the shell's input line. `auto`, the default, asks the model
   instead, in a separate request that is shown one command and told to allow
-  ordinary development work. When the command is a plain run of
-  a script with `python`, `node`, `ruby`, `perl` or a shell, such as
-  `python3 tool.py`, `bash build.sh` or `./deploy.sh`, optionally after
-  `cd /path &&`, the request also shows the script, so the model judges what
-  the script does. A script outside the project, a
+  ordinary development work. The request also shows your last three messages
+  of the session, so the model can tell work you asked for from work you did
+  not. A reset script you asked for is ordinary work. When the command runs
+  scripts with `python`, `node`, `ruby`, `perl` or a shell, such as
+  `python3 tool.py`, `bash build.sh` or `./deploy.sh`, the request also shows
+  each script, so the model judges what the scripts do. The line may start
+  with `cd /path &&` and set variables before a script. It may pipe output
+  into `head`, `tail`, `grep`, `wc` or `cat`. It may join steps with `&&`,
+  `||` or `;`, where each step runs a script, checks one with `bash -n`, or
+  runs an `echo` such as `echo "EXIT=$?"`. A script outside the project, a
   credential file, a file that is not text, and any line of another shape are
-  judged from the line alone. A script over 20,000 characters is cut there.
+  judged from the line alone. A script over 20,000 characters is cut there,
+  and at most four scripts and 40,000 characters are shown in all.
   The model answers `ALLOW: <why>` or `DENY: <why>`, and anything else — a
   refusal to answer, an error, an unreachable provider — is read as a refusal.
   `auto` suits a long run whose commands are routine, and workers need `auto`
@@ -2016,7 +2022,7 @@ change how hard a run is pushed.
 ## Limitations
 
 Both items below were reproduced against
-`target/CadetCoder-1.5.1-SNAPSHOT.jar`.
+`target/CadetCoder-1.5.2-SNAPSHOT.jar`.
 
 ### `login` cannot accept a key without a TTY
 

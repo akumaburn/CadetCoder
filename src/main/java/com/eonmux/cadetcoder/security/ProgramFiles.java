@@ -5,57 +5,72 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * The script a command line runs, when the line has a shape whose script is certain.
+ * The scripts a command line runs, when the line has a shape whose scripts are certain.
  *
  * <h2>Why</h2>
  *
  * <p>The screen reads the line and nothing else. For {@code python3 tool.py}, what the command does
  * is written in {@code tool.py}, and a judgement from the line alone can only guess. Whoever judges
- * the line can read the script instead.</p>
+ * the line can read the scripts instead.</p>
  *
- * <h2>Why only one shape</h2>
+ * <h2>Why only these shapes</h2>
  *
- * <p>The script is shown as what will run, so it must be what runs. A shell line can change a file
+ * <p>A script is shown as what will run, so it must be what runs. A shell line can change a file
  * before it runs it, run it from another directory, or run something else under the same name, in
  * more ways than a reader of the line can follow: {@code git checkout}, a brace expansion, a
  * {@code >&} redirection, a {@code cd} that fails, a program found first on {@code PATH}. So the
- * script is named only for a line of this shape, and for any other line nothing is named:</p>
+ * scripts are named only for a line of this shape, and for any other line nothing is named:</p>
  *
  * <pre>
- * [cd DIR &amp;&amp;] PROGRAM [options] SCRIPT [arguments] [&gt; FILE] [2&gt;&amp;1] [| READER ...]
+ * [cd DIR &amp;&amp;] STEP [| READER ...] [OPERATOR STEP [| READER ...] ...] [;]
  * </pre>
  *
  * <ul>
+ *   <li>{@code OPERATOR} is {@code &amp;&amp;}, {@code ||} or {@code ;}.</li>
+ *   <li>A {@code STEP} is one of three things. It runs a script: {@code PROGRAM [options] SCRIPT
+ *       [arguments]}, after any variable assignments that leave what runs alone. It checks a
+ *       script's syntax and runs none of it, as {@code bash -n SCRIPT} does. Or it is an
+ *       {@code echo}, which changes nothing but the files it is redirected into.</li>
  *   <li>{@code PROGRAM} is {@code python}, {@code node}, {@code ruby} or {@code perl} and
  *       {@code SCRIPT} has one of its extensions, as in {@code python3 tool.py}; or a shell and any
  *       file, as in {@code bash build}; or the script is the program, run by its path, as in
  *       {@code ./build.sh}. Interpreters that load code named in a configuration file, such as
  *       {@code bun} with its {@code preload}, are not on the list.</li>
  *   <li>{@code DIR} is absolute or starts with {@code ./}, so {@code CDPATH} does not apply, and it
- *       is an existing directory, so the {@code cd} succeeds before {@code &&} runs the rest.</li>
+ *       is an existing directory, so the {@code cd} succeeds before {@code &amp;&amp;} runs the
+ *       rest.</li>
  *   <li>{@code READER} is {@code head}, {@code tail}, {@code grep}, {@code wc} or {@code cat}, none
  *       of which writes a file.</li>
- *   <li>The line holds no expansion, pattern, substitution, {@code ~}, {@code ;}, {@code <},
- *       parenthesis, backslash or line break, and no {@code &} but the {@code &&} after {@code cd}
- *       and a redirection between numbered streams such as {@code 2>&1}.</li>
- *   <li>The script, the directory and every redirection name a path with no {@code ..} step.</li>
- *   <li>Each option before the script is on the program's short list of options that take no
+ *   <li>Outside quotes the line holds no pattern, brace, substitution, {@code ~}, {@code <},
+ *       parenthesis, {@code #} or {@code !}, and no {@code &amp;} but in {@code &amp;&amp;} and in
+ *       a redirection between numbered streams such as {@code 2>&amp;1}. Outside single quotes
+ *       it holds no backslash or backtick. It holds no line break and no NUL anywhere, and no
+ *       other control character outside quotes. The only expansions are a variable's value,
+ *       as in {@code $HOME}, {@code ${NAME}} or {@code ${PIPESTATUS[0]}}, and a special parameter
+ *       such as {@code $?}. None of them names a program, an option before a script, a script, a
+ *       directory or a redirection.</li>
+ *   <li>Every script, directory and redirection names a path with no {@code ..} step.</li>
+ *   <li>Each option before a script is on the program's short list of options that take no
  *       value, load no other code and change no directory, such as {@code python3 -u} and
  *       {@code bash -euo pipefail}. Any other option, such as {@code python3 -c} or
  *       {@code node -r}, names nothing.</li>
- *   <li>No redirection writes into the script, under any name.</li>
+ *   <li>Every redirection writes, and none writes into any of the line's scripts, under any
+ *       name.</li>
  *   <li>{@code PATH} holds only absolute directories, so a program in the project cannot stand in
  *       for the one its name says.</li>
  * </ul>
+ *
+ * <p>One script can change another before it runs. Both are shown, so that change is in what the
+ * reviewer reads.</p>
  */
 public final class ProgramFiles {
 
@@ -88,88 +103,259 @@ public final class ProgramFiles {
     /** The values a shell's {@code -o} may take before its script. */
     private static final Set<String> SHELL_O_VALUES = Set.of("pipefail", "errexit", "nounset", "xtrace");
 
+    /** Options of a shell that only checks a script, as in {@code bash -n} and {@code sh -nv}. */
+    private static final Pattern SYNTAX_CHECK_OPTIONS = Pattern.compile("-[nvxeu]+");
+
     /** Programs a script's output may be piped into. None of them writes a file. */
     private static final Set<String> READERS = Set.of("head", "tail", "grep", "wc", "cat");
 
-    /** Characters that make the shell read a line in a way this does not follow. */
-    private static final Pattern UNFOLLOWED = Pattern.compile("[$`{}*?\\[\\]~;<()!#\\\\\\r\\n]");
+    /** The operators that may join two steps. */
+    private static final Set<String> BETWEEN_STEPS = Set.of("&&", "||", ";");
 
-    /** A redirection between numbered streams, such as {@code 2>&1}, whose {@code &} is not an operator. */
-    private static final Pattern STREAM_TO_STREAM = Pattern.compile("(?<![0-9])[0-9]>&[0-9](?![0-9])");
+    /** Characters that, outside quotes, make the shell read a line in a way this does not follow. */
+    private static final String UNFOLLOWED_UNQUOTED = "{}*?[]~<()#";
+
+    /** A variable's name. */
+    private static final Pattern NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
+
+    /** The expansions of a variable this follows: {@code ${NAME}} and {@code ${NAME[0]}}. */
+    private static final Pattern BRACED = Pattern.compile("\\$\\{[A-Za-z_][A-Za-z0-9_]*(\\[[0-9]+])?}");
 
     private ProgramFiles() {
     }
 
     /**
-     * The script a command line runs, when its shape makes the script certain.
+     * The scripts a command line runs, when its shape makes them certain.
      *
      * @param command          the command line
      * @param workingDirectory the directory the command runs in
-     * @return the script, absolute and normalized; empty for any other line
+     * @return the scripts, absolute and normalized, in the order the line runs them; empty for
+     *         any other line
      */
-    public static Optional<Path> scriptOf(String command, Path workingDirectory) {
-        return scriptOf(command, workingDirectory, System.getenv("PATH"));
+    public static List<Path> scriptsOf(String command, Path workingDirectory) {
+        return scriptsOf(command, workingDirectory, System.getenv("PATH"));
     }
 
     /**
-     * {@link #scriptOf(String, Path)} with the search path given.
+     * {@link #scriptsOf(String, Path)} with the search path given.
      *
      * @param command          the command line
      * @param workingDirectory the directory the command runs in
      * @param searchPath       the {@code PATH} the command runs with
-     * @return the script, absolute and normalized; empty for any other line
+     * @return the scripts, absolute and normalized; empty for any other line
      */
-    static Optional<Path> scriptOf(String command, Path workingDirectory, String searchPath) {
+    static List<Path> scriptsOf(String command, Path workingDirectory, String searchPath) {
         try {
-            return Optional.ofNullable(find(command, workingDirectory, searchPath));
+            return find(command, workingDirectory, searchPath);
         } catch (RuntimeException unreadable) {
-            return Optional.empty();
+            return List.of();
         }
     }
 
-    private static Path find(String command, Path workingDirectory, String searchPath) {
+    private static List<Path> find(String command, Path workingDirectory, String searchPath) {
         if (command == null || workingDirectory == null || !onlyAbsolute(searchPath)
-            || UNFOLLOWED.matcher(command).find()) {
-            return null;
+            || !followed(command)) {
+            return List.of();
         }
-        String  operators = STREAM_TO_STREAM.matcher(command).replaceAll("");
-        boolean cd        = operators.contains("&&");
-        if (operators.replaceFirst("&&", "").contains("&") || command.contains("||")) {
-            return null;
+        ShellCommandLine               line     = ShellCommandLine.parse(command);
+        List<ShellCommandLine.Segment> segments = line.segments();
+        if (segments.isEmpty() || line.startsWithOperator() || line.isBackground()
+            || segments.stream().anyMatch(segment -> !segment.substitutions().isEmpty())) {
+            return List.of();
         }
-        List<ShellCommandLine.Segment> segments = ShellCommandLine.parse(command).segments();
-        if (segments.size() != 1 + countOf(command, '|') + (cd ? 1 : 0)) {
-            return null;
-        }
-        Path here  = workingDirectory.toAbsolutePath().normalize();
-        int  first = 0;
-        if (cd) {
-            if (command.indexOf('|') >= 0 && command.indexOf('|') < command.indexOf("&&")) {
-                return null;
-            }
-            here  = afterCd(segments.get(0), here);
-            first = 1;
+        Path here = workingDirectory.toAbsolutePath().normalize();
+        int  at   = 0;
+        if (isCd(segments.get(0))) {
+            here = "&&".equals(line.operatorAfter(0)) ? afterCd(segments.get(0), here) : null;
             if (here == null) {
-                return null;
+                return List.of();
+            }
+            at = 1;
+        }
+        if (at >= segments.size()) {
+            return List.of();
+        }
+        List<Path>                      scripts   = new ArrayList<>();
+        List<ShellCommandLine.Redirect> redirects = new ArrayList<>();
+        while (at < segments.size()) {
+            ShellCommandLine.Segment step = segments.get(at);
+            if (!isEcho(step) && !checksSyntax(step)) {
+                Path script = scriptRunBy(step, here);
+                if (script == null) {
+                    return List.of();
+                }
+                scripts.add(script);
+            }
+            redirects.addAll(step.redirects());
+            String operator = line.operatorAfter(at++);
+            while ("|".equals(operator)) {
+                if (at >= segments.size() || !isReader(segments.get(at))) {
+                    return List.of();
+                }
+                operator = line.operatorAfter(at++);
+            }
+            boolean more = at < segments.size();
+            if (more ? !BETWEEN_STEPS.contains(operator)
+                     : !operator.isEmpty() && !";".equals(operator)) {
+                return List.of();
             }
         }
-        for (int i = first + 1; i < segments.size(); i++) {
-            ShellCommandLine.Segment reader = segments.get(i);
-            if (reader.isEmpty() || !READERS.contains(reader.tokens().get(0))
-                || !reader.redirects().isEmpty()) {
-                return null;
+        for (ShellCommandLine.Redirect redirect : redirects) {
+            if (!redirect.writes() || redirect.target().contains("$")) {
+                return List.of();
+            }
+            for (Path script : scripts) {
+                if (writesInto(redirect.target(), here, script)) {
+                    return List.of();
+                }
             }
         }
-        Path script = scriptRunBy(segments.get(first), here);
-        if (script == null) {
-            return null;
-        }
-        for (ShellCommandLine.Redirect redirect : segments.get(first).redirects()) {
-            if (!redirect.writes() || writesInto(redirect.target(), here, script)) {
-                return null;
+        return scripts.stream().distinct().toList();
+    }
+
+    /**
+     * Whether the shell reads the line only in ways this follows.
+     *
+     * <p>Quote-aware, because what a character does depends on whether it is quoted: a {@code |}
+     * inside {@code grep -E "a|b"} is text, and {@code ${PIPESTATUS[0]}} inside double quotes is
+     * a variable, not a pattern.</p>
+     */
+    static boolean followed(String line) {
+        char quote = 0;
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (c == '\r' || c == '\n' || c == 0
+                || (quote == 0 && Character.isISOControl(c))) {
+                return false;
+            }
+            if (quote == '\'') {
+                // Nothing is special inside single quotes, as in grep -E '\.sh$'.
+                quote = c == '\'' ? 0 : quote;
+                continue;
+            }
+            if (c == '\\' || c == '`') {
+                return false;
+            }
+            if (c == '$') {
+                int end = expansionEnd(line, i);
+                if (end < 0) {
+                    return false;
+                }
+                i = end - 1;
+                continue;
+            }
+            if (c == '!') {
+                return false;
+            }
+            if (quote == '"') {
+                quote = c == '"' ? 0 : quote;
+                continue;
+            }
+            if (c == '\'' || c == '"') {
+                quote = c;
+            } else if (UNFOLLOWED_UNQUOTED.indexOf(c) >= 0) {
+                return false;
+            } else if (c == ';' && i + 1 < line.length() && line.charAt(i + 1) == ';') {
+                return false;
+            } else if (c == '&') {
+                if (i + 1 >= line.length() || line.charAt(i + 1) != '&') {
+                    return false;
+                }
+                i++;
+            } else if (c == '|' && i + 1 < line.length() && line.charAt(i + 1) == '&') {
+                return false;
+            } else if (c == '>') {
+                int after = redirectionEnd(line, i);
+                if (after < 0) {
+                    return false;
+                }
+                i = after - 1;
             }
         }
-        return script;
+        return quote == 0;
+    }
+
+    /**
+     * Where a {@code >} or {@code >>} ends, or {@code -1} for one this does not follow.
+     *
+     * <p>{@code >|} replaces a file that {@code noclobber} protects, and {@code >&WORD} sends both
+     * streams to a file the parser does not see as one. The one {@code >&} followed is a
+     * redirection between numbered streams, such as {@code 2>&1}.</p>
+     */
+    private static int redirectionEnd(String line, int at) {
+        int next = at + 1;
+        if (next < line.length() && line.charAt(next) == '>') {
+            next++;
+        }
+        if (next < line.length() && line.charAt(next) == '|') {
+            return -1;
+        }
+        if (next >= line.length() || line.charAt(next) != '&') {
+            return next;
+        }
+        boolean descriptorBefore = at > 0 && Character.isDigit(line.charAt(at - 1));
+        boolean longDescriptor   = at > 1 && descriptorBefore && Character.isDigit(line.charAt(at - 2));
+        int     digit            = next + 1;
+        boolean oneDigitAfter    = digit < line.length() && Character.isDigit(line.charAt(digit))
+                                   && (digit + 1 >= line.length()
+                                       || !Character.isDigit(line.charAt(digit + 1)));
+        return oneDigitAfter && !longDescriptor ? digit + 1 : -1;
+    }
+
+    /**
+     * Where an expansion that starts at {@code $} ends, or {@code -1} for one this does not
+     * follow, such as {@code $(...)}, {@code $((...))} or {@code ${NAME:-...}}.
+     */
+    private static int expansionEnd(String line, int at) {
+        if (at + 1 >= line.length()) {
+            return -1;
+        }
+        char next = line.charAt(at + 1);
+        if ("?#@*$!-".indexOf(next) >= 0 || Character.isDigit(next)) {
+            return at + 2;
+        }
+        Matcher braced = BRACED.matcher(line).region(at, line.length());
+        if (braced.lookingAt()) {
+            return braced.end();
+        }
+        Matcher name = NAME.matcher(line).region(at + 1, line.length());
+        return name.lookingAt() ? name.end() : -1;
+    }
+
+    /** Whether a step is an {@code echo}, which runs nothing. */
+    private static boolean isEcho(ShellCommandLine.Segment step) {
+        return !step.isEmpty() && "echo".equals(step.tokens().get(0)) && !step.isHidden(0);
+    }
+
+    /** Whether a step checks a script's syntax and runs none of it, as {@code bash -n x.sh}. */
+    private static boolean checksSyntax(ShellCommandLine.Segment step) {
+        List<String> tokens = step.tokens();
+        if (tokens.size() < 3 || step.isHidden(0)) {
+            return false;
+        }
+        Interpreter shell = interpreter(tokens.get(0));
+        if (shell == null || !shell.extensions().isEmpty()) {
+            return false;
+        }
+        boolean checks = false;
+        int     at     = 1;
+        for (; at < tokens.size() && tokens.get(at).startsWith("-"); at++) {
+            if (step.isHidden(at) || !SYNTAX_CHECK_OPTIONS.matcher(tokens.get(at)).matches()) {
+                return false;
+            }
+            checks |= tokens.get(at).contains("n");
+        }
+        return checks && at < tokens.size() && !step.isHidden(at);
+    }
+
+    /** Whether a segment reads its input and writes no file. */
+    private static boolean isReader(ShellCommandLine.Segment reader) {
+        return !reader.isEmpty() && READERS.contains(reader.tokens().get(0)) && !reader.isHidden(0)
+               && reader.redirects().isEmpty();
+    }
+
+    private static boolean isCd(ShellCommandLine.Segment segment) {
+        return !segment.isEmpty() && "cd".equals(segment.tokens().get(0));
     }
 
     /**
@@ -225,7 +411,7 @@ public final class ProgramFiles {
             return null;
         }
         List<String> tokens = all.subList(skip, all.size());
-        if (tokens.isEmpty()) {
+        if (tokens.isEmpty() || segment.isHidden(skip)) {
             return null;
         }
         String program = tokens.get(0);
@@ -239,6 +425,11 @@ public final class ProgramFiles {
         int at = spec.extensions().isEmpty() ? shellScriptIndex(tokens) : scriptIndex(tokens, spec);
         if (at < 0) {
             return null;
+        }
+        for (int i = skip; i <= skip + at; i++) {
+            if (segment.isHidden(i)) {
+                return null;
+            }
         }
         String name = tokens.get(at).toLowerCase(Locale.ROOT);
         if (!spec.extensions().isEmpty() && spec.extensions().stream().noneMatch(name::endsWith)) {
@@ -313,7 +504,8 @@ public final class ProgramFiles {
     /** The directory {@code cd DIR} moves to, when it certainly succeeds; otherwise {@code null}. */
     private static Path afterCd(ShellCommandLine.Segment segment, Path from) {
         List<String> tokens = segment.tokens();
-        if (tokens.size() != 2 || !tokens.get(0).equals("cd") || !segment.redirects().isEmpty()) {
+        if (tokens.size() != 2 || !tokens.get(0).equals("cd") || !segment.redirects().isEmpty()
+            || segment.isHidden(1)) {
             return null;
         }
         String target = tokens.get(1);
@@ -350,15 +542,5 @@ public final class ProgramFiles {
             }
         }
         return true;
-    }
-
-    private static int countOf(String text, char c) {
-        int count = 0;
-        for (int i = 0; i < text.length(); i++) {
-            if (text.charAt(i) == c) {
-                count++;
-            }
-        }
-        return count;
     }
 }

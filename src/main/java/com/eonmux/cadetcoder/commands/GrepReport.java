@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.commands;
 
 import com.eonmux.cadetcoder.OutputFormatter;
+import com.eonmux.cadetcoder.security.SecurityValidator;
 import com.eonmux.cadetcoder.ui.ColorTheme;
 import com.eonmux.cadetcoder.ui.ColorThemeManager;
 import com.eonmux.cadetcoder.ui.Glyphs;
@@ -198,8 +199,9 @@ final class GrepReport {
     /**
      * Says, once and after the matches, which files the security rules kept this search out of.
      *
-     * <p>{@code read} and {@code ls} refuse these files out loud, so this says so too -- the
-     * omission is exactly the one a person would want to know about. Two rules, and so two lines,
+     * <p>{@code read} and {@code ls} say what they will not show, so this says so too -- the
+     * omission is exactly the one a person would want to know about. A skipped dotenv file is one
+     * {@code read} shows with its values hidden, and the warning says so. Two rules, and so two lines,
      * because they answer different questions: one file holds credentials, the other resolves
      * somewhere this tool does not read from at all.</p>
      *
@@ -214,6 +216,11 @@ final class GrepReport {
                                                        credentials.size(),
                                                        credentials.size() == 1 ? " was" : "s were",
                                                        names(credentials)));
+            SecurityValidator validator = new SecurityValidator();
+            if (credentials.stream().anyMatch(path -> validator.isReadMasked(path.toString()))) {
+                OutputFormatter.printInfo("'read' shows a .env file with its values hidden, so "
+                                          + "the names it sets can be seen.");
+            }
         }
 
         List<Path> unsafe = search.refusedUnsafePaths();

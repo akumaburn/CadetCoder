@@ -59,11 +59,16 @@ public final class ShellCommandLine {
     }
 
     private final List<Segment> segments;
+    private final List<String>  operators;
     private final boolean       background;
+    private final boolean       leadingOperator;
 
-    private ShellCommandLine(List<Segment> segments, boolean background) {
-        this.segments   = Collections.unmodifiableList(segments);
-        this.background = background;
+    private ShellCommandLine(List<Segment> segments, List<String> operators, boolean background,
+                             boolean leadingOperator) {
+        this.segments        = Collections.unmodifiableList(segments);
+        this.operators       = Collections.unmodifiableList(operators);
+        this.background      = background;
+        this.leadingOperator = leadingOperator;
     }
 
     /**
@@ -83,6 +88,25 @@ public final class ShellCommandLine {
      */
     public List<Segment> segments() {
         return segments;
+    }
+
+    /**
+     * The operator written after a segment: {@code |}, {@code ||}, {@code &&}, {@code ;},
+     * {@code &}, a parenthesis or a line break.
+     *
+     * <p>Two operators with no command between them are returned together, as in {@code ;;}, so
+     * that no caller reads them as one it knows.</p>
+     *
+     * @param index a segment's position in {@link #segments()}
+     * @return the operator, or {@code ""} when nothing follows the segment
+     */
+    public String operatorAfter(int index) {
+        return index >= 0 && index < operators.size() ? operators.get(index) : "";
+    }
+
+    /** @return whether an operator comes before the first command, as in {@code ; ls} */
+    public boolean startsWithOperator() {
+        return leadingOperator;
     }
 
     /**
@@ -123,7 +147,9 @@ public final class ShellCommandLine {
 
         private final String line;
 
-        private final List<Segment> segments = new ArrayList<>();
+        private final List<Segment> segments  = new ArrayList<>();
+        private final List<String>  operators = new ArrayList<>();
+        private boolean             leadingOperator;
 
         private List<String>            tokens        = new ArrayList<>();
         private List<Redirect>          redirects     = new ArrayList<>();
@@ -215,8 +241,10 @@ public final class ShellCommandLine {
                 append(c);
                 at++;
             }
-            endSegment();
-            return new ShellCommandLine(segments, background);
+            if (endSegment()) {
+                operators.add("");
+            }
+            return new ShellCommandLine(segments, operators, background, leadingOperator);
         }
 
         private boolean isSubstitutionStart(char c) {
@@ -318,7 +346,15 @@ public final class ShellCommandLine {
             if (c == '&' && !doubled) {
                 background = true;
             }
-            endSegment();
+            String operator = doubled ? String.valueOf(c) + c : String.valueOf(c);
+            if (endSegment()) {
+                operators.add(operator);
+            } else if (!operators.isEmpty()) {
+                int last = operators.size() - 1;
+                operators.set(last, operators.get(last) + operator);
+            } else {
+                leadingOperator = true;
+            }
             at += doubled ? 2 : 1;
         }
 
@@ -353,10 +389,11 @@ public final class ShellCommandLine {
             tokens.add(text);
         }
 
-        private void endSegment() {
+        /** @return whether a segment was ended, rather than an empty one dropped */
+        private boolean endSegment() {
             endToken();
             if (tokens.isEmpty() && redirects.isEmpty() && substitutions.isEmpty()) {
-                return;
+                return false;
             }
             segments.add(new Segment(List.copyOf(tokens), List.copyOf(redirects),
                                      List.copyOf(substitutions), List.copyOf(hidden)));
@@ -364,6 +401,7 @@ public final class ShellCommandLine {
             redirects     = new ArrayList<>();
             substitutions = new ArrayList<>();
             hidden        = new ArrayList<>();
+            return true;
         }
     }
 }
