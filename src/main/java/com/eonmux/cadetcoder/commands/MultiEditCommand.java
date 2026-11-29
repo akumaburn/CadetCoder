@@ -446,9 +446,9 @@ public class MultiEditCommand extends LoggingCommandSupport implements Iterative
                         ReadBeforeEdit.sawContents(path);
                         OutputFormatter.printSuccess("All edits applied successfully to " + path.getFileName());
 
-                        // Count changes
-                        int changeCount = countChanges(originalContent, workingContent);
-                        OutputFormatter.printInfo("Total lines changed: " + changeCount);
+                        UnifiedDiff.Tally tally = UnifiedDiff.tally(originalContent, workingContent);
+                        OutputFormatter.printInfo("Lines changed: " + tally.added() + " added, "
+                                                  + tally.removed() + " removed");
 
                         // Auto-commit if enabled
                         GitIntegrationManager gitManager = GitIntegrationManager.getInstance();
@@ -720,28 +720,6 @@ public class MultiEditCommand extends LoggingCommandSupport implements Iterative
                    op.newString +
                    content.substring(index + op.oldString.length());
         }
-    }
-
-    /**
-     * Counts the number of changed lines between two strings
-     */
-    private int countChanges(String original, String modified) {
-        String[] originalLines = original.split("\\r?\\n");
-        String[] modifiedLines = modified.split("\\r?\\n");
-
-        int changes  = 0;
-        int maxLines = Math.max(originalLines.length, modifiedLines.length);
-
-        for (int i = 0; i < maxLines; i++) {
-            String origLine = i < originalLines.length ? originalLines[i] : "";
-            String modLine  = i < modifiedLines.length ? modifiedLines[i] : "";
-
-            if (!origLine.equals(modLine)) {
-                changes++;
-            }
-        }
-
-        return changes;
     }
 
     @Override

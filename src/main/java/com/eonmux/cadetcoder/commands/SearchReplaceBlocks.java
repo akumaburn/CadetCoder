@@ -126,7 +126,9 @@ final class SearchReplaceBlocks {
             }
             int at = working.indexOf(search);
             if (at < 0) {
-                error.append("SEARCH block #").append(b + 1).append(" did not match the file");
+                // What is there instead, as multiedit says it: see UnmatchedEdit.
+                error.append("SEARCH block #").append(b + 1).append(" did not match the file. ")
+                     .append(UnmatchedEdit.reasonItDidNotMatch(working, search));
                 return null;
             }
             working = working.substring(0, at) + replace + working.substring(at + search.length());

@@ -110,6 +110,61 @@ public class AneditThatMissesSaysWhatIsThereInsteadTest {
         assertThat(why).contains("2 times");
     }
 
+    /**
+     * The miss from a recorded run: the edit's first line said {@code ├──} where the file says
+     * {@code └──}. One character in eighty was reported as text that may be in a different file.
+     */
+    @Test
+    public void afirstLineWrongByOneCharacterIsFoundByTheClosestLine() {
+        String held = "```\nscripts/\n"
+                + "├── review/                      # Isolated browser review\n"
+                + "└── init.sql                     # Docker MySQL charset and grants\n"
+                + "```\n";
+
+        String why = UnmatchedEdit.reasonItDidNotMatch(held,
+                "├── init.sql                     # Docker MySQL charset and grants\n└──");
+
+        assertThat(why).doesNotContain("different file");
+        assertThat(why).contains("closest is line 4").contains("column 1");
+        assertThat(why).contains("     4\u2502└── init.sql");
+    }
+
+    @Test
+    public void afirstLineUnlikeAnyIsFoundByAlaterLineTheFileHoldsOnce() {
+        String held = "class Thing {\n    // keep\n    int value = 30;\n    int other = 40;\n}\n";
+
+        String why = UnmatchedEdit.reasonItDidNotMatch(held,
+                "    // something else entirely\n    int value = 30;\n    int other = 40;");
+
+        assertThat(why).contains("its line 2 is: line 3 of the file");
+        assertThat(why).contains("     2\u2502    // keep").contains("     3\u2502    int value = 30;");
+    }
+
+    @Test
+    public void ashortLineIsNotOfferedAsTheClosest() {
+        String held = "int a;\nint b;\n";
+
+        String why = UnmatchedEdit.reasonItDidNotMatch(held, "int c;");
+
+        assertThat(why).contains("not in this file");
+    }
+
+    /** {@code edit}'s SEARCH blocks miss the same way, and are told the same thing. */
+    @Test
+    public void asearchBlockThatMissesSaysWhatIsThereInstead() {
+        StringBuilder error = new StringBuilder();
+
+        String applied = SearchReplaceBlocks.applyTo("class Thing {\n    int value = 30;\n}\n",
+                java.util.List.<String[]>of(new String[] {"        int value = 30;",
+                                                          "        int value = 45;"}),
+                error);
+
+        assertThat(applied).isNull();
+        assertThat(error.toString()).contains("SEARCH block #1 did not match the file")
+                                    .contains("spacing at the start or end")
+                                    .contains("     2\u2502    int value = 30;");
+    }
+
     @Test
     public void thereIsNothingToSayAboutAnEmptyOldText() {
         assertThat(UnmatchedEdit.reasonItDidNotMatch("alpha\n", "")).contains("empty");

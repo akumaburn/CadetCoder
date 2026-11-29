@@ -568,8 +568,8 @@ public class EditCommand extends LoggingCommandSupport implements IterativeComma
                     StringBuilder applyError = new StringBuilder();
                     contentToWrite = SearchReplaceBlocks.applyTo(existing, blocks, applyError);
                     if (contentToWrite == null) {
-                        OutputFormatter.printError("Could not apply edit to " + filename + ": " +
-                                applyError + "; file left unchanged.");
+                        OutputFormatter.printError("Could not apply the edit to " + filename
+                                + ", so the file is unchanged. " + applyError);
                         continue;
                     }
                 } else if (content.contains("<<<<<<<") || content.contains(">>>>>>>")) {

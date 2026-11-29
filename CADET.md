@@ -1636,6 +1636,15 @@ names how the file differs: line endings, the spacing at the ends of lines, or
 neither. It then quotes the file's own lines at the place the edit aimed at,
 verbatim, for the reader to copy. A bare `String not found:` with the start of
 the searched text tells the reader nothing new, and a model then guesses again.
+The place is the line that matches the edit's first line, ignoring indentation.
+When no line matches, it is the line closest to that first line, and then a
+later line of the edit that the file holds once. A line shorter than 8
+characters locates nothing, because it resembles too many others. `edit`'s
+SEARCH blocks report a miss through the same class.
+
+`multiedit` reports how many lines it added and removed with
+`UnifiedDiff.tally`, the count `diff --stat` prints. A count of lines that differ
+at the same position counted every line after an insertion as changed.
 
 `read` shows each line as its number, a bar (`│`) and the line exactly as it is
 (`ReadCommand.numberedLine`). The bar marks where the line starts, so a model

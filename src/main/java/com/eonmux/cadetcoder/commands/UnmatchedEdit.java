@@ -26,6 +26,15 @@ import java.util.List;
  * <p>Describing it ("the indentation differs") still leaves the model to reconstruct the line, and
  * reconstructing the line from memory is the thing that failed. The quoted lines are the answer,
  * not a hint towards it.</p>
+ *
+ * <h2>How the place is found when the first line is wrong</h2>
+ *
+ * <p>The place used to be found only by the edit's first line, so a first line wrong by a single
+ * character was reported as text that is not in the file at all. A recorded run wrote
+ * {@code ├── init.sql} for the line {@code └── init.sql}, was told the text "may be in a different
+ * file", and spent a request reading the file again. The place is now also found by the file's
+ * line closest to the edit's first line, and then by a later line of the edit that the file holds
+ * once. A short line is never used for either, because short lines resemble too many others.</p>
  */
 final class UnmatchedEdit {
 
@@ -34,6 +43,22 @@ final class UnmatchedEdit {
 
     /** Longest quoted block, in characters, whatever the line count. */
     private static final int MOST_CHARACTERS_QUOTED = 4000;
+
+    /** Shortest line, stripped, that can locate the place by resemblance or on its own. */
+    private static final int SHORTEST_LOCATING_LINE = 8;
+
+    /** Most characters of a line that may differ, as a share of its length, for it to be close. */
+    private static final double MOST_DIFFERENCE_SHARE = 0.15;
+
+    /** Longest line compared for resemblance; a longer one is not compared at all. */
+    private static final int LONGEST_COMPARED_LINE = 500;
+
+    /** Largest file searched for a close line, in lines. */
+    private static final int MOST_LINES_COMPARED = 20_000;
+
+    /** Where the edit was aiming, and the sentence that says how it was found. */
+    private record Place(int line, String found) {
+    }
 
     private UnmatchedEdit() {
     }
@@ -60,21 +85,146 @@ final class UnmatchedEdit {
         List<Integer> where = whereThatLineIs(held, first);
         String        why   = howTheFileDiffers(content, wanted);
 
-        if (where.isEmpty()) {
+        Place place = where.isEmpty() ? placeWithoutTheFirstLine(held, asked, first) : null;
+        if (where.isEmpty() && place == null) {
             return why + " No line of the file matches even the first line of it, ignoring "
                    + "indentation, so that text is not in this file: it may have been changed "
                    + "already, or it may be in a different file.";
         }
 
         StringBuilder said = new StringBuilder(why);
-        if (where.size() > 1) {
+        if (place != null) {
+            said.append(' ').append(place.found());
+        } else if (where.size() > 1) {
             said.append(" Its first line occurs ").append(where.size())
                 .append(" times in the file; the first of them is quoted below.");
         }
+        int from = place != null ? place.line() : where.get(0);
         said.append("\nThe file's own lines there, as read shows them: everything after the bar is ")
             .append("the line exactly, to copy into OLD:\n")
-            .append(quoted(held, where.get(0), asked.size()));
+            .append(quoted(held, from, asked.size()));
         return said.toString();
+    }
+
+    /**
+     * Finds the place an edit was aiming at when no line of the file is its first line.
+     *
+     * @param held  every line of the file
+     * @param asked every line of the edit's text
+     * @param first the edit's first line with something on it, stripped
+     * @return the place and how it was found, or {@code null} when nothing locates it
+     */
+    private static Place placeWithoutTheFirstLine(List<String> held, List<String> asked,
+                                                  String first) {
+        int closest = closestLine(held, first);
+        if (closest >= 0) {
+            String line = held.get(closest);
+            int    column = indentation(line) + firstDifference(line.strip(), first) + 1;
+            return new Place(closest, "No line of the file is its first line exactly. The "
+                    + "closest is line " + (closest + 1) + ", which first differs from it at "
+                    + "column " + column + ".");
+        }
+        for (int at = firstMeaningfulIndex(asked) + 1; at < asked.size(); at++) {
+            String later = asked.get(at).strip();
+            if (later.length() < SHORTEST_LOCATING_LINE) {
+                continue;
+            }
+            List<Integer> found = whereThatLineIs(held, later);
+            if (found.size() == 1) {
+                int start = Math.max(0, found.get(0) - at);
+                return new Place(start, "Its first line is not in the file, but its line "
+                        + (at + 1) + " is: line " + (found.get(0) + 1) + " of the file. The "
+                        + "file's lines from where the text would start are quoted below.");
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The line of the file most like {@code wanted}, when one is close enough to be the line meant.
+     *
+     * @param held   every line of the file
+     * @param wanted the line to look for, stripped
+     * @return the index of the closest line, or {@code -1} when none is close
+     */
+    private static int closestLine(List<String> held, String wanted) {
+        if (wanted.length() < SHORTEST_LOCATING_LINE || wanted.length() > LONGEST_COMPARED_LINE
+            || held.size() > MOST_LINES_COMPARED) {
+            return -1;
+        }
+        int best     = -1;
+        int bestCost = Integer.MAX_VALUE;
+        for (int line = 0; line < held.size(); line++) {
+            String candidate = held.get(line).strip();
+            int    longer    = Math.max(candidate.length(), wanted.length());
+            int    allowed   = (int) Math.floor(longer * MOST_DIFFERENCE_SHARE);
+            if (candidate.length() < SHORTEST_LOCATING_LINE
+                || candidate.length() > LONGEST_COMPARED_LINE
+                || Math.abs(candidate.length() - wanted.length()) > allowed) {
+                continue;
+            }
+            int cost = editDistance(candidate, wanted, Math.min(allowed, bestCost - 1));
+            if (cost >= 0) {
+                best     = line;
+                bestCost = cost;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * The number of single-character changes that turn one text into the other, when it is small.
+     *
+     * @param a     one text
+     * @param b     the other
+     * @param limit the largest distance of interest
+     * @return the distance, or {@code -1} when it is larger than {@code limit}
+     */
+    private static int editDistance(String a, String b, int limit) {
+        if (limit < 0) {
+            return -1;
+        }
+        int[] previous = new int[b.length() + 1];
+        int[] current  = new int[b.length() + 1];
+        for (int j = 0; j <= b.length(); j++) {
+            previous[j] = j;
+        }
+        for (int i = 1; i <= a.length(); i++) {
+            current[0] = i;
+            int rowLeast = current[0];
+            for (int j = 1; j <= b.length(); j++) {
+                int replace = previous[j - 1] + (a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1);
+                current[j] = Math.min(replace, Math.min(previous[j], current[j - 1]) + 1);
+                rowLeast   = Math.min(rowLeast, current[j]);
+            }
+            if (rowLeast > limit) {
+                return -1;
+            }
+            int[] swap = previous;
+            previous = current;
+            current  = swap;
+        }
+        return previous[b.length()] <= limit ? previous[b.length()] : -1;
+    }
+
+    /** @return the index of the first character at which the two texts differ */
+    private static int firstDifference(String a, String b) {
+        int shorter = Math.min(a.length(), b.length());
+        for (int at = 0; at < shorter; at++) {
+            if (a.charAt(at) != b.charAt(at)) {
+                return at;
+            }
+        }
+        return shorter;
+    }
+
+    /** @return how many whitespace characters open the line */
+    private static int indentation(String line) {
+        int at = 0;
+        while (at < line.length() && Character.isWhitespace(line.charAt(at))) {
+            at++;
+        }
+        return at;
     }
 
     /**
@@ -149,12 +299,21 @@ final class UnmatchedEdit {
      * @return the first line with something on it, stripped, or {@code null} when there is none
      */
     private static String firstMeaningfulLine(List<String> lines) {
-        for (String line : lines) {
-            if (!line.isBlank()) {
-                return line.strip();
+        int at = firstMeaningfulIndex(lines);
+        return at < 0 ? null : lines.get(at).strip();
+    }
+
+    /**
+     * @param lines the lines of the text to replace
+     * @return the index of the first line with something on it, or {@code -1} when there is none
+     */
+    private static int firstMeaningfulIndex(List<String> lines) {
+        for (int at = 0; at < lines.size(); at++) {
+            if (!lines.get(at).isBlank()) {
+                return at;
             }
         }
-        return null;
+        return -1;
     }
 
     /** @return the text split into lines, keeping empty ones */
