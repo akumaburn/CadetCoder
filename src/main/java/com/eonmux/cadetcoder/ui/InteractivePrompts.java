@@ -46,11 +46,12 @@ public final class InteractivePrompts {
      * user to confirm the changes they generated, and each one blocked an agent run that way.</p>
      *
      * <p>Every one of those commands already has the right behaviour for a run with nobody to ask.
-     * This makes them take it. When {@code security.commandApproval} is {@code auto}, a question a
-     * step addresses to the user is answered by the model in a request of its own, as a shell
-     * command is judged; see {@code StandInAnswer}. In manual mode nobody answers it and the
-     * command takes its default. The action-level screening in {@code ActionRun} and the security
-     * gates the command itself consults apply in both modes.</p>
+     * This makes them take it. When the permission mode is {@code auto}, a question a step addresses
+     * to the user is answered by the model in a request of its own, as a shell command is judged;
+     * see {@code StandInAnswer}. In {@code allow} a confirmation is answered yes and any other
+     * question goes to the model. In {@code ask} nobody answers it and the command takes its
+     * default. The action-level screening in {@code ActionRun} and the security gates the command
+     * itself consults apply in every mode.</p>
      *
      * @param body what to run
      * @param <T>  what it returns

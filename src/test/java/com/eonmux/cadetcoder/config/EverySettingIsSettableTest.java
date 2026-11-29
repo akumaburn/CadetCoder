@@ -92,10 +92,10 @@ public class EverySettingIsSettableTest {
     private static final Map<String, String> IN_RANGE_SAMPLE =
             Map.of("ui.verbosityLevel", "2",
                    "performance.threads", "5",
-                   // Two names, not free text: who answers when a command needs approval. The
+                   // A few names, not free text: who answers when a command needs approval. The
                    // sample is the one the tool does not ship with, or setting it changes nothing
                    // and this test cannot tell that from a setting that was never applied.
-                   "security.commandApproval", "auto");
+                   "security.commandApproval", "allow");
 
     /** A value the given setter will accept, chosen so it differs from the shipped default. */
     private static String sampleFor(Class<?> parameterType, Object current) {

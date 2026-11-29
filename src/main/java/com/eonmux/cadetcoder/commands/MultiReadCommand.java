@@ -408,7 +408,7 @@ public class MultiReadCommand extends LoggingCommandSupport
         SecurityValidator validator = new SecurityValidator();
         List<String> readable = new ArrayList<>();
         for (String file : files) {
-            String whyRefused = validator.whyFileIsRefused(file);
+            String whyRefused = validator.whyReadIsRefused(file);
             if (whyRefused == null) {
                 readable.add(file);
             } else {

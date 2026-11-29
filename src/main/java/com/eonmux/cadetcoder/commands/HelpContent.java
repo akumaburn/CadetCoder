@@ -98,7 +98,8 @@ public final class HelpContent {
         GROUPS.put("Session and tasks",
                    List.of("session", "context", "todoread", "todowrite", "timer", "compact"));
         GROUPS.put("Providers and models", List.of("login", "copilot", "models"));
-        GROUPS.put("Settings", List.of("config", "ubermode", "theme", "prompt", "update"));
+        GROUPS.put("Settings",
+                   List.of("config", "permissions", "ubermode", "theme", "prompt", "update"));
         GROUPS.put("Help and exiting", List.of("help", "clear", "quit"));
     }
 
@@ -273,8 +274,9 @@ public final class HelpContent {
                 new Entry("Ctrl+Left / Ctrl+Right", "Move a word at a time (Alt+arrow on some "
                                                     + "terminals)"),
                 new Entry("Ctrl+W", "Delete the word behind the cursor"),
-                new Entry("Tab / Shift+Tab",
-                          "View each worker's and each job's output, live (focus mode)"),
+                new Entry("Tab", "View each worker's and each job's output, live (focus mode)"),
+                new Entry("Shift+Tab", "Next permission mode: auto (AI decides), allow, read-only, "
+                                       + "ask (you decide)"),
                 new Entry("Esc", "Back out: a prompt, select mode, a selection, a focused result, "
                                  + "then the line being typed"),
                 new Entry("F1", "Toggle this help"),

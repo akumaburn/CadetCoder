@@ -73,6 +73,8 @@ public final class CommandCatalog {
                "- read <filepath> [--limit=<lines>] [--offset=<line>]: Read a file's contents (optionally a line range)\n" +
                "  Each line is shown as its number, a bar (\u2502) and the line; everything after the bar,\n" +
                "  leading spaces and tabs included, is the line exactly as it is in the file.\n" +
+               "  A .env file is shown with every value hidden: you see which variables it sets, not\n" +
+               "  their values. Ask the user for a value you need.\n" +
                "- multiread <filepath> [<filepath>...] [--limit=<lines-per-file>] [--offset=<line>] [--max-files=<n>] [--max-total-lines=<n>]:\n" +
                "  Read SEVERAL files in one call. Prefer this over repeated `read` calls whenever you need more than one file.\n" +
                "  Paths may be literal or globs (e.g. src/**/*.java). Files that cannot be read are reported without failing the rest.\n" +

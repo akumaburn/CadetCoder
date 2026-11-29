@@ -19,7 +19,7 @@ whose models do not all answer on one wire protocol chooses per model through
 `ModelWire`.
 
 Build with Maven. The entry point is `com.eonmux.cadetcoder.Main`. The artifact
-is `target/CadetCoder-1.5-SNAPSHOT.jar`.
+is `target/CadetCoder-1.5.1-SNAPSHOT.jar`.
 
 ## Architecture
 
@@ -1399,6 +1399,13 @@ adds its own rule makes the answer depend on which command you went through.
 and hands it to `isFileAccessAllowed`, which covers traversal, the project
 boundary, system paths and the denylist together.
 
+`read` and `multiread` are the one exception, for dotenv files. They ask
+`SecurityValidator.whyReadIsRefused`, and `isReadMasked` lets through a dotenv
+file that only the credential rule refuses, including through a link.
+`security/EnvironmentFileMask` then hides every value, every plain comment and
+every line that is not an assignment. The masked read writes none of the file
+to the debug log, and `ReadBeforeEdit` does not count it as a read.
+
 `security/ShellCommandLine` is the one parse of a command line. It takes the
 line apart the way a shell would, through quotes, redirections, `$(...)`,
 backticks and every separator. It reports three things:
@@ -1422,14 +1429,27 @@ why.
 An unclear answer is logged as `SENT FOR REVIEW`, not as `BLOCKED`, and prints
 nothing. The decision that follows is logged and printed as its own event.
 
-`ai/CommandApproval` settles the unclear ones, and `security.commandApproval`
-says who is asked.
+`ai/CommandApproval` settles the unclear ones, and the session's permission
+mode says who is asked. `security/PermissionModes` holds the mode:
 
-`manual` is the default and asks the user at the terminal. Inside a worker
-nobody can be asked, so a command there that needs approval is refused. `auto`
-asks the model, in a request of its own. Anything but `ALLOW:` or `DENY:` as the
-first thing the model says is read as a refusal, so a model that deliberates out
-loud gives no consent.
+- Until the person chooses, it is `read-only` when `security.readOnlyMode` is
+  set, and `security.commandApproval` otherwise.
+- `Shift+Tab` (`ShellKeys.Action.CYCLE_PERMISSION_MODE`), `/permissions` and
+  `--permissions` choose one for the rest of the process. Nothing saves it.
+- `PermissionModes.approval()` is who answers. In `read-only` the
+  configuration's approval mode answers the few questions left.
+- `ReadOnlyGuard.isEnabled` is `current() == READ_ONLY`, so every write check
+  follows the mode.
+
+`auto` is the default and asks the model, in a request of its own. Anything but
+`ALLOW:` or `DENY:` as the first thing the model says is read as a refusal, so a
+model that deliberates out loud gives no consent. `ask` asks the user at the
+terminal. Inside a worker nobody can be asked, so in `ask` a command there that
+needs approval is refused. `allow` asks nobody: `CommandGate` runs an unclear
+command and skips the confirmation, and `StandInAnswer` answers a confirmation
+yes without a request. `allow` does not reach a question `forThePerson` marks,
+and no mode reaches a refusal. `/permissions` refuses a model through
+`ModelDispatch.refuseSetupChange`.
 
 The model is also shown the script a command runs, where the line makes the
 script certain. `security/ProgramFiles` names it only for a line of this
@@ -1470,7 +1490,7 @@ is not text, because Python runs a zip archive named `.py` by the
 value for this one request, so it cannot close its own block and address the
 model as the tool. Its name is printed with control characters replaced.
 
-In `manual` mode, `CommandApproval.askThePerson` asks inside
+In `ask` mode, `CommandApproval.askThePerson` asks inside
 `OutputCapture.outsideCapture`. An agent step runs with its output collected so
 the model can read it. A question printed into that collection would go into the
 step's transcript and never reach the screen, and the gate would answer "no" on
@@ -1486,22 +1506,23 @@ screens `bash`, ignores a model's `--force`, and so does `undo`.
 never the model, and is refused when nobody can be asked. `GitPushes` marks a
 `git push` in a shell line that can discard commits on the remote, and the
 screen returns `CommandScreening.forThePerson`. `CommandGate` then asks only the
-user, whatever `security.commandApproval` and `--force` say.
+user, whatever the permission mode and `--force` say.
 
 The same mode governs any other question a model's step addresses to the user,
 such as the confirmation of `edit`, `multiedit`, `refactor` or `commit`. In
 `auto` mode, `ai/StandInAnswer` puts the question, and what the command showed
 with it, to the model in a request of its own. The reply must start with
 `ANSWER:`, and a confirmation accepts only yes or no. A failed request, or a
-reply in another form, declines. In `manual` mode such a question reaches
-nobody, and the command takes its default: a confirmation is answered no, and
+reply in another form, declines. In `allow` mode a confirmation is answered yes
+without a request, and any other question goes to the model as in `auto`. In
+`ask` mode such a question reaches nobody, and the command takes its default: a confirmation is answered no, and
 `edit`, `multiedit` and `refactor` apply with a note that nobody was asked.
 
 A confirmation asked through `OutputRouter.getConfirmation` from collected
 output is answered the same way in `auto` mode, such as the one `write` asks
 before it replaces a file. The model sees only the question, so the question
 names its subject: `write` names the file and both line counts. A question asked
-outside the collection, such as `Run it anyway?` in manual mode, still goes to
+outside the collection, such as `Run it anyway?` in `ask` mode, still goes to
 the user.
 
 What a question is asked on is shown whole. `multiedit` shows a unified diff of

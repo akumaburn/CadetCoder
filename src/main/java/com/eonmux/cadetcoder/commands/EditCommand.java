@@ -305,7 +305,7 @@ public class EditCommand extends LoggingCommandSupport implements IterativeComma
                         // Declined, not failed: the file is untouched because the user said so.
                         return StepResult.interrupted(StandInAnswer.answersNow()
                                 ? "Edit declined: the model, answering for you because "
-                                  + "security.commandApproval is auto, said no; its reason is above"
+                                  + "the permission mode is auto, said no; its reason is above"
                                 : "Edit cancelled by user", context);
                     case MODIFY:
                         context.put("step", "modify_edit");

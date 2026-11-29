@@ -81,7 +81,7 @@ public class AmodelCannotChangeTheUsersSetupTest {
                     .execute(new String[] {"security.commandApproval"}));
 
             assertThat(exitCode).isZero();
-            assertThat(output.getAllOutput()).contains("manual");
+            assertThat(output.getAllOutput()).contains("auto");
         }
     }
 

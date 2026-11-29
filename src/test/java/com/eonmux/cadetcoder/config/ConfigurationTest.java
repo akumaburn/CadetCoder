@@ -38,11 +38,11 @@ public class ConfigurationTest {
     }
 
     @Test
-    public void testSecurityConfig_ShipsConfinedToTheProjectWithThePersonAsked() {
+    public void testSecurityConfig_ShipsConfinedToTheProjectWithTheModelDeciding() {
         Configuration.SecurityConfig security = config.getSecurity();
 
         assertThat(security.isAllowOutsideProject()).isFalse();
-        assertThat(security.getCommandApproval()).isEqualTo("manual");
+        assertThat(security.getCommandApproval()).isEqualTo("auto");
         assertThat(security.isRequireConfirmation()).isTrue();
         assertThat(security.isAllowRemoteExecution()).isFalse();
     }

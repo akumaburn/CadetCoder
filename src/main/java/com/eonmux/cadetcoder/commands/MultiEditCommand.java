@@ -335,7 +335,7 @@ public class MultiEditCommand extends LoggingCommandSupport implements Iterative
                         // Declined, not failed: the files are untouched because the user said so.
                         return StepResult.interrupted(StandInAnswer.answersNow()
                                 ? "Edits declined: the model, answering for you because "
-                                  + "security.commandApproval is auto, said no; its reason is above"
+                                  + "the permission mode is auto, said no; its reason is above"
                                 : "Edits cancelled by user", context);
                     case MODIFY:
                         context.put("step", "modify_edits");

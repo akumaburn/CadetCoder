@@ -277,7 +277,7 @@ public class RefactorCommand implements IterativeCommand, CommandRegistry.Interr
                         // Declined, not failed: nothing was rewritten because the user said so.
                         return StepResult.interrupted(StandInAnswer.answersNow()
                                 ? "Refactoring declined: the model, answering for you because "
-                                  + "security.commandApproval is auto, said no; its reason is above"
+                                  + "the permission mode is auto, said no; its reason is above"
                                 : "Refactoring cancelled by user", context);
                     case MODIFY:
                         context.put("step", "modify_refactoring");

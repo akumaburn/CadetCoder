@@ -917,17 +917,19 @@ public class Configuration {
          */
         private boolean  allowOutsideProject  = false;
         /**
-         * Who answers when a shell command needs approval: {@code manual} or {@code auto}.
+         * The permission mode a session starts in: who answers when a command or an edit needs
+         * approval.
          *
-         * <p>{@code manual}, the default, puts the question to the person at the terminal, so no
-         * command runs on the model's word alone until the user chooses that. {@code auto} puts
-         * it to the model instead. That suits a long agentic run whose commands are routine, and
-         * it is the only mode in which a worker can run a command that needs approval, because a
-         * worker's question reaches no person. Neither mode can approve what the static screens
-         * refuse outright -- see
-         * {@link com.eonmux.cadetcoder.security.SecurityValidator.CommandScreening}.</p>
+         * <p>{@code auto}, the default, puts the question to the model in a request of its own.
+         * That suits a long agentic run whose commands are routine, and a worker's question
+         * reaches no person. {@code ask} puts it to the person at the terminal, so no command
+         * runs on the model's word alone; {@code manual} is its older name. {@code allow} asks
+         * nobody. No mode can approve what the static screens refuse outright -- see
+         * {@link com.eonmux.cadetcoder.security.SecurityValidator.CommandScreening}. The session
+         * can change mode with {@code Shift+Tab}; see
+         * {@link com.eonmux.cadetcoder.security.PermissionModes}.</p>
          */
-        private String   commandApproval      = "manual";
+        private String   commandApproval      = "auto";
         /** Largest file content a write may carry, in megabytes. */
         private int      maxFileContentSize   = DEFAULT_MAX_FILE_CONTENT_MB;
 
@@ -988,7 +990,10 @@ public class Configuration {
             this.allowOutsideProject = allowOutsideProject;
         }
 
-        /** @return who answers when a shell command needs approval: {@code auto} or {@code manual} */
+        /**
+         * @return the permission mode a session starts in: {@code auto}, {@code ask} or
+         *         {@code allow}; {@code manual} is the older name for {@code ask}
+         */
         public String getCommandApproval() {
             return commandApproval;
         }
@@ -996,7 +1001,7 @@ public class Configuration {
         public void setCommandApproval(String commandApproval) {
             // Blank is the setting cleared rather than a third mode, so it means the default.
             this.commandApproval = commandApproval == null || commandApproval.isBlank()
-                                   ? "manual" : commandApproval.trim().toLowerCase();
+                                   ? "auto" : commandApproval.trim().toLowerCase();
         }
 
         public int getMaxFileContentSize() {

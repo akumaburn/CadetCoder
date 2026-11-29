@@ -14,7 +14,7 @@ shell, timers, background jobs, sessions, themes and prompt templates. Requests
 ask providers for zero data retention by default.
 
 Build it with `mvn clean package -DskipTests`. The jar lands at
-`target/CadetCoder-1.5-SNAPSHOT.jar`.
+`target/CadetCoder-1.5.1-SNAPSHOT.jar`.
 
 ![A session in the CadetCoder interactive shell. The user lists and searches a
 small Java project, then asks in plain English why it crashes. The model reads
@@ -36,6 +36,7 @@ normal speed.
 - [Timers](#timers)
 - [Background jobs](#background-jobs)
 - [Uber mode](#uber-mode)
+- [Permission modes](#permission-modes)
 - [Resume an interrupted run](#resume-an-interrupted-run)
 - [Read the output](#read-the-output)
 - [Command output](#command-output)
@@ -85,17 +86,17 @@ cd cadetcoder
 mvn clean package -DskipTests
 ```
 
-The executable jar lands at `target/CadetCoder-1.5-SNAPSHOT.jar`. Define an
+The executable jar lands at `target/CadetCoder-1.5.1-SNAPSHOT.jar`. Define an
 alias for the examples below.
 
 ```bash
-alias cadet='java -jar /absolute/path/to/target/CadetCoder-1.5-SNAPSHOT.jar'
+alias cadet='java -jar /absolute/path/to/target/CadetCoder-1.5.1-SNAPSHOT.jar'
 ```
 
 On a machine with several JDKs, pin 17 in the alias.
 
 ```bash
-alias cadet='/usr/lib/jvm/java-17-openjdk/bin/java -jar /absolute/path/to/target/CadetCoder-1.5-SNAPSHOT.jar'
+alias cadet='/usr/lib/jvm/java-17-openjdk/bin/java -jar /absolute/path/to/target/CadetCoder-1.5.1-SNAPSHOT.jar'
 ```
 
 CadetCoder writes its state to `~/.cadet/` on first run. That covers the
@@ -739,10 +740,10 @@ entry, because an offer of a capability that is refused on use costs a turn and
 teaches nothing.
 
 A worker cannot ask you anything, because nobody watches its output while it
-runs. With `security.commandApproval` at its default, `manual`, a worker's
-shell commands that need approval are therefore refused. Set it to `auto` if
-you want workers to run shell commands, and accept that the model then
-approves them.
+runs. In the default permission mode, `auto`, the model approves a worker's
+shell commands that need approval. In `ask` mode those commands are refused,
+because nobody can answer a worker's question. See
+[Permission modes](#permission-modes).
 
 Only one run exists at a time. CadetCoder refuses a second start while one is
 going rather than queue it. A queue would double the agents pointed at one
@@ -967,7 +968,35 @@ because a mode nobody can see is a run that will not stop when you expect it
 to. CadetCoder deliberately does not offer uber mode to the model as a command
 it can run.
 
-## Resume an interrupted run
+## Permission modes
+
+The permission mode decides who answers when a command or an edit needs
+approval. There are four modes:
+
+| Mode | Who decides |
+|---|---|
+| `auto` | The model, in a separate request that sees only the command. This is the default. |
+| `ask` | You, at the terminal. `manual` is the older name for this mode. |
+| `allow` | Nobody. What needs approval goes ahead. |
+| `read-only` | Nothing in the project changes. Writes, edits and commands are refused. |
+
+`Shift+Tab` in the shell moves to the next mode, in the order `auto`, `allow`,
+`read-only`, `ask`. The right-hand end of the key row at the bottom of the
+screen shows the mode in force. `/permissions` lists the modes, and
+`/permissions <mode>` picks one. `--permissions <mode>` starts a run in a
+mode.
+
+A mode chosen in any of those three ways lasts until the session ends, and
+CadetCoder does not save it. The mode a session starts in is
+`security.commandApproval`, or `read-only` when `security.readOnlyMode` is set.
+Use `config security.commandApproval <mode>` to change the saved mode.
+
+No mode changes what the screens refuse outright. A program on the dangerous
+list, such as `rm`, a credential file and a protected system path are refused
+in every mode. `allow` does not answer the questions that only you may answer,
+such as a force push. A model cannot change the mode: `/permissions <mode>`
+from a model is refused like `config`.
+
 
 `F2` stops a run. `/resume` carries it on from where it stopped.
 
@@ -1325,6 +1354,7 @@ interactive shell.
 | `compact [status \| on \| off \| trigger <0-1> \| target <0-1> \| keep-head <n> \| keep-tail <n>]` | OK | Controls when a long run folds its own history to keep fitting the context window. |
 | `theme <list\|set\|preview\|current\|validate\|reset> [name] [-s] [-v]` | OK | `-s` persists the choice. `reset` returns to the default theme. |
 | `session [status \| list [count] \| new \| resume <id>]` | OK | CadetCoder keeps the session being left, so `resume` can reopen it. A model cannot start or switch sessions. |
+| `permissions [ask \| auto \| allow \| read-only]` | OK | No argument lists the modes and marks the one in force. A mode picks it for this session. See [Permission modes](#permission-modes). |
 | `config [<name> [<value>]]` | OK | No arguments prints the config with secrets redacted. One argument prints that setting. Two arguments change it and save it. Names are `<section>.<property>`. |
 | `ubermode [on \| off \| status]` | OK | Keeps a run going until the task is actually finished. No argument flips it. See [Uber mode](#uber-mode). |
 | `update [check \| now]` | OK | Compares this build against the latest release of the repository it was built from, and `now` installs that release over the running jar, keeping the replaced one beside it. A model cannot install an update. |
@@ -1341,8 +1371,9 @@ Usage: cadet [-chiV] [--debug] [--no-color] [--no-git] [--read-only]
              [--ai-temp=<aiTemperature>] [--base-dir=<baseDir>]
              [--chat-template=<chatTemplate>] [--config=<configPath>]
              [--context-tokens=<contextTokens>] [--model=<aiModel>]
-             [--provider=<provider>] [--provider-key=<providerKey>]
-             [-r=<resumeSessionId>] [-s=<scriptFile>] [<commandArgs>...]
+             [--permissions=<mode>] [--provider=<provider>]
+             [--provider-key=<providerKey>] [-r=<resumeSessionId>]
+             [-s=<scriptFile>] [<commandArgs>...]
 AI-assisted coding tool
       [<commandArgs>...]     Command and arguments to execute
       --ai-endpoint=<aiEndpoint>
@@ -1366,6 +1397,9 @@ AI-assisted coding tool
                              Model name to use
       --no-color             Disable colored output
       --no-git               Disable Git integration
+      --permissions=<mode>   Who approves commands and edits in this run: ask,
+                               auto, allow or read-only (default: security.
+                               commandApproval, which is auto)
       --provider=<provider>  AI provider/connector id (e.g. anthropic, openai,
                                openrouter, google, xai, amazon-bedrock, azure,
                                github-copilot, groq, deepseek)
@@ -1382,6 +1416,12 @@ AI-assisted coding tool
   -s, --script=<scriptFile>  Run commands from script file
   -V, --version              Print version information and exit.
       --verbose              Enable verbose output
+
+Run 'cadet help' to list every command, or 'cadet help <name>' for one.
+The leading '/' is optional on the command line and required in the
+interactive shell ('cadet -i').
+
+Anything that is not a command name is sent to the AI as a request.
 ```
 
 Select every provider the same way, OpenRouter included.
@@ -1504,7 +1544,7 @@ order. `baseDir` is written as an absolute path.
   "performance": { "threads": 3, "parallelProcessing": true },
   "security":  { "allowRemoteExecution": false, "allowedCommands": [], "allowedActions": [],
                  "sandboxMode": false, "readOnlyMode": false, "requireConfirmation": true,
-                 "allowOutsideProject": false, "commandApproval": "manual",
+                 "allowOutsideProject": false, "commandApproval": "auto",
                  "maxFileContentSize": 10 },
   "logging":   { "level": "INFO", "logFile": "logs/cadet.log", "consoleLoggingEnabled": true,
                  "maxLogFiles": 5, "maxLogSize": 10, "debugEnabled": false,
@@ -1521,8 +1561,9 @@ one per provider and model.
 
 Note three shipped defaults. `ui.colorTheme` is `modern`.
 `security.allowOutsideProject` is `false`, so file commands work only inside
-the directory you start CadetCoder in. `security.commandApproval` is `manual`,
-so you approve each shell command yourself.
+the directory you start CadetCoder in. `security.commandApproval` is `auto`,
+so the model approves each shell command that needs approval. Choose `ask` to
+approve them yourself.
 
 `config` works from the command line and from the shell, and you can edit
 `~/.cadet/config.json` directly. A path setting that begins with `~` means your
@@ -1591,7 +1632,8 @@ prompt that the code you asked about does not get.
 
 These are the settings the code actually consults.
 
-- `security.readOnlyMode`, also `--read-only`, blocks writes.
+- `security.readOnlyMode`, also `--read-only`, blocks writes. It starts the
+  session in the `read-only` permission mode.
 - `security.sandboxMode` restricts `bash` to a command whitelist and file access
   to safe extensions.
 - `security.allowOutsideProject` decides whether file commands may reach paths
@@ -1608,15 +1650,16 @@ These are the settings the code actually consults.
   `chat` and `agent`. A refused action costs the agent a step and reports why;
   it does not end the run.
 - `security.requireConfirmation` prompts before `bash` and before destructive
-  file operations. It decides whether the question is asked at all, and
-  `security.commandApproval` decides who answers it. Neither decides whether an
-  action is allowed.
-- `security.commandApproval` names who answers when a command needs approval.
-  `manual`, the default, asks the person at the terminal, including during an
-  agent run: the question is drawn on the screen rather than filed into the
-  step's transcript, and the answer comes from the shell's input line. `auto`
-  asks the model instead, in a separate request that is shown one command and
-  told to allow ordinary development work. When the command is a plain run of
+  file operations. It decides whether the question is asked at all, and the
+  permission mode decides who answers it. Neither decides whether an action is
+  allowed.
+- `security.commandApproval` is the permission mode a session starts in: `auto`,
+  `ask` or `allow`. See [Permission modes](#permission-modes). `ask` asks the
+  person at the terminal, including during an agent run: the question is drawn
+  on the screen rather than filed into the step's transcript, and the answer
+  comes from the shell's input line. `auto`, the default, asks the model
+  instead, in a separate request that is shown one command and told to allow
+  ordinary development work. When the command is a plain run of
   a script with `python`, `node`, `ruby`, `perl` or a shell, such as
   `python3 tool.py`, `bash build.sh` or `./deploy.sh`, optionally after
   `cd /path &&`, the request also shows the script, so the model judges what
@@ -1625,12 +1668,12 @@ These are the settings the code actually consults.
   judged from the line alone. A script over 20,000 characters is cut there.
   The model answers `ALLOW: <why>` or `DENY: <why>`, and anything else — a
   refusal to answer, an error, an unreachable provider — is read as a refusal.
-  Choose `auto` only if you accept that a model approves commands without you.
-  It suits a long run whose commands are routine, and workers need it,
-  because nobody can answer a worker's question. Where nobody can be reached
-  the command is blocked, and the message names this setting. Neither mode
-  can approve what the screens below refuse outright. Set it for one run with
-  `-Dcadet.commandApproval=auto`.
+  `auto` suits a long run whose commands are routine, and workers need `auto`
+  or `allow`, because nobody can answer a worker's question. In `ask` mode,
+  where nobody can be reached, the command is blocked, and the message names
+  the permission mode. No mode can approve what the screens below refuse
+  outright. `-Dcadet.commandApproval=<mode>` sets the mode for one run, until
+  the person chooses another.
 
 A model cannot change your saved setup. When a model asks for them,
 CadetCoder refuses these commands:
@@ -1653,16 +1696,16 @@ A model may still read settings, for example with `config <name>`,
 These refusals cover CadetCoder's own commands. A model can still ask `bash` to
 run a command that changes the same files, such as `cadet config ...` or a
 copy into `~/.cadet/prompts`. With the shipped settings,
-`security.requireConfirmation` is `true` and `security.commandApproval` is
-`manual`, so you approve every such command yourself. With `auto`, the model
-approves it.
+`security.requireConfirmation` is `true` and the permission mode is `auto`, so
+the model approves such a command in its separate request. In `ask` mode you
+approve it yourself, and in `allow` mode nobody does.
 
 CadetCoder also ignores a `--force` from a model. `bash` then asks for approval
-as `security.commandApproval` says. `undo` from a model is refused, because
+as the permission mode says. `undo` from a model is refused, because
 only you can confirm a hard reset.
 
 `push --force` asks you every time, whether you or a model asked for it. The
-model never answers this question, even with `auto`. With nobody to ask, as in
+model never answers this question, and `allow` does not answer it either. With nobody to ask, as in
 a script or a worker, the force push is refused. The same applies to a
 `git push` run through `bash` that can discard commits on the remote: one with
 `--force`, `--force-with-lease`, `--mirror`, `--delete`, `--prune`, or a
@@ -1676,14 +1719,23 @@ and `grep -r todo src | wc -l` run. A program on the dangerous list, a
 protected system path and a named credential file are refused, and the refusal
 says which of those it was.
 
+`read` and `multiread` show a dotenv file, such as `.env` or `.env.local`, with
+every value hidden. A line `DB_PASSWORD=secret` reads as
+`DB_PASSWORD=<hidden, 6 characters>`. A plain comment and any line that is not
+an assignment are hidden too. A model can therefore learn which variables a
+project uses without the values reaching the provider, the transcript or the
+session log. Writing, editing, searching and any `bash` line that names the
+file are still refused. Other credential files, such as SSH keys and
+`~/.aws/credentials`, are not shown at all.
+
 `chmod` is not on the dangerous list, because `chmod +x` is how a new script
-becomes runnable. It goes to `security.commandApproval` instead, so the mode
-and the files decide. A syntax check such as `bash -n script.sh` reads the
+becomes runnable. It goes to the permission mode instead, so the mode and the
+files decide. A syntax check such as `bash -n script.sh` reads the
 script and runs none of it, so it runs without approval.
 
 Two things cannot be read from the line: a program named by a variable, such as
 `$TOOL --version`, and the commands inside `bash -c "..."` that is itself built
-by expansion. Those are the cases `security.commandApproval` settles. `login`
+by expansion. Those are the cases the permission mode settles. `login`
 and `config` redact secrets from logs and console output.
 
 ### Context compaction
@@ -1814,7 +1866,8 @@ paste. Non-UTF-8 terminals get ASCII glyph substitutes.
 | Key | Action |
 |-----|--------|
 | `Enter` | Send the line. It runs the command, or asks the AI. |
-| `Tab` / `Shift+Tab` | Step through each worker's output, live (focus mode) |
+| `Tab` | Step through each worker's and job's output, live (focus mode). The cycle wraps. |
+| `Shift+Tab` | Next permission mode. See [Permission modes](#permission-modes). |
 | `Right` | Accept the predicted command name, at end of line |
 | `Up` / `Down` | Command history, or scroll the focused result |
 | `Ctrl+Left` / `Ctrl+Right` | Move the cursor a word at a time. Some terminals send `Alt` instead of `Ctrl`; both work, as do `Alt+B` and `Alt+F`. |
@@ -1878,8 +1931,8 @@ With text selected and nothing running, `Ctrl+C` copies the selection rather
 than does either of those. That follows the terminal convention, and it also
 covers terminals that report `Ctrl+Shift+C` as a bare `Ctrl+C`.
 
-The banner carries one more line when the run is restricted. It names read-only
-mode or sandbox mode, each as it applies. With neither on, the line is absent.
+The banner carries one more line when the run is restricted. It names the
+`read-only` permission mode or sandbox mode, each as it applies. With neither on, the line is absent.
 Files confined to the project directory is the default, so the banner does not
 name it.
 
@@ -1963,7 +2016,7 @@ change how hard a run is pushed.
 ## Limitations
 
 Both items below were reproduced against
-`target/CadetCoder-1.5-SNAPSHOT.jar`.
+`target/CadetCoder-1.5.1-SNAPSHOT.jar`.
 
 ### `login` cannot accept a key without a TTY
 

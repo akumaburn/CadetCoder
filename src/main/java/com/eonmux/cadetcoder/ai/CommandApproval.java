@@ -2,8 +2,9 @@ package com.eonmux.cadetcoder.ai;
 
 import com.eonmux.cadetcoder.OutputFormatter;
 import com.eonmux.cadetcoder.agents.WorkerPool;
-import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.logging.DebugLogger;
+import com.eonmux.cadetcoder.security.PermissionMode;
+import com.eonmux.cadetcoder.security.PermissionModes;
 import com.eonmux.cadetcoder.security.SecurityValidator;
 import com.eonmux.cadetcoder.ui.OutputCapture;
 import com.eonmux.cadetcoder.ui.OutputRouter;
@@ -13,16 +14,21 @@ import java.util.Locale;
 /**
  * Who answers when a shell command needs approval.
  *
- * <h2>The two modes</h2>
+ * <h2>The three modes</h2>
  *
- * <p>{@code manual} asks the person at the terminal, and is the default, so no command runs on the
- * model's word alone until the user chooses that. It asks during an agent step too; see
- * {@link #askThePerson}. Inside a worker nobody can be asked, so a command there that needs
- * approval is refused.</p>
+ * <p>The mode is the session's {@link PermissionModes#approval() permission mode}, which the person
+ * changes with {@code Shift+Tab} or {@code /permissions}.</p>
  *
- * <p>{@code auto} asks the model. It suits a long agentic run whose commands are routine, where a
- * question per command is a question that stops being read, and it is the only mode in which a
- * worker can run a command that needs approval.</p>
+ * <p>{@code auto} asks the model, and is the default. It suits a long agentic run whose commands
+ * are routine, where a question per command is a question that stops being read.</p>
+ *
+ * <p>{@code ask} asks the person at the terminal, so no command runs on the model's word alone. It
+ * asks during an agent step too; see {@link #askThePerson}. Inside a worker nobody can be asked,
+ * so a command there that needs approval is refused.</p>
+ *
+ * <p>{@code allow} asks nobody: what needs approval goes ahead. It is the person saying yes in
+ * advance to every question this class would put, and it answers none of the questions only the
+ * person may answer.</p>
  *
  * <h2>What a mode cannot change</h2>
  *
@@ -50,7 +56,9 @@ public final class CommandApproval {
         /** The person at the terminal. */
         MANUAL,
         /** The model. */
-        AUTO
+        AUTO,
+        /** Nobody: the answer is yes. */
+        ALLOW
     }
 
     /**
@@ -84,24 +92,46 @@ public final class CommandApproval {
      * @return who is asked when a command needs approval
      */
     public static Mode mode() {
+        // The person's choice in this session outranks the property, which sets a mode for a run
+        // before anyone has chosen one.
         String override = System.getProperty(PROPERTY);
-        if (override != null && !override.isBlank()) {
-            return "auto".equalsIgnoreCase(override.trim()) ? Mode.AUTO : Mode.MANUAL;
+        if (!PermissionModes.isChosen() && override != null && !override.isBlank()) {
+            return of(PermissionMode.parse(override).orElse(PermissionMode.ASK));
         }
-        try {
-            String configured = ConfigManager.getInstance().getConfig().getSecurity()
-                                             .getCommandApproval();
-            return "auto".equalsIgnoreCase(configured) ? Mode.AUTO : Mode.MANUAL;
-        } catch (RuntimeException unreadable) {
-            // A configuration that cannot be read is not a configuration saying "auto". The
-            // narrower mode is the one to fall back to, whichever one ships as the default.
-            return Mode.MANUAL;
+        return of(PermissionModes.approval());
+    }
+
+    private static Mode of(PermissionMode mode) {
+        switch (mode) {
+            case AUTO:
+                return Mode.AUTO;
+            case ALLOW:
+                return Mode.ALLOW;
+            case ASK:
+            case READ_ONLY:
+            default:
+                return Mode.MANUAL;
         }
     }
 
     /** @return whether the model answers approval questions */
     public static boolean isAuto() {
         return mode() == Mode.AUTO;
+    }
+
+    /** @return whether what needs approval goes ahead without anyone being asked */
+    public static boolean isAllow() {
+        return mode() == Mode.ALLOW;
+    }
+
+    /**
+     * Whether a question about a command would be answered now by somebody, or by the mode.
+     *
+     * @return {@code true} under {@code auto} and {@code allow}, and under {@code ask} when a
+     *         person can be asked
+     */
+    public static boolean aDecisionCanBeMade() {
+        return mode() != Mode.MANUAL || aPersonCanBeAsked();
     }
 
     /**
@@ -258,8 +288,8 @@ public final class CommandApproval {
     /**
      * Puts one yes-or-no question to the person at the terminal, never to the model.
      *
-     * <p>For an act that only the person may approve, such as a force push, whatever
-     * {@code security.commandApproval} says.</p>
+     * <p>For an act that only the person may approve, such as a force push, whatever the
+     * permission mode is.</p>
      *
      * @param warning  what to say first, or {@code null}
      * @param subject  what the question is about, printed with it

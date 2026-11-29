@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.security.PermissionMode;
 import com.eonmux.cadetcoder.ui.Glyphs;
 import org.junit.Test;
 
@@ -115,7 +116,7 @@ public class TheStatusLineSaysWhereYouAreTest {
                                       new ShellStatusBar.Focus(ShellStatusBar.Of.RESULT, 1, 2, "read pom.xml"),
                                       true, 0, 0);
 
-        assertThat(bar.hints(view)).contains("Tab/S-Tab panes").doesNotContain("results");
+        assertThat(bar.hints(view)).contains("Tab panes").doesNotContain("results");
     }
 
     @Test
@@ -177,5 +178,12 @@ public class TheStatusLineSaysWhereYouAreTest {
                 .contains("F5 Running")
                 .contains("F2 Interrupt")
                 .contains("Ctrl+Q Quit");
+    }
+
+    @Test
+    public void theRightEndNamesThePermissionModeAndTheKeyThatChangesIt() {
+        assertThat(bar.permissions(PermissionMode.AUTO)).contains("S-Tab auto: AI decides");
+        assertThat(bar.permissions(PermissionMode.READ_ONLY)).contains("read-only: nothing changes");
+        assertThat(bar.permissions(null)).isBlank();
     }
 }

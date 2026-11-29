@@ -1,5 +1,7 @@
 package com.eonmux.cadetcoder.config;
 
+import com.eonmux.cadetcoder.security.PermissionMode;
+
 
 /**
  * Applies one {@code <section>.<property> = <value>} setting to a {@link Configuration}.
@@ -492,24 +494,27 @@ public final class ConfigOverrides {
     }
 
     /**
-     * One of the two names for who approves a shell command.
+     * One of the names for who approves a shell command: {@code auto}, {@code ask} (or
+     * {@code manual}) or {@code allow}.
      *
-     * <p>Refused rather than silently defaulted, because the two modes decide the same question
-     * differently: a typo that fell back to {@code manual} would look like the model never being
-     * asked, and one that fell back to {@code auto} would look like the person never being asked.</p>
+     * <p>Refused rather than silently defaulted, because the modes decide the same question
+     * differently: a typo that fell back to {@code ask} would look like the model never being
+     * asked, and one that fell back to {@code auto} would look like the person never being asked.
+     * {@code read-only} is refused here because {@code security.readOnlyMode} is that setting.</p>
      *
      * @param property the setting being written, for the message
      * @param value    what the user typed
      * @return the mode name, lower-cased
      */
     private static String asApprovalMode(String property, String value) {
-        String mode = value == null ? "" : value.trim().toLowerCase();
-        if (mode.equals("manual") || mode.equals("auto")) {
-            return mode;
+        java.util.Optional<PermissionMode> mode = PermissionMode.parse(value);
+        if (mode.isPresent() && mode.get() != PermissionMode.READ_ONLY) {
+            return mode.get().label();
         }
         throw new IllegalArgumentException(
-                property + " is auto (ask the model) or manual (ask the person at the terminal), "
-                + "not '" + value + "'.");
+                property + " is auto (the model decides), ask (the person at the terminal decides) "
+                + "or allow (nobody is asked), not '" + value + "'. Read-only is "
+                + "security.readOnlyMode.");
     }
 
     /**

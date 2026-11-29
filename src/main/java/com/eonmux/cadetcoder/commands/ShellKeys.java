@@ -52,7 +52,8 @@ final class ShellKeys {
         /** Throw away the line being typed, leaving the console as it is. */
         CLEAR_INPUT,
         FOCUS_NEXT,
-        FOCUS_PREVIOUS,
+        /** Move to the next permission mode. */
+        CYCLE_PERMISSION_MODE,
         PAGE_UP,
         PAGE_DOWN,
         GO_TOP,
@@ -156,8 +157,7 @@ final class ShellKeys {
             return Action.TOGGLE_SELECT_MODE;
         }
         // Not Tab, which walks the panes one at a time: this is the one place that answers "what is
-        // running" without walking anything. Shift+Tab, the obvious other candidate, already walks
-        // that same cycle backwards.
+        // running" without walking anything.
         if (code == KeyCode.F5) {
             return Action.OPEN_OVERVIEW;
         }
@@ -181,13 +181,19 @@ final class ShellKeys {
             }
         }
 
-        // Result navigation: Tab / Shift+Tab move between results and sub-agent sections.
-        if (code == KeyCode.TAB || k.isFocusNext() || k.isFocusPrevious()) {
+        // Shift+Tab moves to the next permission mode, as it does in other coding agents. It walked
+        // the panes backwards, which Tab does as well: the cycle wraps, so every pane is reached.
+        // It works while a command waits for an answer too, because the mode is what decides the
+        // questions that come after this one.
+        if (k.isFocusPrevious() || (code == KeyCode.TAB && k.hasShift())) {
+            return Action.CYCLE_PERMISSION_MODE;
+        }
+        // Tab moves between workers and jobs.
+        if (code == KeyCode.TAB || k.isFocusNext()) {
             if (state.prompting()) {
                 return Action.IGNORE; // the answer is what Tab would move away from
             }
-            boolean previous = k.isFocusPrevious() || (code == KeyCode.TAB && k.hasShift());
-            return previous ? Action.FOCUS_PREVIOUS : Action.FOCUS_NEXT;
+            return Action.FOCUS_NEXT;
         }
 
         if (code == KeyCode.PAGE_UP) {

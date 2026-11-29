@@ -5,6 +5,8 @@ import com.eonmux.cadetcoder.OutputFormatter;
 import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.logging.DebugLogger;
 import com.eonmux.cadetcoder.logging.SessionLogger;
+import com.eonmux.cadetcoder.security.PermissionMode;
+import com.eonmux.cadetcoder.security.PermissionModes;
 import com.eonmux.cadetcoder.session.SessionManager;
 import com.eonmux.cadetcoder.ui.AnsiStripper;
 import com.eonmux.cadetcoder.ui.Glyphs;
@@ -51,7 +53,7 @@ import java.util.Set;
  * <ul>
  *   <li><b>Live mode</b> (default) — the whole transcript scrolls together and auto-follows the
  *       newest output, with a thin rule separating consecutive results.</li>
- *   <li><b>Focus mode</b> ({@code Tab}/{@code Shift+Tab}) — a single result (or sub-agent section)
+ *   <li><b>Focus mode</b> ({@code Tab}) — a single result (or sub-agent section)
  *       fills the console and scrolls in isolation; {@code Esc} returns to live mode.</li>
  * </ul>
  *
@@ -229,7 +231,8 @@ public class InteractiveShell implements InputHandler {
         for (String line : ShellWelcome.banner(APP_VERSION, System.getProperty("user.dir"),
                                                sessionId == null ? "new session" : sessionId,
                                                glyphs,
-                                               ConfigManager.getInstance().getConfig().getSecurity())) {
+                                               ConfigManager.getInstance().getConfig().getSecurity(),
+                                               PermissionModes.current())) {
             appendOutput(line);
         }
     }
@@ -584,8 +587,8 @@ public class InteractiveShell implements InputHandler {
             case FOCUS_NEXT:
                 enterOrMoveFocus(1);
                 break;
-            case FOCUS_PREVIOUS:
-                enterOrMoveFocus(-1);
+            case CYCLE_PERMISSION_MODE:
+                cyclePermissionMode();
                 break;
             case PAGE_UP:
                 scrollBy(-console.page());
@@ -1100,6 +1103,20 @@ public class InteractiveShell implements InputHandler {
     // ---------------------------------------------------------------------
 
     /** Enter focus mode on a worker or a job, or move to the next/previous one. */
+    /**
+     * Moves to the next permission mode, and says which one it is.
+     *
+     * <p>The status bar shows the mode as well. The notice says what it means, because the person
+     * who pressed the key is reading the screen at that moment.</p>
+     */
+    private void cyclePermissionMode() {
+        PermissionMode mode = PermissionModes.cycle();
+        SessionLogger.getInstance().logSessionEvent("PERMISSION_MODE",
+                                                    "Permission mode is now " + mode.label());
+        flash("Permissions: " + PermissionsCommand.describe(mode), FLASH_TICKS);
+        dirty = true;
+    }
+
     private void enterOrMoveFocus(int direction) {
         if (!console.enterOrMoveFocus(direction, BackgroundPanes.all())) {
             flash("Nothing is running. F5 lists workers and jobs", 20);
@@ -1513,7 +1530,7 @@ public class InteractiveShell implements InputHandler {
 
         header.render(frame, rows.get(0), theme, processing ? this::liveStatus : null);
         consoleRenderer.render(frame, rows.get(1), theme, consoleView());
-        status.render(frame, rows.get(2), theme, statusView());
+        status.render(frame, rows.get(2), theme, statusView(), PermissionModes.current());
         inputLine.render(frame, rows.get(3), theme, inputState, inputView());
     }
 

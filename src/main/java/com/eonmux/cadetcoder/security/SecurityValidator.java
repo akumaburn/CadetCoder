@@ -189,12 +189,79 @@ public class SecurityValidator {
     }
 
     /**
+     * Why {@code read} will not show a file, or {@code null} when it will.
+     *
+     * <p>{@code read} shows a dotenv file with its values hidden, so a file that is refused only
+     * for being one is not refused here. Writing, editing and searching it are still refused.</p>
+     *
+     * @param filePath the file asked for
+     * @return the reason, or {@code null} when {@code read} shows the file, masked or not
+     */
+    public String whyReadIsRefused(String filePath) {
+        return isReadMasked(filePath) ? null : whyFileIsRefused(filePath);
+    }
+
+    /**
+     * Whether {@code read} shows this file only with its values hidden.
+     *
+     * <p>True for a dotenv file, such as {@code .env} or {@code .env.local}, that every rule but
+     * the credential rule allows. A file under {@code .ssh}, a key and CadetCoder's own
+     * configuration stay refused whatever they are called, and so does a {@code .env} that is a
+     * link to one of them.</p>
+     *
+     * @param filePath the file asked for
+     * @return whether the file is shown masked
+     */
+    public boolean isReadMasked(String filePath) {
+        if (filePath == null || filePath.isBlank() || isFileAccessAllowed(filePath)) {
+            return false;
+        }
+        Path path;
+        try {
+            Path given = Paths.get(filePath);
+            path = (given.isAbsolute() ? given : projectRoot.resolve(given)).normalize();
+        } catch (RuntimeException unreadable) {
+            return false;
+        }
+        if (!isOnlyAnEnvironmentFile(path) || !isFileAccessAllowed(filePath, true)) {
+            return false;
+        }
+        try {
+            // Through any link, what is read is the file the link points to.
+            Path real = path.toRealPath();
+            return real.equals(path)
+                   || (isOnlyAnEnvironmentFile(real) && isFileAccessAllowed(real.toString(), true));
+        } catch (java.io.IOException | RuntimeException missing) {
+            // Not there yet: read reports that it is missing, which shows nothing.
+            return true;
+        }
+    }
+
+    /** Whether the credential rule matches a path only because it is a dotenv file. */
+    private boolean isOnlyAnEnvironmentFile(Path path) {
+        String normalized = path.toString().replace('\\', '/');
+        Path   name       = path.getFileName();
+        return name != null
+               && isEnvironmentFile(name.toString().toLowerCase(java.util.Locale.ROOT))
+               && !matchesCredentialTokens(normalized, false)
+               && !isTheNamedConfigFile(path);
+    }
+
+    /**
      * Validates if a file path is safe to access
      *
      * @param filePath The file path to validate
      * @return true if the path is safe, false otherwise
      */
     public boolean isFileAccessAllowed(String filePath) {
+        return isFileAccessAllowed(filePath, false);
+    }
+
+    /**
+     * {@link #isFileAccessAllowed(String)}, with dotenv files let through when
+     * {@code environmentFilesAllowed}, for the one caller that shows them masked.
+     */
+    private boolean isFileAccessAllowed(String filePath, boolean environmentFilesAllowed) {
         if (filePath == null || filePath.trim().isEmpty()) {
             return false;
         }
@@ -227,7 +294,8 @@ public class SecurityValidator {
             // project-containment policy so secrets are never read, written, or
             // echoed. Matches the normalized resolved path (relative form), not
             // a raw substring.
-            if (isSensitiveCredentialFile(path)) {
+            if (isSensitiveCredentialFile(path)
+                && !(environmentFilesAllowed && isOnlyAnEnvironmentFile(path))) {
                 return false;
             }
 
@@ -333,6 +401,15 @@ public class SecurityValidator {
      * material in any container, and dotenv files that hold values.
      */
     private static boolean matchesCredentialTokens(String normalized) {
+        return matchesCredentialTokens(normalized, true);
+    }
+
+    /**
+     * @param normalized          a forward-slash path
+     * @param environmentIncluded whether a dotenv file counts; {@code false} asks whether any
+     *                            other rule matches
+     */
+    private static boolean matchesCredentialTokens(String normalized, boolean environmentIncluded) {
         if (normalized == null || normalized.isEmpty()) {
             return false;
         }
@@ -349,7 +426,7 @@ public class SecurityValidator {
         }
 
         // Where a project keeps its API keys and database passwords.
-        if (isEnvironmentFile(lowerFileName)) {
+        if (environmentIncluded && isEnvironmentFile(lowerFileName)) {
             return true;
         }
 
@@ -641,7 +718,8 @@ public class SecurityValidator {
         if (commandReferencesCredentialFile(command)) {
             // The path is left out on purpose: naming it would print the location of a secret into
             // the transcript, the session log and the model's next prompt.
-            return CommandScreening.refused("it names a protected credential file");
+            return CommandScreening.refused("it names a protected credential file. `read` shows a "
+                                            + ".env file with its values hidden");
         }
         // A command this cannot read does not end the reading: `./build.sh && rm -rf work` has to
         // be refused for its rm, not handed to the approval step as a question about a script.

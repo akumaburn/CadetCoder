@@ -40,6 +40,8 @@ public class CommandCatalogCoverageTest {
             Map.entry("clear", "clears the person's console, their view of what the model did"),
             Map.entry("compact", "manages the conversation's own history, which the harness owns"),
             Map.entry("config", "changes the user's settings"),
+            Map.entry("permissions", "decides who approves the model's own commands; "
+                                     + "ModelDispatch refuses a model that sets it"),
             Map.entry("copilot", "interactive authentication flow"),
             Map.entry("execute", "runs a script file; CommandAliases maps the model's 'execute' to bash on purpose"),
             Map.entry("help", "the catalog is the model's help"),

@@ -19,6 +19,8 @@ import com.eonmux.cadetcoder.error.ErrorHandler;
 import com.eonmux.cadetcoder.git.AutoCommitScheduler;
 import com.eonmux.cadetcoder.git.GitIntegrationManager;
 import com.eonmux.cadetcoder.logging.DebugLogger;
+import com.eonmux.cadetcoder.security.PermissionMode;
+import com.eonmux.cadetcoder.security.PermissionModes;
 import com.eonmux.cadetcoder.session.SessionManager;
 import com.eonmux.cadetcoder.session.SessionResumption;
 import com.eonmux.cadetcoder.ui.ThemedOutputFormatter;
@@ -122,6 +124,21 @@ public class Main implements Callable<Integer> {
 
     @Option (names = {"--read-only"}, description = "Enable read-only mode")
     private boolean readOnly;
+
+    @Option (names = {"--permissions"}, paramLabel = "<mode>",
+             converter = PermissionModeConverter.class,
+             description = "Who approves commands and edits in this run: ask, auto, allow or "
+                           + "read-only (default: security.commandApproval, which is auto)")
+    private PermissionMode permissions;
+
+    /** Reads {@code --permissions}, refusing a name that is not a mode. */
+    static final class PermissionModeConverter implements CommandLine.ITypeConverter<PermissionMode> {
+        @Override
+        public PermissionMode convert(String value) {
+            return PermissionMode.parse(value).orElseThrow(() -> new CommandLine.TypeConversionException(
+                    "'" + value + "' is not a permission mode: " + PermissionMode.names()));
+        }
+    }
 
     @Option (names = {"--no-git"}, description = "Disable Git integration")
     private boolean noGit;
@@ -607,6 +624,13 @@ public class Main implements Callable<Integer> {
         }
         if (shouldApplyFlag(readOnly, "--read-only")) {
             config.getSecurity().setReadOnlyMode(readOnly);
+        }
+        if (permissions != null) {
+            // For this run only, as Shift+Tab is: a flag that rewrote the saved setting would
+            // outlive the run it was given to.
+            PermissionModes.choose(permissions);
+            OutputFormatter.printSuccess("Permission mode: " + permissions.label() + " ("
+                                         + permissions.meaning() + ").");
         }
         applyUiFlags(config);
         if (shouldApplyFlag(noGit, "--no-git")) {

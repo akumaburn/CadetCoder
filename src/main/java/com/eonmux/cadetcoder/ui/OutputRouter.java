@@ -249,8 +249,9 @@ public class OutputRouter {
      */
     public boolean getConfirmation(String message) {
         if (OutputCapture.isCapturing() && StandInAnswer.answersNow()) {
-            // security.commandApproval is auto and a model asked for this work: the model answers,
-            // in a request of its own, as it does for a step's question and a shell command.
+            // The permission mode is auto or allow and a model asked for this work: the answer is
+            // given for the person, as it is for a step's question and a shell command. See
+            // StandInAnswer.
             return StandInAnswer.confirms(message);
         }
         if (!canReachAPerson("confirmation")) {

@@ -13,8 +13,10 @@ import java.util.Optional;
  *
  * <h2>When the model answers</h2>
  *
- * <p>When {@code security.commandApproval} is {@code auto} and the question
- * comes from work a model asked for. A command such as {@code multiedit} or {@code commit} asks the
+ * <p>When the permission mode is {@code auto} or {@code allow} and the question
+ * comes from work a model asked for. Under {@code allow} a confirmation is answered yes without
+ * asking the model, because the person said yes in advance; any other question still goes to the
+ * model. A command such as {@code multiedit} or {@code commit} asks the
  * user to confirm what it is about to do, and inside a model's step nobody sees that question. It
  * was answered by a fixed default instead -- "no" for a confirmation -- and then {@code edit},
  * {@code multiedit} and {@code refactor} applied their change anyway, so the log said the change
@@ -60,7 +62,8 @@ public final class StandInAnswer {
      * @return whether a question asked on this thread now is answered by the model
      */
     public static boolean answersNow() {
-        return InteractivePrompts.isModelDrivenWork() && CommandApproval.isAuto();
+        return InteractivePrompts.isModelDrivenWork()
+               && (CommandApproval.isAuto() || CommandApproval.isAllow());
     }
 
     /**
@@ -73,6 +76,11 @@ public final class StandInAnswer {
      * @return the answer, or empty when the model gave none that can be used
      */
     public static Optional<Answer> ask(String question, String context, boolean yesOrNo) {
+        if (yesOrNo && CommandApproval.isAllow()) {
+            OutputFormatter.printInfo("Answered yes, since the permission mode is allow: "
+                                      + firstLine(question));
+            return Optional.of(new Answer("yes", "the permission mode is allow"));
+        }
         String reply;
         try {
             // Asked outside the step's capture, as CommandApproval asks: what this request cost is
@@ -93,9 +101,16 @@ public final class StandInAnswer {
             OutputFormatter.printWarning("The model did not answer in the form asked for.");
             return answer;
         }
-        OutputFormatter.printInfo("Answered by the model, since security.commandApproval is auto: "
-                                  + answer.get().text() + " -- " + answer.get().reason());
+        OutputFormatter.printInfo("Answered by the model, since the permission mode is "
+                                  + CommandApproval.mode().name().toLowerCase(java.util.Locale.ROOT)
+                                  + ": " + answer.get().text() + " -- " + answer.get().reason());
         return answer;
+    }
+
+    private static String firstLine(String question) {
+        String text = question == null ? "" : question.strip();
+        int    end  = text.indexOf('\n');
+        return end < 0 ? text : text.substring(0, end);
     }
 
     /**

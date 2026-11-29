@@ -50,6 +50,11 @@ final class CommandGate {
         }
     }
 
+    /** Said when the permission mode is ask and nobody is there to answer. */
+    static final String NOBODY_TO_ASK =
+            "No one could be asked. Set the permission mode to auto, with Shift+Tab, /permissions "
+            + "auto or security.commandApproval, to have the model decide instead.";
+
     private CommandGate() {
     }
 
@@ -173,6 +178,14 @@ final class CommandGate {
         }
 
         // The screen could not read the line rather than objecting to it, so somebody decides.
+        if (CommandApproval.isAllow()) {
+            log.logSecurityEvent("COMMAND_APPROVAL",
+                    "Allowed by the permission mode: " + command + " (" + screening.reason() + ")",
+                    true);
+            OutputFormatter.printInfo("Running without review, since the permission mode is allow: "
+                                      + screening.reason());
+            return Verdict.go(true);
+        }
         if (CommandApproval.isAuto()) {
             CommandApproval.Decision verdict =
                     CommandApproval.judge(command, description, screening.reason());
@@ -200,8 +213,7 @@ final class CommandGate {
             log.logUserInteraction("CONFIRMATION_GRANTED", "User approved an unscreened command");
         } else {
             OutputFormatter.printError("Command blocked by security policy: " + screening.reason());
-            OutputFormatter.printInfo("No one could be asked. Set security.commandApproval to "
-                                      + "auto to have the model decide instead.");
+            OutputFormatter.printInfo(NOBODY_TO_ASK);
             return Verdict.stop(1);
         }
         return Verdict.go(true);
@@ -253,6 +265,10 @@ final class CommandGate {
         if (!security.isRequireConfirmation() || force || alreadyApproved) {
             return Verdict.go(alreadyApproved);
         }
+        if (CommandApproval.isAllow()) {
+            // The person said yes in advance to the question this would put to them.
+            return Verdict.go(true);
+        }
 
         if (CommandApproval.isAuto()) {
             // Auto approval exists for the runs nobody is watching. A worker's question reaches no
@@ -282,8 +298,7 @@ final class CommandGate {
             if (!CommandApproval.aPersonCanBeAsked()) {
                 // The step was lost without anybody deciding anything, which reads as a refusal
                 // nobody made. Name the setting that puts the decision somewhere.
-                OutputFormatter.printInfo("No one could be asked. Set security.commandApproval to "
-                                          + "auto to have the model decide instead.");
+                OutputFormatter.printInfo(NOBODY_TO_ASK);
             }
             // A denied or unobtainable confirmation means the command never ran, which is the same
             // ending as one the user took back: reported apart from both success and failure.

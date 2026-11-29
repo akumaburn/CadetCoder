@@ -1,5 +1,7 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.security.PermissionMode;
+import com.eonmux.cadetcoder.security.PermissionModes;
 import com.eonmux.cadetcoder.test.ProjectFolder;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import org.junit.After;
@@ -31,6 +33,8 @@ public class AmultieditCountsTheLinesItChangedTest {
     @Before
     public void startWithNothingRead() {
         ReadBeforeEdit.forgetEverything();
+        // The count is the subject, not who approves the edit, so nobody is asked.
+        PermissionModes.choose(PermissionMode.ALLOW);
         output = new TestOutputCapture();
         output.startCapture();
     }
@@ -39,6 +43,7 @@ public class AmultieditCountsTheLinesItChangedTest {
     public void releaseOutput() {
         output.stopCapture();
         ReadBeforeEdit.forgetEverything();
+        PermissionModes.choose(null);
     }
 
     @Test

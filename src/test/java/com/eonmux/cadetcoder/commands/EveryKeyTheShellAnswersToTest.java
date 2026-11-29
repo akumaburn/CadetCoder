@@ -57,7 +57,6 @@ public class EveryKeyTheShellAnswersToTest {
         assertThat(of(KeyCode.F2)).isEqualTo(Action.INTERRUPT);
         assertThat(of(KeyCode.F3)).isEqualTo(Action.SHOW_HISTORY);
         assertThat(of(KeyCode.F4)).isEqualTo(Action.TOGGLE_SELECT_MODE);
-        // Shift+Tab, the obvious candidate for this, already walks the pane cycle backwards.
         assertThat(of(KeyCode.F5)).isEqualTo(Action.OPEN_OVERVIEW);
     }
 
@@ -132,11 +131,11 @@ public class EveryKeyTheShellAnswersToTest {
     }
 
     @Test
-    public void tabMovesBetweenResultsAndShiftTabGoesBack() {
+    public void tabMovesBetweenPanesAndShiftTabChangesThePermissionMode() {
         assertThat(ShellKeys.classify(KeyEvent.ofKey(KeyCode.TAB), IDLE))
                 .isEqualTo(Action.FOCUS_NEXT);
         assertThat(ShellKeys.classify(KeyEvent.ofKey(KeyCode.TAB, SHIFT), IDLE))
-                .isEqualTo(Action.FOCUS_PREVIOUS);
+                .isEqualTo(Action.CYCLE_PERMISSION_MODE);
     }
 
     @Test

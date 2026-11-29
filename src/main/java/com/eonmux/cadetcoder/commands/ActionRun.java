@@ -121,15 +121,29 @@ final class ActionRun {
      * which file was meant -- {@code a..b.txt} became {@code ab.txt} -- and {@code .} normalized to
      * an empty path, so {@code ls .} reached {@code ls} as {@code ls ""}.</p>
      */
+    /**
+     * Why an action may not open its path, or {@code null} when it may.
+     *
+     * <p>{@code read} and {@code multiread} show a dotenv file with its values hidden, so they
+     * are asked the read rule. Every other action is asked the file rule, which refuses it.</p>
+     *
+     * @param command  the action's command
+     * @param filePath its path argument
+     * @return the reason, or {@code null}
+     */
+    static String whyPathIsRefused(String command, String filePath) {
+        SecurityValidator validator = new SecurityValidator();
+        boolean           reads     = "read".equals(command) || "multiread".equals(command);
+        return reads ? validator.whyReadIsRefused(filePath) : validator.whyFileIsRefused(filePath);
+    }
+
     private ActionOutcome screenedPath(ChatCommand.AIAction action) {
         int index = PathArgument.indexFor(action.command, log);
         if (index < 0 || action.arguments.length <= index) {
             return null;
         }
-        String            filePath  = action.arguments[index];
-        SecurityValidator validator = new SecurityValidator();
-
-        String whyRefused = validator.whyFileIsRefused(filePath);
+        String filePath   = action.arguments[index];
+        String whyRefused = whyPathIsRefused(action.command, filePath);
         if (whyRefused != null) {
             return refused("Error: " + filePath + " was not opened, because " + whyRefused + ".",
                            "Security Validation", ActionOutcome.SECURITY, "file_access_denied");
@@ -157,8 +171,8 @@ final class ActionRun {
      * intent and run something nobody approved.</p>
      *
      * <p>A refusal the screen is UNSURE about is left to the gate rather than settled here, because
-     * that is the case somebody is asked about: the model under
-     * {@code security.commandApproval auto}, the person at the terminal otherwise. Settling it in
+     * that is the case somebody is asked about: the model in the {@code auto} permission mode, the
+     * person at the terminal in {@code ask}, and nobody in {@code allow}, where it goes ahead. Settling it in
      * advance would mean neither was ever asked. It is refused here only when nobody can be asked,
      * and what the screen refuses outright is always refused here, where the reason reaches the
      * model one turn earlier and costs no process. A command only the person may allow, such as a
@@ -173,7 +187,7 @@ final class ActionRun {
             }
             if (screening.personOnly() ? CommandApproval.aPersonCanBeAsked()
                                        : screening.reconsiderable()
-                                         && (CommandApproval.isAuto() || CommandApproval.aPersonCanBeAsked())) {
+                                         && CommandApproval.aDecisionCanBeMade()) {
                 continue;
             }
             return refused("Error: Command execution not allowed: " + screening.reason(),

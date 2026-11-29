@@ -23,13 +23,11 @@ import static org.mockito.Mockito.when;
 /**
  * A command that needs approval is approved by somebody, and a silence is not approval.
  *
- * <h2>Why there are two modes</h2>
+ * <h2>Why there is more than one mode</h2>
  *
- * <p>{@code manual} asks the person at the terminal. That is the right answer whenever there is a
- * person, and no answer at all inside a worker: a worker's output is collected rather than
- * displayed, so its question reaches nobody, and the code that noticed as much answered "no" on
- * their behalf. The step was lost without anyone deciding anything. {@code auto} asks the model
- * instead.</p>
+ * <p>{@code manual} (also {@code ask}) asks the person at the terminal. That is no answer at all
+ * inside a worker: a worker's output is collected rather than displayed, so its question reaches
+ * nobody. {@code auto}, the default, asks the model instead, and {@code allow} asks nobody.</p>
  *
  * <h2>What the mode cannot do</h2>
  *
@@ -56,26 +54,26 @@ public class WhoAnswersWhenAcommandNeedsApprovalTest {
     }
 
     @Test
-    public void thePersonAnswersWhenNobodyHasSaidOtherwise() {
-        // The shipped default. Letting the model approve its own commands is a choice the user
-        // makes; a fresh install does not make it for them.
+    public void theModelAnswersWhenNobodyHasSaidOtherwise() {
+        // The shipped default: a separate request to the model decides, and the person can
+        // choose ask with Shift+Tab, /permissions or security.commandApproval.
         System.clearProperty(CommandApproval.PROPERTY);
         try (MockedStatic<ConfigManager> configs = mockStatic(ConfigManager.class)) {
             ConfigManager manager = mock(ConfigManager.class);
             when(manager.getConfig()).thenReturn(new Configuration());
             configs.when(ConfigManager::getInstance).thenReturn(manager);
 
-            assertThat(CommandApproval.mode()).isEqualTo(CommandApproval.Mode.MANUAL);
+            assertThat(CommandApproval.mode()).isEqualTo(CommandApproval.Mode.AUTO);
         }
     }
 
     @Test
     public void aClearedSettingMeansTheShippedDefault() {
         Configuration.SecurityConfig security = new Configuration().getSecurity();
-        security.setCommandApproval("auto");
+        security.setCommandApproval("ask");
         security.setCommandApproval("  ");
 
-        assertThat(security.getCommandApproval()).isEqualTo("manual");
+        assertThat(security.getCommandApproval()).isEqualTo("auto");
     }
 
     @Test

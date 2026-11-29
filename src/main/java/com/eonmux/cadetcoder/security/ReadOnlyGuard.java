@@ -1,7 +1,6 @@
 package com.eonmux.cadetcoder.security;
 
 import com.eonmux.cadetcoder.OutputFormatter;
-import com.eonmux.cadetcoder.config.ConfigManager;
 
 /**
  * The single expression of what {@code --read-only} forbids.
@@ -35,10 +34,11 @@ public final class ReadOnlyGuard {
      * <p>Reports nothing, for callers that need to phrase their own message or take a different
      * path rather than refuse outright.</p>
      *
-     * @return {@code true} when {@code security.readOnlyMode} is set
+     * @return {@code true} when the session's permission mode is {@code read-only}: chosen with
+     *         {@code Shift+Tab} or {@code /permissions}, or set by {@code security.readOnlyMode}
      */
     public static boolean isEnabled() {
-        return ConfigManager.getInstance().getConfig().getSecurity().isReadOnlyMode();
+        return PermissionModes.current() == PermissionMode.READ_ONLY;
     }
 
     /**

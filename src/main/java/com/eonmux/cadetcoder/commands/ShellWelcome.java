@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.commands;
 
 import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.security.PermissionMode;
 import com.eonmux.cadetcoder.ui.Glyphs;
 
 import java.util.ArrayList;
@@ -38,6 +39,26 @@ final class ShellWelcome {
      */
     static List<String> banner(String version, String workingDir, String sessionId, Glyphs glyphs,
                                Configuration.SecurityConfig security) {
+        return banner(version, workingDir, sessionId, glyphs, security, null);
+    }
+
+    /**
+     * The opening banner, for a session whose permission mode is known.
+     *
+     * <p>The mode is asked for separately because it need not be the configuration's: a session
+     * started with {@code --permissions read-only} is read-only whatever
+     * {@code security.readOnlyMode} says, and one started with {@code --permissions ask} is not.</p>
+     *
+     * @param version    what this build calls itself
+     * @param workingDir where commands will run
+     * @param sessionId  which session this is, already resolved to something printable
+     * @param glyphs     the marker set for this terminal
+     * @param security   what this run has been forbidden, or {@code null}
+     * @param mode       the session's permission mode, or {@code null} to go by {@code security}
+     * @return the lines, in order
+     */
+    static List<String> banner(String version, String workingDir, String sessionId, Glyphs glyphs,
+                               Configuration.SecurityConfig security, PermissionMode mode) {
         List<String> out = new ArrayList<>();
         out.add(glyphs.headerMarker() + " CadetCoder " + version + " " + glyphs.dash()
                 + " AI-powered coding assistant" + glyphs.headerCloser());
@@ -52,13 +73,15 @@ final class ShellWelcome {
         out.add("  " + glyphs.bullet() + " F1 help  " + glyphs.bullet()
                 + "  F5 what is running  " + glyphs.bullet() + "  Tab view panes  "
                 + glyphs.bullet() + "  Ctrl+L clear  " + glyphs.bullet() + "  Ctrl+Q quit");
+        out.add("  " + glyphs.bullet() + " Shift+Tab changes who approves commands and edits "
+                + glyphs.dash() + " '/permissions' lists the modes");
         out.add("  " + glyphs.bullet() + " Drag to select, holding at an edge to reach further  "
                 + glyphs.bullet() + "  F4 select mode");
         out.add("");
         out.add("Working dir: " + workingDir);
         out.add("Session: " + sessionId + "  " + glyphs.dash()
                 + "  '/session list' to see earlier ones, '/session new' to start fresh");
-        String restrictions = restrictionsIn(security);
+        String restrictions = restrictionsIn(security, mode);
         if (!restrictions.isEmpty()) {
             out.add(glyphs.warningMarker() + " Restricted: " + restrictions);
         }
@@ -80,14 +103,16 @@ final class ShellWelcome {
      * <p>Absent when nothing is restricted. A line that is always there is a line nobody reads.</p>
      *
      * @param security what this run has been forbidden, or {@code null}
+     * @param mode     the session's permission mode, or {@code null} to go by {@code security}
      * @return the restrictions, comma-separated, or {@code ""} when there are none
      */
-    private static String restrictionsIn(Configuration.SecurityConfig security) {
+    private static String restrictionsIn(Configuration.SecurityConfig security, PermissionMode mode) {
         if (security == null) {
             return "";
         }
         List<String> on = new ArrayList<>(2);
-        if (security.isReadOnlyMode()) {
+        boolean readOnly = mode == null ? security.isReadOnlyMode() : mode == PermissionMode.READ_ONLY;
+        if (readOnly) {
             on.add("read-only (nothing in the project is changed)");
         }
         if (security.isSandboxMode()) {

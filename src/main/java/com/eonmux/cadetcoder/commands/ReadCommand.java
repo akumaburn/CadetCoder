@@ -3,6 +3,7 @@ package com.eonmux.cadetcoder.commands;
 import com.eonmux.cadetcoder.CommandRegistry;
 import com.eonmux.cadetcoder.OutputFormatter;
 import com.eonmux.cadetcoder.logging.DebugLogger;
+import com.eonmux.cadetcoder.security.EnvironmentFileMask;
 import com.eonmux.cadetcoder.security.SecurityValidator;
 import com.eonmux.cadetcoder.ui.ProgramOutput;
 import com.eonmux.cadetcoder.ui.UnifiedOutput;
@@ -185,6 +186,12 @@ public class ReadCommand extends LoggingCommandSupport implements CommandRegistr
             logStep("Path substitution", "Substituted '" + filePath + "' with '" + substitutedPath + "'");
             OutputFormatter.printInfo("Substituted path: '" + filePath + "' → '" + substitutedPath + "'");
             filePath = substitutedPath;
+        }
+
+        // A dotenv file is shown with its values hidden, before the credential rule below refuses
+        // it. See EnvironmentFileMask.
+        if (new SecurityValidator().isReadMasked(filePath)) {
+            return readMasked(filePath);
         }
 
         // Reject sensitive system files first so the user gets a specific,
@@ -437,6 +444,61 @@ public class ReadCommand extends LoggingCommandSupport implements CommandRegistr
 
         OutputFormatter.printError(resolved.getErrorMessage());
         return null;
+    }
+
+    /**
+     * Shows a dotenv file with every value hidden.
+     *
+     * <p>Nothing of the file's text reaches the debug log, and the read does not count as having
+     * seen the file's contents, so it does not open the file to an edit.</p>
+     *
+     * @param filePath the file, which {@link SecurityValidator#isReadMasked} allowed
+     * @return the exit code
+     */
+    private int readMasked(String filePath) throws IOException {
+        Path given = Paths.get(filePath);
+        Path path  = given.isAbsolute()
+                     ? given.normalize()
+                     : Paths.get(System.getProperty("user.dir")).resolve(given).normalize();
+        if (!Files.isRegularFile(path)) {
+            OutputFormatter.printError("File not found: " + filePath);
+            return 1;
+        }
+        if (!TextFiles.isTextFile(path)) {
+            OutputFormatter.printError("Cannot display file: binary content");
+            return 1;
+        }
+        logSecurityEvent("FILE_ACCESS_MASKED", "Credential file shown with its values hidden: "
+                                               + path, true);
+        List<String> lines = EnvironmentFileMask.masked(TextFiles.readText(path).lines().toList());
+
+        OutputFormatter.printHeader("File: " + path);
+        OutputFormatter.printInfo("This file holds credentials, so every value is hidden. Ask the "
+                                  + "user for a value you need.");
+        if (lines.isEmpty()) {
+            OutputFormatter.printWarning("File is empty");
+            return 0;
+        }
+        int startLine = Math.max(1, offset);
+        if (startLine > lines.size()) {
+            OutputFormatter.printError("Requested offset " + startLine + " is beyond end of file ("
+                                       + lines.size() + " lines). Nothing to display.");
+            return 1;
+        }
+        int     endLine = (int) Math.min(lines.size(), (long) startLine + limit - 1);
+        boolean marked  = ProgramOutput.begin();
+        try {
+            for (int i = startLine - 1; i < endLine; i++) {
+                UnifiedOutput.print(numberedLine(i + 1, lines.get(i)));
+            }
+        } finally {
+            ProgramOutput.end(marked);
+        }
+        if (endLine < lines.size()) {
+            OutputFormatter.printInfo("Showing lines " + startLine + "-" + endLine + " of "
+                                      + lines.size());
+        }
+        return 0;
     }
 
     private Path validatePath(Path filePath) {

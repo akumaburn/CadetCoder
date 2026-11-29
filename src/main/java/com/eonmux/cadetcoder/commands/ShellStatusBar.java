@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.security.PermissionMode;
 import com.eonmux.cadetcoder.ui.Glyphs;
 import com.eonmux.cadetcoder.ui.TuiTheme;
 
@@ -14,20 +15,20 @@ import java.util.List;
  *
  * <h2>Why it is given a view rather than the shell</h2>
  *
- * <p>What this line says is a function of about seven values, and it used to read them straight off
- * the shell's fields -- so nothing could be asked of it without starting a terminal UI, and the one
- * question worth asking is exactly the one that had gone wrong: while a result was focused by
- * clicking it, the hints named "Tab/S-Tab results", and Tab cycles workers whichever kind of region
- * is focused. Naming the state it depends on makes that answerable.</p>
+ * <p>What this line says is a function of about seven values. Taking them as a {@link View},
+ * rather than reading the shell's fields, lets a test ask what the line says in each state without
+ * starting a terminal UI.</p>
  *
- * <h2>Why this line is keys alone</h2>
+ * <h2>Why this line is keys and the permission mode</h2>
  *
  * <p>What changes moment to moment -- live, scrolled, focused -- used to open this line, a row
  * below the console and at the opposite end of the screen from the text it describes. It is a
  * statement about the console, so it is drawn in the console's own top-right corner now; this class
  * still works out what it says, and {@code InteractiveShell} hands it to the console renderer. What
  * is left here is the list of keys, which is reference material and the same shape every frame, on
- * its own row under a divider.</p>
+ * its own row under a divider. The permission mode ends the row: it is not about the console, it
+ * decides what the run may do without asking, and {@code Shift+Tab}, the key that changes it, is
+ * named beside it.</p>
  */
 final class ShellStatusBar {
 
@@ -99,6 +100,24 @@ final class ShellStatusBar {
      * @param view  what to say
      */
     void render(Frame frame, Rect rect, TuiTheme theme, View view) {
+        render(frame, rect, theme, view, null);
+    }
+
+    /**
+     * Draws the region, with the permission mode at the right-hand end of the keys.
+     *
+     * <p>The mode is on this row because it is the row that is always drawn, whatever the console
+     * shows, and because the key that changes it is one of the keys listed here. When the row is
+     * too narrow for both, the keys give way first: what the mode is matters more than a reminder
+     * of which key is which.</p>
+     *
+     * @param frame the frame being built
+     * @param rect  the region it occupies
+     * @param theme what colours it
+     * @param view  what to say
+     * @param mode  the permission mode, or {@code null} to leave it out
+     */
+    void render(Frame frame, Rect rect, TuiTheme theme, View view, PermissionMode mode) {
         if (rect.width() <= 0 || rect.height() <= 0) {
             return;
         }
@@ -113,7 +132,7 @@ final class ShellStatusBar {
         if (keys.width() <= 0 || keys.height() <= 0) {
             return;
         }
-        String bar = ShellWidgets.composeBar(" " + hints(view), " ", keys.width());
+        String bar = ShellWidgets.composeBar(" " + hints(view), permissions(mode), keys.width());
         frame.renderWidget(ShellWidgets.bar(bar, style), keys);
     }
 
@@ -173,18 +192,31 @@ final class ShellStatusBar {
                    + separator + "F4/Esc leave";
         }
         if (view.focus() != null && view.focus().of() == Of.OVERVIEW) {
-            return "Up/Down pick" + separator + "Enter open" + separator + "Tab/S-Tab panes"
+            return "Up/Down pick" + separator + "Enter open" + separator + "Tab panes"
                    + separator + "Esc live";
         }
         if (view.focus() != null) {
             // Tab cycles workers and jobs whichever kind of region is focused, so saying "results"
             // here -- which it did whenever a result had been focused by clicking it -- named a key
             // that does something else.
-            return "Tab/S-Tab panes" + separator + "PgUp/PgDn scroll" + separator
+            return "Tab panes" + separator + "PgUp/PgDn scroll" + separator
                    + "Ctrl+End follow" + separator + "Esc live";
         }
         return "F1 Help" + separator + "F5 Running" + separator + "Tab panes" + separator
                + "F4 Select" + separator + "F2 Interrupt" + separator + "Ctrl+Q Quit";
+    }
+
+    /**
+     * The permission mode, as the right-hand end of the keys row shows it.
+     *
+     * @param mode the mode, or {@code null}
+     * @return the text, with the space that ends the row; a single space for no mode
+     */
+    String permissions(PermissionMode mode) {
+        if (mode == null) {
+            return " ";
+        }
+        return "S-Tab " + mode.label() + ": " + mode.meaning() + " ";
     }
 
     /** "3/7", or empty when the list it counted is empty. */

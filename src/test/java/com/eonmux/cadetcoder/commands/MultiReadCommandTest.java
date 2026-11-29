@@ -286,12 +286,12 @@ public class MultiReadCommandTest {
     @Test
     public void aCredentialFileIsNotListedAsLeftForAlargerBudget() throws Exception {
         write("a.txt", "one\ntwo\n");
-        write(".env", "DB_PASSWORD=x\n");
+        write("id_rsa", "-----BEGIN OPENSSH PRIVATE KEY-----\n");
 
-        command.execute(new String[] {"a.txt", ".env", "--max-total-lines=2"});
+        command.execute(new String[] {"a.txt", "id_rsa", "--max-total-lines=2"});
 
         String output = outputCapture.getAllOutput();
-        assertThat(output).contains("Not read - .env: it is a protected credential file")
+        assertThat(output).contains("Not read - id_rsa: it is a protected credential file")
                           .doesNotContain("exhausted");
     }
 }

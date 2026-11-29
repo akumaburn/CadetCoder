@@ -87,6 +87,7 @@ final class PathArgument {
         Map.entry("help", NONE),
         Map.entry("login", NONE),
         Map.entry("models", NONE),
+        Map.entry("permissions", NONE),
         Map.entry("plan", NONE),
         Map.entry("prompt", NONE),
         Map.entry("push", NONE),
