@@ -269,13 +269,13 @@ public class SessionHistoryTest {
         String         activeId  = manager.getCurrentSessionId();
         manager.saveSessionToHistory(); // active archive gets "now" -> the OLDEST file
 
-        // Pruning removed the surplus but deliberately spared the active session, so exactly
-        // one file beyond the cap remains rather than the active session being destroyed.
+        // The active session is kept and counted first, so the oldest of the others go and the
+        // cap still holds.
         List<String> remaining = listHistoryJsonNames();
         assertThat(remaining).contains(activeId + ".json");
-        assertThat(remaining).hasSize(SessionManager.MAX_SESSION_HISTORY_FILES + 1);
-        assertThat(remaining).doesNotContain("session-000.json", "session-004.json");
-        assertThat(remaining).contains("session-005.json", "session-054.json");
+        assertThat(remaining).hasSize(SessionManager.MAX_SESSION_HISTORY_FILES);
+        assertThat(remaining).doesNotContain("session-000.json", "session-005.json");
+        assertThat(remaining).contains("session-006.json", "session-054.json");
     }
 
     /**

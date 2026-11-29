@@ -43,7 +43,7 @@ public class ASessionAskedForByNameIsOpenedOrTheRunStopsTest {
         when(sessions.getMostRecentSession()).thenReturn(sessionNamed(SESSION_ID));
         when(sessions.loadSessionById(SESSION_ID)).thenReturn(false);
 
-        int decision = SessionResumption.open(true, null, sessions);
+        int decision = SessionResumption.open(true, null, () -> sessions);
 
         assertThat(decision).isEqualTo(SessionResumption.UNAVAILABLE);
     }
@@ -52,7 +52,7 @@ public class ASessionAskedForByNameIsOpenedOrTheRunStopsTest {
     public void aRunToldToResumeASessionThatWillNotOpenStopsTheSameWay() {
         when(sessions.loadSessionById(SESSION_ID)).thenReturn(false);
 
-        int decision = SessionResumption.open(false, SESSION_ID, sessions);
+        int decision = SessionResumption.open(false, SESSION_ID, () -> sessions);
 
         assertThat(decision).isEqualTo(SessionResumption.UNAVAILABLE);
     }
@@ -62,14 +62,14 @@ public class ASessionAskedForByNameIsOpenedOrTheRunStopsTest {
         when(sessions.getMostRecentSession()).thenReturn(sessionNamed(SESSION_ID));
         when(sessions.loadSessionById(SESSION_ID)).thenReturn(true);
 
-        assertThat(SessionResumption.open(true, null, sessions)).isEqualTo(SessionResumption.CARRY_ON);
+        assertThat(SessionResumption.open(true, null, () -> sessions)).isEqualTo(SessionResumption.CARRY_ON);
     }
 
     @Test
     public void aFirstRunWithNoSessionToContinueIsToldSoAndCarriesOn() {
         when(sessions.getMostRecentSession()).thenReturn(null);
 
-        int decision = SessionResumption.open(true, null, sessions);
+        int decision = SessionResumption.open(true, null, () -> sessions);
 
         assertThat(decision).isEqualTo(SessionResumption.CARRY_ON);
         assertThat(output.getOutput()).contains("No recent session found");
@@ -78,7 +78,7 @@ public class ASessionAskedForByNameIsOpenedOrTheRunStopsTest {
 
     @Test
     public void aRunThatAskedForNoSessionOpensNone() {
-        assertThat(SessionResumption.open(false, null, sessions)).isEqualTo(SessionResumption.CARRY_ON);
+        assertThat(SessionResumption.open(false, null, () -> sessions)).isEqualTo(SessionResumption.CARRY_ON);
 
         verify(sessions, never()).getMostRecentSession();
         verify(sessions, never()).loadSessionById(org.mockito.ArgumentMatchers.anyString());

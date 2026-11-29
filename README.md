@@ -14,7 +14,7 @@ shell, timers, background jobs, sessions, themes and prompt templates. Requests
 ask providers for zero data retention by default.
 
 Build it with `mvn clean package -DskipTests`. The jar lands at
-`target/CadetCoder-1.3-SNAPSHOT.jar`.
+`target/CadetCoder-1.4-SNAPSHOT.jar`.
 
 ![A session in the CadetCoder interactive shell. The user lists and searches a
 small Java project, then asks in plain English why it crashes. The model reads
@@ -85,17 +85,17 @@ cd cadetcoder
 mvn clean package -DskipTests
 ```
 
-The executable jar lands at `target/CadetCoder-1.3-SNAPSHOT.jar`. Define an
+The executable jar lands at `target/CadetCoder-1.4-SNAPSHOT.jar`. Define an
 alias for the examples below.
 
 ```bash
-alias cadet='java -jar /absolute/path/to/target/CadetCoder-1.3-SNAPSHOT.jar'
+alias cadet='java -jar /absolute/path/to/target/CadetCoder-1.4-SNAPSHOT.jar'
 ```
 
 On a machine with several JDKs, pin 17 in the alias.
 
 ```bash
-alias cadet='/usr/lib/jvm/java-17-openjdk/bin/java -jar /absolute/path/to/target/CadetCoder-1.3-SNAPSHOT.jar'
+alias cadet='/usr/lib/jvm/java-17-openjdk/bin/java -jar /absolute/path/to/target/CadetCoder-1.4-SNAPSHOT.jar'
 ```
 
 CadetCoder writes its state to `~/.cadet/` on first run. That covers the
@@ -1417,6 +1417,15 @@ starts a new session and leaves the old one in `sessions/`, where
 `--continue`, `--resume <id>` and `/session resume <id>` still reach it. Those
 three work from any directory, because they name the session they want.
 
+A run writes the session only when it changed it. A command that does not use
+the session, such as `--version`, `ls` or `update check`, leaves both
+`session.json` and `sessions/` as they were. A new session is written once it
+holds something, or at once when you start it with `/session new`.
+`--continue` opens the most recent session that holds a conversation. When
+`sessions/` is over its limit of 50, empty sessions go first. Session logs
+work the same way: when there are more than `logging.maxSessionLogs`, the logs
+of runs that only ran commands are deleted before the logs of conversations.
+
 Override the location with `--base-dir <path>`. That moves everything in the
 tree except `config.json` itself. CadetCoder has to find `config.json` before
 it can read any setting inside it, so name that one file with
@@ -1949,7 +1958,7 @@ change how hard a run is pushed.
 ## Limitations
 
 Both items below were reproduced against
-`target/CadetCoder-1.3-SNAPSHOT.jar`.
+`target/CadetCoder-1.4-SNAPSHOT.jar`.
 
 ### `login` cannot accept a key without a TTY
 

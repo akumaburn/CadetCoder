@@ -35,10 +35,17 @@ public final class SessionResumption {
      *
      * @param continueMostRecent whether {@code --continue} was given
      * @param sessionId          the id {@code --resume} was given, or {@code null}
-     * @param sessions           where sessions are kept
+     * @param sessionsSource   where sessions are kept, asked for only when a session is named.
+     *                         Asked for on every run, it loaded the session for runs that never
+     *                         used it, and their exit then saved it.
      * @return {@link #CARRY_ON} to go on with the run, {@link #UNAVAILABLE} to stop
      */
-    public static int open(boolean continueMostRecent, String sessionId, SessionManager sessions) {
+    public static int open(boolean continueMostRecent, String sessionId,
+                           java.util.function.Supplier<SessionManager> sessionsSource) {
+        if (!continueMostRecent && sessionId == null) {
+            return CARRY_ON;
+        }
+        SessionManager sessions = sessionsSource.get();
         if (continueMostRecent) {
             SessionState recent = sessions.getMostRecentSession();
             if (recent == null) {

@@ -93,6 +93,8 @@ public class AnewSessionDoesNotInheritTheLastOnesRemindersTest {
     @Test
     public void reopeningAnEarlierSessionStopsThemToo() {
         SessionManager sessions = SessionManager.getInstance();
+        // Something in it, because a session that holds nothing is not kept to be reopened.
+        sessions.addUserRequest("earlier work");
         String         first    = sessions.getCurrentSessionId();
         sessions.startNewSession();
         aReminderIsStanding();

@@ -138,9 +138,10 @@ public class SessionSwitchingTest {
         // writes over the first -- and the whole point of `session new` is that what you leave is
         // kept. A millisecond used to be enough by accident, because a session was minted about
         // once per install; it stopped being enough the moment a person could ask for one.
+        // The session the run began with holds nothing and was never switched to, so it is never
+        // written; every one started by `session new` is.
         SessionManager sessions = SessionManager.getInstance();
         List<String>   ids      = new java.util.ArrayList<>();
-        ids.add(sessions.getCurrentSessionId());
         for (int i = 0; i < 25; i++) {
             ids.add(sessions.startNewSession());
         }

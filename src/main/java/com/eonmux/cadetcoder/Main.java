@@ -264,11 +264,12 @@ public class Main implements Callable<Integer> {
                     OutputFormatter.printInfo(metricsSummary);
                 }
             });
-            shutdownStep("save the session", () -> {
-                SessionManager.getInstance().saveSession();
+            // Only a session this run started: see SessionManager.ifStarted.
+            shutdownStep("save the session", () -> SessionManager.ifStarted().ifPresent(sessions -> {
+                sessions.saveSession();
                 com.eonmux.cadetcoder.logging.DebugLogger.getInstance()
                         .debug("Main", "Session saved on shutdown");
-            });
+            }));
         }));
 
         // An explicit "/name ..." invocation bypasses picocli's argument parsing entirely and is
@@ -338,7 +339,7 @@ public class Main implements Callable<Integer> {
             // applyUiFlags, from overrideConfiguration, before any command runs.
 
             int resumption = SessionResumption.open(continueSession, resumeSessionId,
-                                                    SessionManager.getInstance());
+                                                    SessionManager::getInstance);
             if (resumption != SessionResumption.CARRY_ON) {
                 return resumption;
             }
@@ -757,7 +758,7 @@ public class Main implements Callable<Integer> {
             return 1;
         } finally {
             SCRIPT_MODE_ACTIVE.set(false);
-            SessionManager.getInstance().saveSession(); // Save session after script execution
+            SessionManager.ifStarted().ifPresent(SessionManager::saveSession);
         }
     }
 

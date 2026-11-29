@@ -44,6 +44,19 @@ public class SessionLogger {
     private static final int LOG_TYPE_PROBE_BYTES = 512;
     /** Fallback retention when the logging configuration is unavailable. */
     private static final int DEFAULT_MAX_SESSION_LOGS = 20;
+
+    /**
+     * The last line of a run that took no input and changed no conversation, such as
+     * {@code cadet ls}. Pruning removes those runs' logs first: the limit counts runs, and twenty
+     * such commands deleted the log of every conversation before them.
+     */
+    public static final String SESSION_ENDED_COMMANDS_ONLY = "Session ended (commands only)";
+
+    /** How much of the end of a log is read to find how the run ended. */
+    private static final int LOG_TAIL_BYTES = 4096;
+
+    /** Whether a person typed anything in this run. */
+    private volatile boolean tookInput;
     /** How long the writer waits for the next entry before looking at whether it should stop. */
     private static final long WAIT_FOR_NEXT_MILLIS = 10L;
     /** How long shutdown gives the writer to finish what is already queued. */
@@ -277,9 +290,16 @@ public class SessionLogger {
             return;
         }
 
-        // Newest first; the file name carries the session id and start timestamp, which
-        // keeps the ordering deterministic when modification times collide.
-        logs.sort(Comparator.comparingLong(SessionLogger::lastModifiedOrZero).reversed()
+        // Runs that held a conversation first, then runs that only ran commands; newest first
+        // within each. The file name carries the session id and start timestamp, which keeps the
+        // ordering deterministic when modification times collide.
+        Map<Path, Boolean> commandsOnly = new HashMap<>();
+        for (Path log : logs) {
+            commandsOnly.put(log, onlyRanCommands(log));
+        }
+        logs.sort(Comparator.comparing((Path log) -> commandsOnly.get(log))
+                            .thenComparing(Comparator.comparingLong(SessionLogger::lastModifiedOrZero)
+                                                     .reversed())
                             .thenComparing(path -> path.getFileName().toString(), Comparator.reverseOrder()));
 
         for (Path stale : logs.subList(maxSessionLogs, logs.size())) {
@@ -631,6 +651,7 @@ public class SessionLogger {
     
     public void logUserInput(String input) {
         if (!sessionLoggingEnabled) return;
+        tookInput = true;
         log(LogEntryType.USER_INPUT, "InteractiveShell", input, null, null);
     }
     
@@ -812,8 +833,39 @@ public class SessionLogger {
         metadata.put("endTime", String.valueOf(endTime));
         metadata.put("totalDuration", String.valueOf(duration));
         metadata.put("totalEntries", String.valueOf(entrySequence.get()));
-        
-        log(LogEntryType.SESSION_EVENT, "SessionLogger", "Session ended", metadata, null);
+        boolean conversation = tookInput || sessionChanged();
+        metadata.put("conversation", String.valueOf(conversation));
+
+        log(LogEntryType.SESSION_EVENT, "SessionLogger",
+            conversation ? "Session ended" : SESSION_ENDED_COMMANDS_ONLY, metadata, null);
+    }
+
+    /** @return whether this run changed the conversation, read without starting the session */
+    private static boolean sessionChanged() {
+        try {
+            return SessionManager.ifStarted().map(SessionManager::changedSinceStart).orElse(false);
+        } catch (RuntimeException unreadable) {
+            // Unknown counts as a conversation: the log is then kept like one.
+            return true;
+        }
+    }
+
+    /**
+     * @param log a run's text log
+     * @return whether the run's last line says it held no conversation. A log that does not end
+     *         that way, from an earlier build or from a run still going, counts as a conversation.
+     */
+    private static boolean onlyRanCommands(Path log) {
+        try (java.io.RandomAccessFile file = new java.io.RandomAccessFile(log.toFile(), "r")) {
+            long   from = Math.max(0, file.length() - LOG_TAIL_BYTES);
+            byte[] tail = new byte[(int) (file.length() - from)];
+            file.seek(from);
+            file.readFully(tail);
+            return new String(tail, java.nio.charset.StandardCharsets.UTF_8)
+                    .contains(SESSION_ENDED_COMMANDS_ONLY);
+        } catch (IOException | SecurityException unreadable) {
+            return false;
+        }
     }
     
     /**

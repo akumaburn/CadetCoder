@@ -60,10 +60,42 @@ public class SessionManager {
     private volatile java.util.function.Supplier<List<TranscriptEntry>> transcriptSource;
     private        SessionState   sessionState;
 
+    /**
+     * The session as {@code session.json} holds it, without its {@code lastModified} stamp, or
+     * {@code null} when the file does not hold this session.
+     *
+     * <p>A save compares against it and writes nothing when nothing changed. Every save used to
+     * write, and with it stamp a new {@code lastModified}, so a command that only read the session
+     * moved it to the top of the archive's recency order.</p>
+     */
+    private com.fasterxml.jackson.databind.JsonNode onDisk;
+
+    /**
+     * What to tell the user when the session started in place of another directory's is first
+     * written, or {@code null}. See {@link #startInItsOwnDirectory()}.
+     */
+    private String notOnDiskYet;
+
+    /** The session as this process found it; see {@link #changedSinceStart()}. */
+    private com.fasterxml.jackson.databind.JsonNode atStart;
+
     private SessionManager() {
         mapper = newMapper();
         initializePaths();
         loadSession();
+        atStart = contentOf(sessionState);
+    }
+
+    /**
+     * Whether the session differs from the one this process started with.
+     *
+     * <p>Answered from memory and not from what was saved, because it is asked on the way out of
+     * the process, while the save on exit may still be running.</p>
+     *
+     * @return whether anything in the session changed, or another session was opened
+     */
+    public synchronized boolean changedSinceStart() {
+        return sessionState != null && !contentOf(sessionState).equals(atStart);
     }
 
     /**
@@ -122,6 +154,7 @@ public class SessionManager {
             } else if (!sessionState.isHere()) {
                 startInItsOwnDirectory();
             } else {
+                onDisk = contentOf(sessionState);
                 // Housekeeping, not news: this fired on EVERY command, so a one-line `ls` was
                 // bracketed by three lines about session bookkeeping the user never asked about.
                 // It stays in the debug log, where it is useful when a session does go wrong.
@@ -155,16 +188,21 @@ public class SessionManager {
         DebugLogger.getInstance().debug("SessionManager",
                 "The session in " + sessionFilePath + " was started in " + left
                 + "; starting a new one for " + ResumePoint.projectHere());
-        // The archive already holds this session in the usual case — every save archives it — so
-        // this rewrite is idempotent, and it keeps a session that predates the archive-on-save
-        // behaviour reachable by --resume.
-        archiveCurrentSession(false);
+        // The archive already holds this session in the usual case, because every save archives
+        // it. Writing it again changed nothing but its modification time, which is what --continue
+        // orders by, so it is written only when the archive does not hold it as it is. That keeps
+        // a session that predates the archive-on-save behaviour reachable by --resume.
+        if (!archiveHoldsCurrentSession()) {
+            archiveCurrentSession(false);
+        }
+        // The new session stays in memory until it holds something, and so does the notice. A
+        // command that never used the session, such as an update check, wrote an empty session
+        // over session.json, and the next run back in the other directory then started afresh
+        // instead of carrying on its conversation.
         initializeDefaultSession();
-        persist();
-        OutputFormatter.printInfo("The previous session was started in " + left
-                                  + "; starting a new session for this directory. Reopen the old "
-                                  + "one with --continue or "
-                                  + CommandUsage.render("session resume <id>") + ".");
+        notOnDiskYet = "The previous session was started in " + left
+                       + "; starting a new session for this directory. Reopen the old one with "
+                       + "--continue or " + CommandUsage.render("session resume <id>") + ".";
     }
 
     /**
@@ -227,6 +265,8 @@ public class SessionManager {
      */
     private void initializeDefaultSession() {
         String sessionId = newSessionId();
+        onDisk       = null;
+        notOnDiskYet = null;
         sessionState = new SessionState();
         sessionState.setSessionId(sessionId);
         sessionState.setCreatedAt(System.currentTimeMillis());
@@ -249,6 +289,19 @@ public class SessionManager {
             instance = new SessionManager();
         }
         return instance;
+    }
+
+    /**
+     * The session manager, when this process has already started one.
+     *
+     * <p>For the save on exit. Starting the manager there loaded the session for a run that never
+     * used it, such as {@code --version}, and a session started in another directory was then
+     * archived again and replaced by a new empty one.</p>
+     *
+     * @return the manager, or empty when nothing in this process asked for the session
+     */
+    public static synchronized java.util.Optional<SessionManager> ifStarted() {
+        return java.util.Optional.ofNullable(instance);
     }
 
     /**
@@ -365,6 +418,22 @@ public class SessionManager {
      * session's file — losing exactly the thing the incoming session was opened to show.</p>
      */
     private void persist() {
+        persist(false);
+    }
+
+    /**
+     * Writes the session when it differs from what {@code session.json} holds.
+     *
+     * @param evenWhenEmpty whether a new session that holds nothing is written too. It is when the
+     *                      user switched to it, because {@code session.json} has to name it; it is
+     *                      not when the session only started because the run began here.
+     */
+    private void persist(boolean evenWhenEmpty) {
+        com.fasterxml.jackson.databind.JsonNode content = contentOf(sessionState);
+        if (content.equals(onDisk)
+            || (onDisk == null && !evenWhenEmpty && sessionState.holdsNothing())) {
+            return;
+        }
         // Stamped BEFORE the current session is written rather than inside the archiving step that
         // follows it, which left session.json permanently one save behind its own archive.
         sessionState.setLastModified(System.currentTimeMillis());
@@ -375,13 +444,44 @@ public class SessionManager {
                 parentDir.mkdirs();
             }
             writeSessionFile(sessionFile);
+            onDisk = content;
             DebugLogger.getInstance().debug("SessionManager", "Session saved to " + sessionFilePath);
+            if (notOnDiskYet != null) {
+                OutputFormatter.printInfo(notOnDiskYet);
+                notOnDiskYet = null;
+            }
         } catch (IOException e) {
             OutputFormatter.printError("Failed to save session: " + e.getMessage());
         }
         // Keep the session history in step with the current session so that
-        // --continue / --resume have an up-to-date archive to restore from.
-        archiveCurrentSession(false);
+        // --continue / --resume have an up-to-date archive to restore from. A session that holds
+        // nothing is archived only when the user switched to it, so that the session listing shows
+        // it. One that started because a run began here has nothing to restore: it counted
+        // against MAX_SESSION_HISTORY_FILES, and as the newest file it was what --continue opened.
+        if (evenWhenEmpty || !sessionState.holdsNothing()) {
+            archiveCurrentSession(false);
+        }
+    }
+
+    /**
+     * @param state a session
+     * @return the session as JSON, without the {@code lastModified} stamp that every write changes
+     */
+    private com.fasterxml.jackson.databind.JsonNode contentOf(SessionState state) {
+        com.fasterxml.jackson.databind.node.ObjectNode tree = mapper.valueToTree(state);
+        tree.remove("lastModified");
+        return tree;
+    }
+
+    /** @return whether the archive holds the current session exactly as it stands */
+    private boolean archiveHoldsCurrentSession() {
+        File archived = new File(sessionHistoryPath,
+                                 sessionState.getSessionId() + SESSION_FILE_EXTENSION);
+        if (!archived.isFile()) {
+            return false;
+        }
+        SessionState held = readSessionState(archived);
+        return held != null && contentOf(held).equals(contentOf(sessionState));
     }
 
     /**
@@ -403,7 +503,7 @@ public class SessionManager {
         stopTheOldSessionsReminders();
         initializeDefaultSession();
         resumed = false;
-        persist();
+        persist(true);
         return sessionState.getSessionId();
     }
 
@@ -760,13 +860,16 @@ public class SessionManager {
     }
 
     /**
-     * Deletes the oldest archived sessions so that at most {@link #MAX_SESSION_HISTORY_FILES}
-     * remain.
-     * <p>
-     * Only documents that actually deserialize as a {@link SessionState} are removed, so
+     * Deletes archived sessions so that at most {@link #MAX_SESSION_HISTORY_FILES} remain.
+     *
+     * <p>Sessions that hold nothing go first, oldest first, and then the oldest of the rest. Earlier
+     * builds archived an empty session for every run that started the session manager, and
+     * deleting by age alone let those push conversations out of the archive.</p>
+     *
+     * <p>Only documents that actually deserialize as a {@link SessionState} are removed, so
      * unrelated files that happen to share the directory are never destroyed, and the
-     * currently active session is always retained. Deletion failures are tolerated: they
-     * are recorded at debug level and pruning continues with the next candidate.
+     * currently active session is always retained and counted first. Deletion failures are tolerated: they
+     * are recorded at debug level and pruning continues with the next candidate.</p>
      *
      * @param activeSessionId identifier of the session that must never be pruned
      */
@@ -776,16 +879,29 @@ public class SessionManager {
             return;
         }
 
-        String activeFileName = activeSessionId == null ? null : activeSessionId + SESSION_FILE_EXTENSION;
-        for (File candidate : candidates.subList(MAX_SESSION_HISTORY_FILES, candidates.size())) {
-            if (activeFileName != null && activeFileName.equals(candidate.getName())) {
+        String     activeFileName = activeSessionId == null ? null
+                                                            : activeSessionId + SESSION_FILE_EXTENSION;
+        List<File> kept           = new ArrayList<>();
+        List<File> empty          = new ArrayList<>();
+        for (File candidate : candidates) {
+            SessionState state = readSessionState(candidate);
+            if (state == null) {
+                // Not one of ours (or unreadable): leave it alone rather than deleting a file
+                // this component does not own.
                 continue;
             }
-            if (readSessionState(candidate) == null) {
-                // Not one of ours (or unreadable) - leave it alone rather than deleting
-                // a file this component does not own.
-                continue;
+            if (candidate.getName().equals(activeFileName)) {
+                kept.add(0, candidate);
+            } else {
+                (state.holdsNothing() ? empty : kept).add(candidate);
             }
+        }
+        kept.addAll(empty);
+        if (kept.size() <= MAX_SESSION_HISTORY_FILES) {
+            return;
+        }
+
+        for (File candidate : kept.subList(MAX_SESSION_HISTORY_FILES, kept.size())) {
             try {
                 if (Files.deleteIfExists(candidate.toPath())) {
                     debug("Pruned old session file: " + candidate.getName());
@@ -822,12 +938,13 @@ public class SessionManager {
             stopTheOldSessionsReminders();
             sessionState = loaded;
             resumed      = true;
+            notOnDiskYet = null;
             // Leaving a session stopped its timers, and they were never set for this one, so a
             // resume has to set them again whichever process saved the point.
             if (loaded.getResumePoint() != null) {
                 loaded.setResumePoint(loaded.getResumePoint().withTimersNotSet());
             }
-            persist(); // make it the current session
+            persist(true); // make it the current session
         }
         OutputFormatter.printSuccess("Loaded session: " + sessionId);
         return true;
@@ -835,7 +952,7 @@ public class SessionManager {
 
     /**
      * Returns the most recently modified session that can be read back as a
-     * {@link SessionState}.
+     * {@link SessionState} and holds something to continue.
      * <p>
      * Files in the history directory that do not parse as a session (for example
      * structured logs written by another component, or a truncated document) are skipped
@@ -847,7 +964,10 @@ public class SessionManager {
     public SessionState getMostRecentSession() {
         for (File candidate : listSessionHistoryFiles()) {
             SessionState session = readSessionState(candidate);
-            if (session != null) {
+            // An empty session is skipped: continuing it continues nothing. Earlier builds
+            // archived one for every run that started the session manager, so the newest file
+            // was often one of them.
+            if (session != null && !session.holdsNothing()) {
                 return session;
             }
         }

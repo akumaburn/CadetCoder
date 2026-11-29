@@ -210,6 +210,55 @@ public class SessionLogSeparationTest {
     }
 
     /**
+     * Runs that held no conversation are pruned before runs that did.
+     *
+     * <p><b>The defect</b>: the limit counts runs, and every {@code cadet ls} is a run. Twenty such
+     * commands deleted the log of every conversation before them.</p>
+     */
+    @Test
+    public void logsOfRunsThatOnlyRanCommandsArePrunedFirst() throws Exception {
+        config.getLogging().setMaxSessionLogs(3);
+        Files.createDirectories(logsDir);
+        for (int i = 0; i < 4; i++) {
+            writeRunLog(String.format("session-talk-%02d_20250615_1200%02d", i, i),
+                        "[2025-06-15 12:00:00.000] SESSION: Session ended\n", 1_000_000L + i);
+        }
+        for (int i = 0; i < 4; i++) {
+            writeRunLog(String.format("session-cmds-%02d_20250615_1300%02d", i, i),
+                        "[2025-06-15 13:00:00.000] SESSION: "
+                        + SessionLogger.SESSION_ENDED_COMMANDS_ONLY + "\n", 2_000_000L + i);
+        }
+
+        SessionLogger logger = SessionLogger.getInstance();
+
+        assertThat(listLogs(logsDir)).containsExactlyInAnyOrder(
+                logger.getSessionLogFile().getFileName().toString(),
+                "session-talk-03_20250615_120003.log", "session-talk-02_20250615_120002.log");
+    }
+
+    @Test
+    public void aRunEndsByWhetherItHeldAconversation() throws Exception {
+        SessionLogger quiet = SessionLogger.getInstance();
+        Path quietLog = quiet.getSessionLogFile();
+        quiet.shutdown();
+        assertThat(Files.readString(quietLog)).contains(SessionLogger.SESSION_ENDED_COMMANDS_ONLY);
+
+        resetSingletons();
+        SessionLogger talking = SessionLogger.getInstance();
+        Path talkingLog = talking.getSessionLogFile();
+        talking.logUserInput("rename the parser");
+        talking.shutdown();
+        assertThat(Files.readString(talkingLog)).contains("Session ended")
+                .doesNotContain(SessionLogger.SESSION_ENDED_COMMANDS_ONLY);
+    }
+
+    private void writeRunLog(String stem, String lastLine, long stamp) throws Exception {
+        Path log = logsDir.resolve(stem + ".log");
+        Files.writeString(log, "[2025-06-15 12:00:00.000] SESSION: Session started\n" + lastLine);
+        assertThat(log.toFile().setLastModified(stamp)).isTrue();
+    }
+
+    /**
      * A retention value of zero or less must fall back to the built-in default instead of
      * deleting every log.
      */

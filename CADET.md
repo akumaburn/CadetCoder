@@ -19,7 +19,7 @@ whose models do not all answer on one wire protocol chooses per model through
 `ModelWire`.
 
 Build with Maven. The entry point is `com.eonmux.cadetcoder.Main`. The artifact
-is `target/CadetCoder-1.3-SNAPSHOT.jar`.
+is `target/CadetCoder-1.4-SNAPSHOT.jar`.
 
 ## Architecture
 
@@ -780,6 +780,24 @@ the output router can first be created inside `Main`'s hook, and the JVM
 refuses a new hook during shutdown with an `IllegalStateException`. Before the
 helper, that exception escaped `DebugLogger`'s start, and the session was not
 saved on exit.
+
+`Main`'s hook saves the session only when `SessionManager.ifStarted()` holds
+one, and `SessionResumption.open` asks for the manager only for `--continue` or
+`--resume`. A save writes only when the session differs from what
+`session.json` holds, ignoring `lastModified`; every save used to write and
+stamp it, and a stamp moves the session in the recency order `--continue`
+reads. A session that started only because the run began in a new directory
+stays in memory until it holds something, and so does the notice about it. It
+used to replace `session.json`, so the next run back in the other directory
+started afresh. A session that holds nothing is archived only when the user
+switched to it with `session new` or `session resume`. `getMostRecentSession`
+skips empty sessions, and `pruneSessionHistory` deletes them first.
+
+`SessionLogger` ends the log of a run that took no input and left the session
+as it found it (`SessionManager.changedSinceStart`) with
+`SESSION_ENDED_COMMANDS_ONLY`. `pruneSessionLogs` deletes those logs first. The
+limit counts runs, and twenty runs of `cadet ls` deleted the log of every
+conversation before them.
 
 A step's output prints through `OutputFormatter.printOutputBlock`. It is console
 text and no source, so a Markdown fence is wrong twice: the shell renders an

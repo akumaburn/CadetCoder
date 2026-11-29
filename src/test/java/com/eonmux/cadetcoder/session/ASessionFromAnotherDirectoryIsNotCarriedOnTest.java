@@ -89,6 +89,11 @@ public class ASessionFromAnotherDirectoryIsNotCarriedOnTest {
         assertThat(kept.getConversationHistory())
                 .containsExactly("User: work from the other directory");
 
+        assertThat(output.getAllOutput())
+                .as("said when the new session is first written, not on every command")
+                .doesNotContain("/somewhere/else");
+        sessions.addUserRequest("work from this directory");
+        sessions.saveSession();
         assertThat(output.getAllOutput()).contains("/somewhere/else");
     }
 

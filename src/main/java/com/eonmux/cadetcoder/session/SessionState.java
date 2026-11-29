@@ -131,6 +131,16 @@ public class SessionState {
                        java.nio.file.Paths.get(project).toAbsolutePath().normalize().toString());
     }
 
+    /**
+     * @return whether the session holds nothing a later run could use: no conversation, no todo
+     *         list, no scrollback and no resume point
+     */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public boolean holdsNothing() {
+        return getConversationHistory().isEmpty() && getTodoList().isEmpty()
+               && getTranscript().isEmpty() && resumePoint == null;
+    }
+
     public String getSessionId() {
         if (sessionId == null) {
             sessionId = java.util.UUID.randomUUID().toString();
