@@ -121,7 +121,9 @@ public final class CommandCatalog {
                "  Every file is worked out before any is changed, so a patch that does not fit changes\n" +
                "  nothing at all. -n says what it would do without doing it. Use this when you know\n" +
                "  exactly which lines change; use multiedit when you know the text but not the lines.\n" +
-               "- bash <command>: Execute a single shell command and wait for it. Pipes, redirects, ; & $(...) and backticks are NOT allowed; run separate commands instead\n" +
+               "- bash <command>: Run a shell command line and wait for it. The line starts with the program it runs\n" +
+               "  (`bash -n script.sh`, not `-n script.sh`). Pipes, redirects, && and $(...) work; every program the\n" +
+               "  line starts is screened.\n" +
                "  Use it for anything that answers quickly. For work that takes longer than a step -- a full build,\n" +
                "  a test suite, a server you need up while you try something against it -- use `job start` instead:\n" +
                "  waiting here spends the step and then the timeout, and the command is killed before it finishes.\n" +

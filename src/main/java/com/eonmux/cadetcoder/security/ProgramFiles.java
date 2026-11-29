@@ -10,6 +10,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -171,9 +172,59 @@ public final class ProgramFiles {
         return script;
     }
 
+    /**
+     * Variables that change which code runs, rather than what the script is told.
+     *
+     * <p>{@code RESET_CHECK_ONLY=true bash reset.sh} still runs {@code reset.sh}, and the check
+     * used to name no script for it, so the reviewer refused the line for not being shown the
+     * script. {@code BASH_ENV=other.sh bash reset.sh} runs {@code other.sh} first, and a
+     * {@code PATH} or a preloaded library changes the programs the script calls, so a line that
+     * sets one of these names no script.</p>
+     *
+     * <p>Each interpreter's own variables are matched by prefix, because its list grows:
+     * {@code PYTHONWARNINGS} imports the module a warning category names.</p>
+     */
+    private static final Set<String> CHANGES_WHAT_RUNS = Set.of(
+            "PATH", "ENV", "SHELLOPTS", "IFS", "PS4", "CDPATH", "GCONV_PATH", "GLIBC_TUNABLES");
+
+    /** The prefixes of the loader's and each interpreter's own variables. */
+    private static final List<String> CHANGES_WHAT_RUNS_PREFIXES = List.of(
+            "LD_", "DYLD_", "BASH", "PYTHON", "NODE_", "NPM_", "PERL", "RUBY", "GEM_", "JAVA",
+            "_JAVA", "JDK_");
+
+    /** A shell variable assignment, as in {@code FOO=1}. */
+    private static final Pattern ASSIGNMENT = Pattern.compile("([A-Za-z_][A-Za-z0-9_]*)=.*");
+
+    /**
+     * @param tokens a command's words
+     * @return how many leading words are assignments that leave what runs alone, or {@code -1}
+     *         when one of them changes it
+     */
+    private static int harmlessAssignments(List<String> tokens) {
+        int at = 0;
+        while (at < tokens.size()) {
+            Matcher assignment = ASSIGNMENT.matcher(tokens.get(at));
+            if (!assignment.matches()) {
+                break;
+            }
+            String name = assignment.group(1);
+            if (CHANGES_WHAT_RUNS.contains(name)
+                || CHANGES_WHAT_RUNS_PREFIXES.stream().anyMatch(name::startsWith)) {
+                return -1;
+            }
+            at++;
+        }
+        return at;
+    }
+
     /** The script one command runs, or {@code null} when the command is not of the one shape. */
     private static Path scriptRunBy(ShellCommandLine.Segment segment, Path here) {
-        List<String> tokens = segment.tokens();
+        List<String> all  = segment.tokens();
+        int          skip = harmlessAssignments(all);
+        if (skip < 0) {
+            return null;
+        }
+        List<String> tokens = all.subList(skip, all.size());
         if (tokens.isEmpty()) {
             return null;
         }

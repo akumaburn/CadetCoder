@@ -7,6 +7,7 @@ import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
 import com.eonmux.cadetcoder.error.ErrorHandler;
 import com.eonmux.cadetcoder.util.PlaceholderPath;
+import com.eonmux.cadetcoder.util.PosixClasses;
 import picocli.CommandLine;
 
 import java.io.IOException;
@@ -55,6 +56,13 @@ public class GrepCommand extends LoggingCommandSupport implements CommandRegistr
     @CommandLine.Option (names = {"-n", "--line-number"}, negatable = true,
                          description = "Show line numbers with output lines (on by default; use --no-line-number to disable)")
     private boolean showLineNumbers = true;
+
+    // GNU grep's -E and -P choose its extended or Perl syntax. Java's expressions are already
+    // both, so the flags are accepted and change nothing. Refusing them cost a turn each time a
+    // model wrote `grep -nP '\r'`, and the search it retried without them was the same search.
+    @CommandLine.Option (names = {"-E", "--extended-regexp", "-P", "--perl-regexp"},
+                         description = "Accepted for GNU grep compatibility; patterns are always extended")
+    private boolean extendedSyntax;
 
     @CommandLine.Option (names = {"-v", "--invert-match"}, description = "Select non-matching lines")
     private boolean invertMatch;
@@ -416,7 +424,8 @@ public class GrepCommand extends LoggingCommandSupport implements CommandRegistr
      */
     private Pattern compilePattern(String pattern) {
         try {
-            return compiledFrom(pattern);
+            // grep's own class names, such as [[:space:]], in the form Java reads: see PosixClasses.
+            return compiledFrom(PosixClasses.inJavaForm(pattern));
         } catch (PatternSyntaxException notAnExpression) {
             // Searched for as plain text instead of refused. A pattern that does not compile is by
             // definition not a working regular expression, so no search that used to work can
@@ -494,6 +503,8 @@ public class GrepCommand extends LoggingCommandSupport implements CommandRegistr
              + "  -v, --invert-match      Select NON-matching lines\n"
              + "  -n, --line-number       Show line numbers -- the default, so this changes\n"
              + "                          nothing; --no-line-number is what omits them\n"
+             + "  -E, -P                  Accepted and change nothing: patterns are always\n"
+             + "                          extended, with POSIX classes such as [[:space:]]\n"
              + "  -c, --count             Only the match count per file\n"
              + "  -l, --files-with-matches  Only the names of matching files\n"
              + "  -A, --after-context <n>   Also show n lines after each match\n"

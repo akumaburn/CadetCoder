@@ -562,12 +562,14 @@ public class DebugLogger {
 
     // Security logging
     public void logSecurityEvent(String event, String details, boolean allowed) {
+        logSecurityEvent(event, details, SecurityOutcome.of(allowed));
+    }
+
+    public void logSecurityEvent(String event, String details, SecurityOutcome outcome) {
         if (!debugEnabled) {
             return;
         }
-
-        String status = allowed ? "ALLOWED" : "BLOCKED";
-        warn("Security", String.format("%s - %s: %s", event, status, details));
+        warn("Security", String.format("%s - %s: %s", event, outcome.label(), details));
     }
 
     public void warn(String source, String message) {

@@ -129,8 +129,9 @@ final class ActionRun {
         String            filePath  = action.arguments[index];
         SecurityValidator validator = new SecurityValidator();
 
-        if (!validator.isFileAccessAllowed(filePath)) {
-            return refused("Error: Access to file path not allowed: " + filePath,
+        String whyRefused = validator.whyFileIsRefused(filePath);
+        if (whyRefused != null) {
+            return refused("Error: " + filePath + " was not opened, because " + whyRefused + ".",
                            "Security Validation", ActionOutcome.SECURITY, "file_access_denied");
         }
 

@@ -154,6 +154,9 @@ public class SecurityValidator {
             "example", "sample", "template", "dist", "defaults"
                                                                                                 ));
 
+    /** Shell options that hold {@code -n}, alone or with {@code -v}, {@code -x}, {@code -e} or {@code -u}. */
+    private static final Pattern SYNTAX_CHECK_OPTIONS = Pattern.compile("-[vxeu]*n[nvxeu]*");
+
     private static final Pattern PATH_TRAVERSAL_PATTERN = Pattern.compile("(\\.\\.)|(\\.\\.[\\\\/])");
 
     private final Configuration config;
@@ -162,6 +165,27 @@ public class SecurityValidator {
     public SecurityValidator() {
         this.config      = ConfigManager.getInstance().getConfig();
         this.projectRoot = Paths.get(System.getProperty("user.dir")).toAbsolutePath().normalize();
+    }
+
+    /**
+     * Why the tools will not open a file, written for the one who asked.
+     *
+     * <p>"Access to file path not allowed" did not say that {@code .env} is refused for holding
+     * credentials, so the model went on to look for another way to read it, and a {@code multiread}
+     * that ran out of lines listed it with the files it would have read next.</p>
+     *
+     * @param filePath the file asked for
+     * @return the reason, or {@code null} when the file may be opened
+     */
+    public String whyFileIsRefused(String filePath) {
+        if (isFileAccessAllowed(filePath)) {
+            return null;
+        }
+        if (isSensitiveCredentialFile(filePath)) {
+            return "it is a protected credential file, which CadetCoder does not read. Ask the user "
+                   + "for any value you need from it";
+        }
+        return "CadetCoder's file rules do not allow access to it";
     }
 
     /**
@@ -694,6 +718,9 @@ public class SecurityValidator {
                 return CommandScreening.refused(
                         "'" + candidate + "' is on the list of programs CadetCoder will not run");
             }
+            if (DangerousCommands.isReviewed(candidate)) {
+                return CommandScreening.unclear(DangerousCommands.whyReviewed(candidate));
+            }
             if (isScriptFile(candidate)) {
                 return CommandScreening.unclear(
                         "'" + tokens.get(index) + "' runs a script file, whose contents this check "
@@ -814,11 +841,17 @@ public class SecurityValidator {
     private CommandScreening screenNestedShell(ShellCommandLine.Segment segment, int at) {
         List<String> tokens  = segment.tokens();
         String       operand = null;
+        boolean      noExec  = false;
+        boolean      other   = false;
         for (int i = at + 1; i < tokens.size(); i++) {
             String token = tokens.get(i);
             if (!carriesTheDashC(token)) {
                 if (operand == null && !token.startsWith("-")) {
                     operand = token;
+                } else if (operand == null && readsWithoutRunning(token)) {
+                    noExec = true;
+                } else if (operand == null) {
+                    other = true;
                 }
                 continue;
             }
@@ -830,6 +863,13 @@ public class SecurityValidator {
                         "the command it hands to a shell is built by expansion");
             }
             return screenCommand(tokens.get(i + 1));
+        }
+        if (operand != null && noExec && !other) {
+            // `bash -n deploy.sh` reads the file and runs none of it, which is how a script is
+            // checked before it is run. Sent to review as a script it was the one command the
+            // check could not tell apart from running the script, and each syntax check cost a
+            // judgement and printed a warning first.
+            return CommandScreening.ok();
         }
         if (operand != null) {
             // A shell invoked to run a file. The file is judged as it would be judged if it were
@@ -849,6 +889,20 @@ public class SecurityValidator {
         // screened as an `echo`.
         return CommandScreening.unclear(
                 "it starts a shell that reads its commands from somewhere this check cannot see");
+    }
+
+    /**
+     * Whether a shell option token turns on {@code noexec}, as {@code -n} and {@code -nv} do.
+     *
+     * <p>Only {@code -n} with the options that print or tighten checking counts. An option such
+     * as {@code -i} or {@code -l} changes how the shell starts, so a line that gives one, in the
+     * same token or its own, is left to review.</p>
+     *
+     * @param token one option given to a shell before its script
+     * @return whether the shell reads its script without running any of it
+     */
+    private static boolean readsWithoutRunning(String token) {
+        return SYNTAX_CHECK_OPTIONS.matcher(token).matches();
     }
 
     /**

@@ -244,15 +244,24 @@ public class ObservabilityLogger {
      * Log security event
      */
     public void securityEvent(String event, String details, boolean allowed) {
+        securityEvent(event, details, SecurityOutcome.of(allowed));
+    }
+
+    /**
+     * Log security event.
+     *
+     * <p>Only a refusal is printed outside verbose mode. A request sent for review is printed when
+     * its review decides.</p>
+     */
+    public void securityEvent(String event, String details, SecurityOutcome outcome) {
         String timestamp = LocalDateTime.now().format(TIMESTAMP_FORMAT);
-        String statusText = allowed ? "ALLOWED" : "BLOCKED";
-        
-        String message = String.format("[%s] Security: %s - %s", timestamp, event, statusText);
-        
-        debugLogger.logSecurityEvent(event, details, allowed);
-        
-        if (isVerbose() || !allowed) {
-            String level = allowed ? "info" : "warning";
+        String message   = String.format("[%s] Security: %s - %s", timestamp, event, outcome.label());
+
+        debugLogger.logSecurityEvent(event, details, outcome);
+
+        boolean refused = outcome == SecurityOutcome.BLOCKED;
+        if (isVerbose() || refused) {
+            String level = refused ? "warning" : "info";
             logLine(message, level);
             if (details != null && !details.isEmpty()) {
                 logDetail(details);

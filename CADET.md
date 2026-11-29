@@ -19,7 +19,7 @@ whose models do not all answer on one wire protocol chooses per model through
 `ModelWire`.
 
 Build with Maven. The entry point is `com.eonmux.cadetcoder.Main`. The artifact
-is `target/CadetCoder-1.4-SNAPSHOT.jar`.
+is `target/CadetCoder-1.5-SNAPSHOT.jar`.
 
 ## Architecture
 
@@ -1416,7 +1416,11 @@ why.
 
 - A refusal is about what the command does, and nothing overrides it.
 - An unclear answer means the line cannot be read: a program named by a
-  variable, or a `bash -c` whose string is built by expansion.
+  variable, or a `bash -c` whose string is built by expansion. A program on
+  `DangerousCommands`' review list, such as `chmod`, is unclear by name.
+
+An unclear answer is logged as `SENT FOR REVIEW`, not as `BLOCKED`, and prints
+nothing. The decision that follows is logged and printed as its own event.
 
 `ai/CommandApproval` settles the unclear ones, and `security.commandApproval`
 says who is asked.
@@ -1435,6 +1439,10 @@ shape:
 [cd DIR &&] PROGRAM [options] SCRIPT [arguments] [> FILE] [2>&1] [| READER ...]
 ```
 
+- Variable assignments may come before `PROGRAM`, as in
+  `CHECK_ONLY=true bash reset.sh`, unless one changes what runs: `PATH`, `ENV`,
+  `IFS`, `PS4`, the loader's `LD_` and `DYLD_` variables, and every variable
+  with an interpreter's prefix, such as `BASH_ENV` and `PYTHONWARNINGS`.
 - `PROGRAM` is `python`, `node`, `ruby` or `perl` and `SCRIPT` has one of its
   extensions, as in `python3 tool.py`, or a shell and any file, or the script
   is run by its path. Interpreters that load code named in a configuration

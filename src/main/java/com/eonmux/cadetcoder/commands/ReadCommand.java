@@ -202,11 +202,11 @@ public class ReadCommand extends LoggingCommandSupport implements CommandRegistr
         SecurityValidator validator   = new SecurityValidator();
         DebugLogger       debugLogger = DebugLogger.getInstance();
 
-        boolean accessAllowed = validator.isFileAccessAllowed(filePath);
-        if (!accessAllowed) {
+        String whyRefused = validator.whyFileIsRefused(filePath);
+        if (whyRefused != null) {
             logSecurityEvent("FILE_ACCESS_DENIED", "File access blocked by security policy: " + filePath, false);
             debugLogger.logSecurityEvent("FILE_READ", filePath, false);
-            OutputFormatter.printError("Access denied: File access blocked by security policy");
+            OutputFormatter.printError("Access denied: the file was not read, because " + whyRefused + ".");
             OutputFormatter.printInfo("File path: " + filePath);
             return 1;
         }

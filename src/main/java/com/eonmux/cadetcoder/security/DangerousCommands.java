@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.security;
 
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -43,9 +44,21 @@ public final class DangerousCommands {
             // running processes
             "killall", "pkill", "systemctl", "service",
             // identity and privilege
-            "sudo", "su", "passwd", "useradd", "userdel", "usermod", "chmod", "chown",
+            "sudo", "su", "passwd", "useradd", "userdel", "usermod", "chown",
             // the network's front door
             "iptables", "nft", "ufw", "firewall", "firewall-cmd");
+
+    /**
+     * Verbs that are ordinary work in one form and harmful in another, so a person or the safety
+     * check decides from the whole line.
+     *
+     * <p>{@code chmod} was refused by name with {@code chown}. {@code chmod +x scripts/reset.sh}
+     * is how a script that was just written becomes runnable, and refusing it left a run unable
+     * to finish its own work. {@code chmod -R 777 ~} and a setuid bit are what the review is for.</p>
+     */
+    private static final Map<String, String> REVIEWED = Map.of(
+            "chmod", "'chmod' changes file permissions, so whether this one is safe depends on "
+                     + "its mode and its files");
 
     /**
      * {@code mkfs} names one program per filesystem.
@@ -91,6 +104,22 @@ public final class DangerousCommands {
     public static boolean isDangerous(String token) {
         String name = baseName(token);
         return NAMES.contains(name) || name.startsWith(MAKE_FILESYSTEM_PREFIX);
+    }
+
+    /**
+     * @param token a token from a command line
+     * @return whether the program it names is run only after review; see {@link #REVIEWED}
+     */
+    public static boolean isReviewed(String token) {
+        return REVIEWED.containsKey(baseName(token));
+    }
+
+    /**
+     * @param token a token naming a reviewed program
+     * @return why the program is reviewed, as a clause for the reviewer
+     */
+    public static String whyReviewed(String token) {
+        return REVIEWED.getOrDefault(baseName(token), "it needs review");
     }
 
     /**

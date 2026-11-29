@@ -801,9 +801,21 @@ public class SessionLogger {
     }
     
     public void logSecurityEvent(String event, String details, boolean allowed) {
+        logSecurityEvent(event, details, SecurityOutcome.of(allowed));
+    }
+
+    /**
+     * Logs a security decision. A request sent for review has no {@code allowed} yet: its
+     * {@code outcome} says so, and the review's answer is logged as an event of its own.
+     */
+    public void logSecurityEvent(String event, String details, SecurityOutcome outcome) {
         if (!sessionLoggingEnabled) return;
         Map<String, String> metadata = new HashMap<>();
-        metadata.put("allowed", String.valueOf(allowed));
+        if (outcome == SecurityOutcome.SENT_FOR_REVIEW) {
+            metadata.put("outcome", "sent for review");
+        } else {
+            metadata.put("allowed", String.valueOf(outcome == SecurityOutcome.ALLOWED));
+        }
         log(LogEntryType.SECURITY_EVENT, "Security", event + ": " + details, metadata, null);
     }
     

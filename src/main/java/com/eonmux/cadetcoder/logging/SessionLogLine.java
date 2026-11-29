@@ -137,7 +137,8 @@ final class SessionLogLine {
             case ERROR          -> new Shape("ERROR", Head.MESSAGE);
             case SESSION_EVENT  -> new Shape("SESSION", Head.MESSAGE);
             case SECURITY_EVENT -> new Shape("SECURITY", Head.MESSAGE,
-                                             new Detail("allowed", "Allowed"));
+                                             new Detail("allowed", "Allowed"),
+                                             new Detail("outcome", "Outcome"));
             case PERFORMANCE    -> new Shape("PERFORMANCE", Head.MESSAGE,
                                              new Detail("duration", "Duration", "ms"));
         };

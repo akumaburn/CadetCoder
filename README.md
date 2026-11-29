@@ -14,7 +14,7 @@ shell, timers, background jobs, sessions, themes and prompt templates. Requests
 ask providers for zero data retention by default.
 
 Build it with `mvn clean package -DskipTests`. The jar lands at
-`target/CadetCoder-1.4-SNAPSHOT.jar`.
+`target/CadetCoder-1.5-SNAPSHOT.jar`.
 
 ![A session in the CadetCoder interactive shell. The user lists and searches a
 small Java project, then asks in plain English why it crashes. The model reads
@@ -85,17 +85,17 @@ cd cadetcoder
 mvn clean package -DskipTests
 ```
 
-The executable jar lands at `target/CadetCoder-1.4-SNAPSHOT.jar`. Define an
+The executable jar lands at `target/CadetCoder-1.5-SNAPSHOT.jar`. Define an
 alias for the examples below.
 
 ```bash
-alias cadet='java -jar /absolute/path/to/target/CadetCoder-1.4-SNAPSHOT.jar'
+alias cadet='java -jar /absolute/path/to/target/CadetCoder-1.5-SNAPSHOT.jar'
 ```
 
 On a machine with several JDKs, pin 17 in the alias.
 
 ```bash
-alias cadet='/usr/lib/jvm/java-17-openjdk/bin/java -jar /absolute/path/to/target/CadetCoder-1.4-SNAPSHOT.jar'
+alias cadet='/usr/lib/jvm/java-17-openjdk/bin/java -jar /absolute/path/to/target/CadetCoder-1.5-SNAPSHOT.jar'
 ```
 
 CadetCoder writes its state to `~/.cadet/` on first run. That covers the
@@ -1268,7 +1268,7 @@ interactive shell.
 
 | Command | CLI | Notes |
 |---|---|---|
-| `grep <pattern> [-p <path>] [--include <glob>] [-e <glob>] [-i] [--no-line-number] [-w] [-x] [-v] [-c] [-l] [-A <n>] [-B <n>] [-C <n>] [--column] [--max-depth <n>]` | OK | Regex search, recursive by default; there is no `--recursive`. `--include` and `-e` match relative to `-p`; use `**/` for nested files. Line numbers are on by default: `--no-line-number` omits them, and `-n` changes nothing. `-A`, `-B` and `-C` add surrounding lines, numbered with a dash rather than a colon, with `--` between groups. `--column` adds where in the line the first match starts. |
+| `grep <pattern> [-p <path>] [--include <glob>] [-e <glob>] [-i] [--no-line-number] [-w] [-x] [-v] [-c] [-l] [-A <n>] [-B <n>] [-C <n>] [--column] [--max-depth <n>]` | OK | Regex search, recursive by default; there is no `--recursive`. `--include` and `-e` match relative to `-p`; use `**/` for nested files. Line numbers are on by default: `--no-line-number` omits them, and `-n` changes nothing. A POSIX class such as `[[:space:]]` or `[[:cntrl:]]` means what it means in GNU grep, and `-E` and `-P` are accepted and change nothing. `-A`, `-B` and `-C` add surrounding lines, numbered with a dash rather than a colon, with `--` between groups. `--column` adds where in the line the first match starts. |
 | `glob <pattern> [-p <path>] [-l <n>] [-d] [-f] [-r] [-s name\|time\|size] [--max-depth <n>]` | OK | The default sort is `time`, oldest first. `--max-depth 0` means the start directory alone. |
 | `search <query>` | OK | Lucene-backed code search. Takes plain words, not query syntax: punctuation is searched for, not obeyed. Prints the lines that matched, with their numbers. Brings the index up to date first, once per run. |
 | `index [path]` | OK | Builds or refreshes the search index and reports how many files it wrote. Discards and rebuilds an index written by an incompatible Lucene rather than fail. |
@@ -1305,7 +1305,7 @@ interactive shell.
 | `todoread` | OK | Prints the current todo list. |
 | `todowrite <add\|update\|remove\|clear> [text...] [-i <id>] [-p high\|medium\|low] [-s pending\|in_progress\|completed]` | OK | `todowrite "<text>"` with no verb adds that item. |
 | `timer <create --every <interval> <what to check> [--limit <n>] \| list \| cancel <id>\|all \| wait [<seconds>]>` | OK | A repeating check-in that fires into a later step of the same run. See [Timers](#timers). |
-| `bash <command...> [-f] [-t <ms>] [-d <desc>]` | OK | One command only. Rejects pipes, redirects, `;`, `&`, `$(...)` and backticks. Confirms unless `-f`. The timeout caps at 600000 ms. |
+| `bash <command...> [-f] [-t <ms>] [-d <desc>]` | OK | Runs one command line, which may use pipes, redirects, `&&` and `$(...)`. The line starts with the program it runs; a line that starts with an option is refused. Confirms unless `-f`. The timeout caps at 600000 ms. |
 | `job <start <command> [-d <desc>] \| list \| output <id> [--all] [-n <lines>] \| stop <id>\|all \| wait [<id>...] [--all] [-t <seconds>]>` | OK | Runs a command without waiting for it. Screened exactly as `bash` is. At most eight run at once. See [Background jobs](#background-jobs). |
 | `webfetch <url> [prompt...] [-f] [-t <seconds>]` | AI | Fetches a URL and answers the prompt about it. |
 | `websearch <query...> [-n <num>] [-a <domain>] [-b <domain>]` | AI | `-a` allows a domain, `-b` blocks one. |
@@ -1676,6 +1676,11 @@ and `grep -r todo src | wc -l` run. A program on the dangerous list, a
 protected system path and a named credential file are refused, and the refusal
 says which of those it was.
 
+`chmod` is not on the dangerous list, because `chmod +x` is how a new script
+becomes runnable. It goes to `security.commandApproval` instead, so the mode
+and the files decide. A syntax check such as `bash -n script.sh` reads the
+script and runs none of it, so it runs without approval.
+
 Two things cannot be read from the line: a program named by a variable, such as
 `$TOOL --version`, and the commands inside `bash -c "..."` that is itself built
 by expansion. Those are the cases `security.commandApproval` settles. `login`
@@ -1958,7 +1963,7 @@ change how hard a run is pushed.
 ## Limitations
 
 Both items below were reproduced against
-`target/CadetCoder-1.4-SNAPSHOT.jar`.
+`target/CadetCoder-1.5-SNAPSHOT.jar`.
 
 ### `login` cannot accept a key without a TTY
 

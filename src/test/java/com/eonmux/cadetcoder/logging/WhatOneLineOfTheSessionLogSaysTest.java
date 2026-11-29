@@ -150,4 +150,12 @@ public class WhatOneLineOfTheSessionLogSaysTest {
                     .matches("[A-Z_]+: .+");
         }
     }
+
+    @Test
+    public void aSecurityEventSentForReviewSaysSoInPlaceOfAllowed() {
+        String line = lineFor(LogEntryType.SECURITY_EVENT, "Security", "COMMAND_VALIDATION: x",
+                              recorded("outcome", "sent for review"), null);
+
+        assertThat(line).isEqualTo("SECURITY: COMMAND_VALIDATION: x | Outcome: sent for review");
+    }
 }

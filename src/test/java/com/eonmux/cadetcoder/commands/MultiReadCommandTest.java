@@ -278,4 +278,20 @@ public class MultiReadCommandTest {
                                "could not be read");
         assertThat(output).doesNotContain("BEGIN OPENSSH PRIVATE KEY");
     }
+
+    /**
+     * A batch that runs out of lines lists what a larger budget would read. A credential file is
+     * not one of them: it was listed there, and the model asked for it next and was refused.
+     */
+    @Test
+    public void aCredentialFileIsNotListedAsLeftForAlargerBudget() throws Exception {
+        write("a.txt", "one\ntwo\n");
+        write(".env", "DB_PASSWORD=x\n");
+
+        command.execute(new String[] {"a.txt", ".env", "--max-total-lines=2"});
+
+        String output = outputCapture.getAllOutput();
+        assertThat(output).contains("Not read - .env: it is a protected credential file")
+                          .doesNotContain("exhausted");
+    }
 }

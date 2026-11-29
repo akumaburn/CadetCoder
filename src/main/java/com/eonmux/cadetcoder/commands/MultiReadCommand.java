@@ -3,6 +3,7 @@ package com.eonmux.cadetcoder.commands;
 import com.eonmux.cadetcoder.CommandRegistry;
 import com.eonmux.cadetcoder.OutputFormatter;
 import com.eonmux.cadetcoder.ui.AnsiStripper;
+import com.eonmux.cadetcoder.security.SecurityValidator;
 import picocli.CommandLine.Command;
 
 import java.io.ByteArrayOutputStream;
@@ -354,7 +355,7 @@ public class MultiReadCommand extends LoggingCommandSupport
                 break;
             }
             if (linesRemaining <= 0) {
-                notRead.addAll(files.subList(i, files.size()));
+                notRead.addAll(withoutRefused(files.subList(i, files.size())));
                 break;
             }
 
@@ -399,6 +400,24 @@ public class MultiReadCommand extends LoggingCommandSupport
      * <p>A fresh instance is used per file rather than the registry's shared singleton, so a batch can
      * never be affected by option state left behind by an earlier command.</p>
      */
+    /**
+     * The files a larger budget would read: a file the access rules refuse is reported as refused,
+     * so it is not offered as one to read next.
+     */
+    private static List<String> withoutRefused(List<String> files) {
+        SecurityValidator validator = new SecurityValidator();
+        List<String> readable = new ArrayList<>();
+        for (String file : files) {
+            String whyRefused = validator.whyFileIsRefused(file);
+            if (whyRefused == null) {
+                readable.add(file);
+            } else {
+                OutputFormatter.printWarning("Not read - " + file + ": " + whyRefused + ".");
+            }
+        }
+        return readable;
+    }
+
     private Capture readOne(String file, int limit, int offset) {
         // Captured per THREAD rather than by swapping System.out: multiread is reachable from the
         // agent loop, which WorkerPool runs on several threads at once, and a global swap there

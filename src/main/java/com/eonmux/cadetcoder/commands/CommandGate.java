@@ -5,6 +5,7 @@ import com.eonmux.cadetcoder.OutputFormatter;
 import com.eonmux.cadetcoder.ai.CommandApproval;
 import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.logging.SecurityOutcome;
 import com.eonmux.cadetcoder.security.ReadOnlyGuard;
 import com.eonmux.cadetcoder.security.SecurityValidator;
 
@@ -50,6 +51,42 @@ final class CommandGate {
     }
 
     private CommandGate() {
+    }
+
+    /**
+     * The option a command line starts with, when it starts with one.
+     *
+     * <p>The line runs as {@code bash -c <line>}, and bash reads a line that starts with
+     * {@code -} as more of its own options. {@code -n script.sh}, written for {@code bash -n
+     * script.sh}, failed with "bash: - : invalid option", which says nothing about the cause, and
+     * it was first sent to the safety check, which spent most of a minute on a line that could
+     * not run.</p>
+     *
+     * @param command the line as it will be run
+     * @return the first word when it is an option, otherwise {@code null}
+     */
+    static String optionInPlaceOfProgram(String command) {
+        String line = command == null ? "" : command.strip();
+        if (!line.startsWith("-")) {
+            return null;
+        }
+        int end = 0;
+        while (end < line.length() && !Character.isWhitespace(line.charAt(end))) {
+            end++;
+        }
+        return line.substring(0, end);
+    }
+
+    /**
+     * How a screening is logged: a line the screen could not read waits for a person or the
+     * safety check, and only their answer allows or refuses it.
+     */
+    private static SecurityOutcome outcomeOf(SecurityValidator.CommandScreening screening) {
+        if (screening.allowed()) {
+            return SecurityOutcome.ALLOWED;
+        }
+        return screening.personOnly() || screening.reconsiderable()
+               ? SecurityOutcome.SENT_FOR_REVIEW : SecurityOutcome.BLOCKED;
     }
 
     /**
@@ -103,6 +140,15 @@ final class CommandGate {
             return Verdict.stop(1);
         }
 
+        String option = optionInPlaceOfProgram(command);
+        if (option != null) {
+            OutputFormatter.printError("The command starts with the option '" + option
+                    + "', and a shell command starts with the program it runs. Name the program "
+                    + "first: to pass " + option + " to bash, the command is 'bash " + command.strip()
+                    + "'.");
+            return Verdict.stop(1);
+        }
+
         // One screen, which says what it found rather than only that it found something. The
         // credential, network, denylist and path rules all live inside it, so this command and the
         // screen the model's proposals pass through cannot disagree about what may run.
@@ -110,7 +156,7 @@ final class CommandGate {
         log.logSecurityEvent("COMMAND_VALIDATION",
                 "Command validation for: " + command
                 + (screening.allowed() ? "" : " (" + screening.reason() + ")"),
-                screening.allowed());
+                outcomeOf(screening));
 
         if (screening.allowed()) {
             return Verdict.go(false);

@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.commands;
 
 import com.eonmux.cadetcoder.logging.ObservabilityLogger;
+import com.eonmux.cadetcoder.logging.SecurityOutcome;
 import com.eonmux.cadetcoder.logging.SessionLogger;
 
 import java.util.HashMap;
@@ -116,9 +117,17 @@ public abstract class LoggingCommandSupport {
      * Log security event
      */
     protected void logSecurityEvent(String event, String details, boolean allowed) {
-        logger.securityEvent(event, details, allowed);
-        sessionLogger.logSecurityEvent(event, details, allowed);
-        addContext("lastSecurityEvent", event + ":" + allowed);
+        logSecurityEvent(event, details, SecurityOutcome.of(allowed));
+    }
+
+    /**
+     * Log a security decision that may also be a referral to review.
+     */
+    protected void logSecurityEvent(String event, String details,
+                                    SecurityOutcome outcome) {
+        logger.securityEvent(event, details, outcome);
+        sessionLogger.logSecurityEvent(event, details, outcome);
+        addContext("lastSecurityEvent", event + ":" + outcome.name());
     }
     
     /**
