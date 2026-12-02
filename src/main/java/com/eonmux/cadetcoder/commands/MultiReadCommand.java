@@ -2,6 +2,7 @@ package com.eonmux.cadetcoder.commands;
 
 import com.eonmux.cadetcoder.CommandRegistry;
 import com.eonmux.cadetcoder.OutputFormatter;
+import com.eonmux.cadetcoder.logging.ObservabilityLogger;
 import com.eonmux.cadetcoder.ui.AnsiStripper;
 import com.eonmux.cadetcoder.security.SecurityValidator;
 import picocli.CommandLine.Command;
@@ -58,6 +59,8 @@ import java.util.stream.Stream;
 @Command (name = "multiread", description = "Read several files in one call")
 public class MultiReadCommand extends LoggingCommandSupport
         implements CommandRegistry.Command, CommandRegistry.InterruptibleCommand {
+
+    private static final ObservabilityLogger LOG = ObservabilityLogger.forCommand(MultiReadCommand.class);
 
     /** Default number of files a single call may read. */
     static final int DEFAULT_MAX_FILES = 50;
@@ -134,6 +137,49 @@ public class MultiReadCommand extends LoggingCommandSupport
         private int offset        = 1;
         private int maxFiles      = DEFAULT_MAX_FILES;
         private int maxTotalLines = DEFAULT_MAX_TOTAL_LINES;
+    }
+
+    /** The options {@link #parseOptions} reads a value after. */
+    private static final Set<String> VALUE_OPTIONS =
+            Set.of("-l", "--limit", "-o", "--offset", "--max-files", "--max-total-lines");
+
+    /**
+     * The paths an argument vector names, as {@link #parseOptions} collects them.
+     *
+     * <p>For the check that runs before the command, which asks the person about each path the
+     * file rules refuse. Glob patterns are returned as written.</p>
+     *
+     * @param args the argument vector
+     * @return the path arguments, in order
+     */
+    static List<String> pathArguments(String[] args) {
+        List<String> paths = new ArrayList<>();
+        for (int i = 0; args != null && i < args.length; i++) {
+            String token = args[i];
+            if (token == null) {
+                continue;
+            }
+            if (VALUE_OPTIONS.contains(token)) {
+                i++;
+            } else if (!(token.startsWith("-") && token.length() > 1) && !token.trim().isEmpty()) {
+                paths.add(token.trim());
+            }
+        }
+        return paths;
+    }
+
+    /**
+     * The files an argument vector reads, with each glob expanded as the command expands it.
+     *
+     * <p>For the check that runs before the command. The person is asked about the files that
+     * will be read, so a yes grants those files. A yes to a pattern would grant a name no file
+     * has. A glob that matches nothing names no file, and the command reports it.</p>
+     *
+     * @param args the argument vector
+     * @return the files, in the order the command reads them
+     */
+    static List<String> filesNamed(String[] args) {
+        return List.copyOf(expandPaths(pathArguments(args)).resolved);
     }
 
     /**
@@ -238,7 +284,7 @@ public class MultiReadCommand extends LoggingCommandSupport
      * @param requested the raw path arguments
      * @return the expansion result, never {@code null}
      */
-    private Expansion expandPaths(List<String> requested) {
+    private static Expansion expandPaths(List<String> requested) {
         Expansion   expansion = new Expansion();
         Set<String> seen      = new LinkedHashSet<>();
 
@@ -271,7 +317,7 @@ public class MultiReadCommand extends LoggingCommandSupport
      * spelled the same way the pattern is (relative for a relative pattern), which is what a user
      * types and what {@code glob} already does.</p>
      */
-    private List<String> expandGlob(String pattern) {
+    private static List<String> expandGlob(String pattern) {
         List<String> matches = new ArrayList<>();
         try {
             Path        workingDir = Paths.get(System.getProperty("user.dir"));
@@ -294,21 +340,25 @@ public class MultiReadCommand extends LoggingCommandSupport
         } catch (Exception e) {
             // A bad pattern or an unreadable directory yields no matches; the caller reports that
             // the argument matched nothing rather than aborting the whole batch.
-            logDebug("multiread", "Glob expansion failed for '" + pattern + "': " + e.getMessage());
+            LOG.debug("multiread", "Glob expansion failed for '" + pattern + "': " + e.getMessage());
         }
         matches.sort(String::compareTo);
         return matches;
     }
 
     /** @return the leading portion of {@code pattern} up to the first wildcard-bearing segment */
-    private static String literalPrefix(String pattern) {
-        String[]      segments = pattern.split("/");
-        StringBuilder prefix   = new StringBuilder();
-        for (String segment : segments) {
+    static String literalPrefix(String pattern) {
+        // An absolute pattern keeps its leading '/'. Without it, /data/*.md was walked as
+        // ./data under the working directory and matched nothing.
+        StringBuilder prefix = new StringBuilder(pattern.startsWith("/") ? "/" : "");
+        for (String segment : pattern.split("/")) {
+            if (segment.isEmpty()) {
+                continue;
+            }
             if (segment.indexOf('*') >= 0 || segment.indexOf('?') >= 0) {
                 break;
             }
-            if (prefix.length() > 0) {
+            if (prefix.length() > 0 && prefix.charAt(prefix.length() - 1) != '/') {
                 prefix.append('/');
             }
             prefix.append(segment);

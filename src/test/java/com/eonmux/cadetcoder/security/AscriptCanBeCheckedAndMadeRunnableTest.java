@@ -107,11 +107,11 @@ public class AscriptCanBeCheckedAndMadeRunnableTest {
     }
 
     @Test
-    public void anOwnerChangeIsStillRefused() {
+    public void anOwnerChangeIsStillOnlyThePersonsToAllow() {
         SecurityValidator.CommandScreening chown = screen("chown root reset.sh");
 
         assertThat(chown.allowed()).isFalse();
-        assertThat(chown.reconsiderable()).isFalse();
+        assertThat(chown.personOnly()).as("the model does not approve an owner change").isTrue();
     }
 
     @Test

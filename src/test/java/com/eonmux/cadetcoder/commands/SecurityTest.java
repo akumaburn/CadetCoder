@@ -59,7 +59,7 @@ public class SecurityTest {
         // Test remote command detection
         int result = bashCommand.execute(new String[] {"ssh user@malicious.com"});
         assertThat(result).isEqualTo(1);
-        assertThat(outputCapture.getStderr()).contains("Remote execution is disabled");
+        assertThat(outputCapture.getStderr()).contains("security.allowRemoteExecution is off").contains("nobody can be asked");
     }
 
     @Test

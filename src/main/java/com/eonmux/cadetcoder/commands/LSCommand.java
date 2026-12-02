@@ -6,6 +6,7 @@ import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
 import com.eonmux.cadetcoder.error.ErrorHandler;
 import com.eonmux.cadetcoder.logging.DebugLogger;
+import com.eonmux.cadetcoder.security.FileGrants;
 import com.eonmux.cadetcoder.security.SecurityValidator;
 import com.eonmux.cadetcoder.ui.UnifiedOutput;
 import com.eonmux.cadetcoder.util.ProjectTreeWalk;
@@ -652,7 +653,8 @@ public class LSCommand extends LoggingCommandSupport implements CommandRegistry.
     private boolean isPathAccessAllowed(String requestedPath) {
         SecurityValidator validator = new SecurityValidator();
 
-        if (validator.isSensitiveCredentialFile(requestedPath)) {
+        // A path the person allowed for this action passes here as it does in the shared rules.
+        if (!FileGrants.covers(requestedPath) && validator.isSensitiveCredentialFile(requestedPath)) {
             logSecurityEvent("LS_ACCESS_DENIED", "Sensitive credential file blocked: " + requestedPath, false);
             OutputFormatter.printError("Access denied: cannot list sensitive credential files");
             OutputFormatter.printInfo("Path: " + requestedPath);

@@ -110,6 +110,32 @@ public class GrepCommand extends LoggingCommandSupport implements CommandRegistr
     private PathMatcher   includeMatcher;
     private PathMatcher   excludeMatcher;
 
+    /**
+     * The directory an argument vector asks {@code grep} to search, when it names one.
+     *
+     * <p>For the check that runs before the command, which asks the person about a directory the
+     * file rules refuse. Reads {@code -p}, {@code --path} and {@code --path=}, as the options are
+     * parsed; a later one wins.</p>
+     *
+     * @param args the argument vector
+     * @return the directory as written, or {@code null} when the search is of the working directory
+     */
+    static String searchRoot(String[] args) {
+        String root = null;
+        for (int i = 0; args != null && i < args.length; i++) {
+            String token = args[i];
+            if ("--".equals(token)) {
+                break;
+            }
+            if (("-p".equals(token) || "--path".equals(token)) && i + 1 < args.length) {
+                root = args[++i];
+            } else if (token != null && token.startsWith("--path=")) {
+                root = token.substring("--path=".length());
+            }
+        }
+        return root == null || root.isBlank() ? null : root;
+    }
+
     @Override
     public Integer call() throws Exception {
         // Reconstruct the argument vector from the already-parsed picocli fields and delegate

@@ -1,6 +1,9 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.ExitCode;
+import com.eonmux.cadetcoder.ai.AIManager;
 import com.eonmux.cadetcoder.ai.CommandApproval;
+import com.eonmux.cadetcoder.ai.PromptData;
 import com.eonmux.cadetcoder.ai.StandInAnswer;
 import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
@@ -16,6 +19,7 @@ import org.junit.Test;
 import org.mockito.MockedStatic;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -26,9 +30,10 @@ import static org.mockito.Mockito.when;
 /**
  * The session's permission mode decides who answers an approval question, and nothing else.
  *
- * <p>{@code allow} lets through what needs approval and nothing the screens refuse.
- * {@code read-only} refuses what changes the project. A mode the person chose in this session
- * outranks the one-run property, and a model cannot choose one.</p>
+ * <p>{@code allow} lets through what needs approval, and puts what only the person may allow to
+ * the person. {@code auto} lets the model approve, and puts what it does not approve to the
+ * person. {@code read-only} refuses what changes the project. A mode the person chose in this
+ * session outranks the one-run property, and a model cannot choose one.</p>
  */
 public class ThePermissionModeDecidesWhoApprovesTest {
 
@@ -96,14 +101,87 @@ public class ThePermissionModeDecidesWhoApprovesTest {
                                          .doesNotContain("Command blocked");
     }
 
-    @Test
-    public void allowDoesNotRunWhatTheScreensRefuse() {
-        PermissionModes.choose(PermissionMode.ALLOW);
+    private static OutputRouter aPersonWhoSaysNo() {
+        OutputRouter router = mock(OutputRouter.class);
+        when(router.canPrompt()).thenReturn(true);
+        when(router.getConfirmation(anyString())).thenReturn(false);
+        return router;
+    }
 
-        int exit = bash(aPersonWhoSaysYes(), "rm", "-rf", "/tmp/cadet-permission-test");
+    private static OutputRouter nobodyThere() {
+        OutputRouter router = mock(OutputRouter.class);
+        when(router.canPrompt()).thenReturn(false);
+        return router;
+    }
+
+    /** Runs a command under auto, with the safety check answering {@code verdict}. */
+    private int bashJudged(OutputRouter router, String verdict, String... command) {
+        PermissionModes.choose(PermissionMode.AUTO);
+        try (MockedStatic<AIManager> managers = mockStatic(AIManager.class)) {
+            AIManager model = mock(AIManager.class);
+            managers.when(AIManager::getInstance).thenReturn(model);
+            when(model.completeUnrecorded(any(PromptData.class))).thenReturn(verdict);
+            return bash(router, command);
+        }
+    }
+
+    @Test
+    public void allowPutsWhatOnlyThePersonMayAllowToThePerson() {
+        PermissionModes.choose(PermissionMode.ALLOW);
+        OutputRouter router = aPersonWhoSaysNo();
+
+        int exit = bash(router, "rm", "-rf", "/tmp/cadet-permission-test");
+
+        assertThat(exit).isEqualTo(ExitCode.INTERRUPTED);
+        verify(router).getConfirmation(anyString());
+        assertThat(output.getAllOutput()).contains("Only you can allow this")
+                                         .doesNotContain("Running without review");
+    }
+
+    @Test
+    public void autoPutsWhatTheSafetyCheckDeniesToThePerson() {
+        OutputRouter router = aPersonWhoSaysNo();
+
+        int exit = bashJudged(router, "DENY: it runs a program nobody can name", UNREADABLE);
+
+        assertThat(exit).isEqualTo(ExitCode.INTERRUPTED);
+        verify(router).getConfirmation(anyString());
+        assertThat(output.getAllOutput())
+                .contains("The safety check did not allow this: it runs a program nobody can name")
+                .contains("The user declined this command")
+                .doesNotContain("Command refused by the safety check");
+    }
+
+    @Test
+    public void thePersonCanAllowWhatTheSafetyCheckDenied() {
+        OutputRouter router = aPersonWhoSaysYes();
+
+        bashJudged(router, "DENY: it runs a program nobody can name", UNREADABLE);
+
+        verify(router).getConfirmation(anyString());
+        assertThat(output.getAllOutput()).contains("and the user allowed it");
+    }
+
+    @Test
+    public void autoRefusesWhatTheSafetyCheckDeniesOnlyWhereNobodyCanBeAsked() {
+        OutputRouter router = nobodyThere();
+
+        int exit = bashJudged(router, "DENY: it runs a program nobody can name", UNREADABLE);
 
         assertThat(exit).isEqualTo(1);
-        assertThat(output.getAllOutput()).contains("Command blocked by security policy");
+        verify(router, never()).getConfirmation(anyString());
+        assertThat(output.getAllOutput()).contains("Command refused by the safety check")
+                                         .contains("No one could be asked");
+    }
+
+    @Test
+    public void autoAsksNobodyAboutWhatTheSafetyCheckAllows() {
+        OutputRouter router = aPersonWhoSaysYes();
+
+        bashJudged(router, "ALLOW: it prints a version", UNREADABLE);
+
+        verify(router, never()).getConfirmation(anyString());
+        assertThat(output.getAllOutput()).contains("Safety check allowed this command");
     }
 
     @Test

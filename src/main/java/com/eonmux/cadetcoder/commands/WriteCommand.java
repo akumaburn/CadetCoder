@@ -428,7 +428,7 @@ public class WriteCommand extends LoggingCommandSupport implements CommandRegist
     }
 
     private Path validatePath(Path filePath) {
-        WritePathPolicy.Decision decision = WritePathPolicy.decide(filePath);
+        WritePathPolicy.Decision decision = FileQuestion.decideWrite("write", filePath);
         if (!decision.isAllowed()) {
             logSecurityEvent("FILE_WRITE_VALIDATION", decision + ": " + filePath, false);
             OutputFormatter.printError(WritePathPolicy.reasonFor(decision, filePath));

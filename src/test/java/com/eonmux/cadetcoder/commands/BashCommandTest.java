@@ -81,7 +81,7 @@ public class BashCommandTest {
 
             // Verify
             assertThat(exitCode).isEqualTo(1);
-            assertThat(outputCapture.getAllOutput()).contains("Remote execution is disabled");
+            assertThat(outputCapture.getAllOutput()).contains("security.allowRemoteExecution is off").contains("nobody can be asked");
         }
     }
 

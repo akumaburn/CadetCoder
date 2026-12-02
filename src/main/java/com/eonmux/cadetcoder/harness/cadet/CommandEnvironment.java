@@ -6,6 +6,7 @@ import com.eonmux.cadetcoder.harness.env.Reversibility;
 import com.eonmux.cadetcoder.harness.env.StepOutcome;
 import com.eonmux.cadetcoder.commands.CommandCatalog;
 import com.eonmux.cadetcoder.commands.CommandOutputBudget;
+import com.eonmux.cadetcoder.commands.FileQuestion;
 import com.eonmux.cadetcoder.commands.ModelDispatch;
 import com.eonmux.cadetcoder.security.AllowedActions;
 import com.eonmux.cadetcoder.ui.CapturedRun;
@@ -272,9 +273,17 @@ public final class CommandEnvironment implements Environment {
      * <p>Chat fallback is off: an unregistered name is reported as one, rather than being forwarded
      * to the model as a question. An agent that mistyped a command needs to be told it mistyped it,
      * not answered.</p>
+     *
+     * <p>A file the file rules refuse is put to the person first, as the chat loop puts it; see
+     * {@link FileQuestion}.</p>
      */
     private CapturedRun.Result run(CommandInvocation asked) {
-        return CapturedRun.of(() -> ModelDispatch.run(
-                asked.name(), () -> commands.executeCommand(asked.name(), asked.argv(), false)));
+        // Asked before the output is collected, so the question reaches the person's screen.
+        FileQuestion.Answer access = FileQuestion.put(asked.name(), asked.argv(), null);
+        if (access.refused()) {
+            return new CapturedRun.Result(1, access.refusal() + System.lineSeparator());
+        }
+        return CapturedRun.of(() -> access.running(() -> ModelDispatch.run(
+                asked.name(), () -> commands.executeCommand(asked.name(), asked.argv(), false))));
     }
 }

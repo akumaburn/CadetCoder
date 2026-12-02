@@ -119,7 +119,8 @@ public class PatchCommand extends LoggingCommandSupport implements CommandRegist
         Map<Path, Intended> intended = new LinkedHashMap<>();
         for (PatchedFile file : files) {
             Path   target = ProjectFile.at(file.path());
-            String why    = ProjectFile.reasonNotToWrite(target, security);
+            // A dry run asks nobody: it writes nothing, so a yes would allow nothing.
+            String why    = ProjectFile.reasonNotToWrite(dryRun ? null : "patch", target);
             if (why != null) {
                 return failed(file.path(), why);
             }
@@ -356,7 +357,7 @@ public class PatchCommand extends LoggingCommandSupport implements CommandRegist
     /** The patch itself, read out of a file. */
     private String fromFile(String given) {
         Path file  = ProjectFile.at(given);
-        String why = ProjectFile.reasonNotToTouch(file, security);
+        String why = ProjectFile.reasonNotToTouch("patch", file, security);
         if (why != null) {
             OutputFormatter.printError(why);
             return null;

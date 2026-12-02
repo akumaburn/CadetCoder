@@ -95,15 +95,17 @@ public class JSONSchemaParserFlatTest {
     }
 
     @Test
-    public void flatBashCommand_reachesParameters_andIsFlaggedDangerous() {
+    public void flatBashCommand_reachesParameters_soTheGateSeesIt() {
         // A flat {"action":"bash","command":"rm -rf /"} must surface the command as a parameter so the
-        // dangerous-command check can see it (previously "command" was dropped, blinding the validator).
+        // gate can see it (previously "command" was dropped, blinding the validator). The gate puts
+        // rm to the person, so the parser does not mark it a security risk and drop it.
         ParsedResponse result = parser.parse("{\"action\":\"bash\",\"command\":\"rm -rf /\"}", ctx("run it"));
 
         ParsedAction action = result.getActions().get(0);
         assertThat(action.getCommand()).isEqualTo("bash");
         assertThat(action.getParameter("command")).isEqualTo("rm -rf /");
-        assertThat(action.getValidation()).isEqualTo(ParsedAction.ValidationResult.SECURITY_RISK);
+        assertThat(action.shellCommandLine()).isEqualTo("rm -rf /");
+        assertThat(action.getValidation()).isNotEqualTo(ParsedAction.ValidationResult.SECURITY_RISK);
     }
 
     @Test
@@ -115,7 +117,7 @@ public class JSONSchemaParserFlatTest {
         ParsedAction action = result.getActions().get(0);
         assertThat(action.getCommand()).isEqualTo("bash");
         assertThat(action.getParameter("command")).isEqualTo("rm -rf /");
-        assertThat(action.getValidation()).isEqualTo(ParsedAction.ValidationResult.SECURITY_RISK);
+        assertThat(action.shellCommandLine()).isEqualTo("rm -rf /");
     }
 
     @Test

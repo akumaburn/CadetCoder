@@ -3,10 +3,13 @@ package com.eonmux.cadetcoder.net;
 import com.eonmux.cadetcoder.ai.OutputWindow;
 import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.test.PinnedCatalog;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -38,16 +41,25 @@ class TheCeilingSentWhenNoneWasAskedForIsNotAguessTest {
     private static final String CATALOGUED_MODEL   = "claude-sonnet-4-5";
     private static final String UNCATALOGUED_MODEL = "a-model-no-catalog-knows";
 
-    private int originalMaxTokens;
+    /** What the catalog publishes for {@link #CATALOGUED_MODEL}. */
+    private static final long PUBLISHED_CEILING = 64_000;
+
+    private int           originalMaxTokens;
+    private PinnedCatalog catalog;
 
     @BeforeEach
     void rememberWhatWasConfigured() {
         originalMaxTokens = ai().getMaxTokens();
         ai().setMaxTokens(OutputBudget.UNLIMITED);
+        // Pinned, because models.dev retires a model and the live catalog then publishes nothing
+        // for it; what a gateway is sent compared with the vendor is what these tests are about.
+        catalog = PinnedCatalog.of(Map.of("anthropic", PinnedCatalog.provider(
+                PinnedCatalog.model(CATALOGUED_MODEL, 200_000, PUBLISHED_CEILING))));
     }
 
     @AfterEach
     void restoreWhatWasConfigured() {
+        catalog.close();
         ai().setMaxTokens(originalMaxTokens);
     }
 
@@ -82,8 +94,8 @@ class TheCeilingSentWhenNoneWasAskedForIsNotAguessTest {
     void agatewaysClaudeGetsTheCeilingClaudeHas() throws Exception {
         int published = ceilingForTheVendorsOwnDoor();
         assertThat(published)
-                .as("the bundled catalog snapshot is what makes this answerable offline")
-                .isGreaterThan(OutputWindow.DEFAULT_TOKENS);
+                .as("the ceiling the catalog publishes for the model")
+                .isEqualTo((int) PUBLISHED_CEILING);
 
         assertThat(ceilingSentBy("commandcode", CATALOGUED_MODEL))
                 .as("the same model reached through a different door is the same model")

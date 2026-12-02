@@ -77,6 +77,21 @@ public final class PinnedCatalog implements AutoCloseable {
         return model;
     }
 
+    /**
+     * @param id            the model's id
+     * @param contextTokens the input window the catalog publishes
+     * @param outputTokens  the output ceiling the catalog publishes
+     * @return a model entry with the id and the two limits and nothing else
+     */
+    public static ModelsDevModel model(String id, long contextTokens, long outputTokens) {
+        ModelsDevModel       model = model(id, false);
+        ModelsDevModel.Limit limit = new ModelsDevModel.Limit();
+        limit.setContext(contextTokens);
+        limit.setOutput(outputTokens);
+        model.setLimit(limit);
+        return model;
+    }
+
     @Override
     public void close() {
         pinned.close();

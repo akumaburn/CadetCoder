@@ -187,17 +187,9 @@ final class CommandGate {
             return Verdict.go(true);
         }
         if (CommandApproval.isAuto()) {
-            CommandApproval.Decision verdict =
-                    CommandApproval.judge(command, description, screening.reason());
-            log.logSecurityEvent("COMMAND_APPROVAL",
-                    "Automatic approval for: " + command + " (" + verdict.reason() + ")",
-                    verdict.allowed());
-            if (!verdict.allowed()) {
-                OutputFormatter.printError("Command refused by the safety check: " + verdict.reason());
-                return Verdict.stop(1);
-            }
-            OutputFormatter.printInfo("Safety check allowed this command: " + verdict.reason());
-        } else if (force) {
+            return judged(log, command, description, screening.reason());
+        }
+        if (force) {
             // --force is the user having said yes in advance, which is the same person this would
             // otherwise interrupt.
             OutputFormatter.printWarning("Running an unscreened command because --force was given: "
@@ -217,6 +209,58 @@ final class CommandGate {
             return Verdict.stop(1);
         }
         return Verdict.go(true);
+    }
+
+    /**
+     * Asks the safety check, and puts a command it does not allow to the person.
+     *
+     * <h2>Why a denial is not the end</h2>
+     *
+     * <p>Under {@code auto} the safety check answers so that the person is not asked about routine
+     * work. Its "no" is the model's doubt, not the person's decision, and refusing on it stopped
+     * work the person would have allowed while they sat watching. The person decides instead,
+     * with the check's reason in front of them. Only when nobody can be asked, as in a worker, is
+     * the denial final.</p>
+     *
+     * <p>What the person answered is printed into the step's output, so the model doing the work
+     * knows the command ran or why it did not.</p>
+     *
+     * @param log         where the audit trail goes
+     * @param command     the shell command line
+     * @param description what the caller said it is for, or {@code null}
+     * @param concern     what the screen could not settle, or {@code null}
+     * @return whether to carry on
+     */
+    private static Verdict judged(LoggingCommandSupport log, String command, String description,
+                                  String concern) {
+        CommandApproval.Decision verdict = CommandApproval.judge(command, description, concern);
+        log.logSecurityEvent("COMMAND_APPROVAL",
+                "Automatic approval for: " + command + " (" + verdict.reason() + ")",
+                verdict.allowed());
+        if (verdict.allowed()) {
+            OutputFormatter.printInfo("Safety check allowed this command: " + verdict.reason());
+            return Verdict.go(true);
+        }
+        if (!CommandApproval.aPersonCanBeAsked()) {
+            OutputFormatter.printError("Command refused by the safety check: " + verdict.reason()
+                                       + ". No one could be asked to allow it instead.");
+            return Verdict.stop(1);
+        }
+        log.logUserInteraction("CONFIRMATION_REQUIRED",
+                "The safety check did not allow, so the person is asked: " + command);
+        if (CommandApproval.askThePerson("The safety check did not allow this: " + verdict.reason()
+                                         + ".", command, "Run it anyway?")) {
+            log.logUserInteraction("CONFIRMATION_GRANTED",
+                    "The person allowed what the safety check did not: " + command);
+            OutputFormatter.printInfo("The safety check did not allow this command ("
+                                      + verdict.reason() + "), and the user allowed it.");
+            return Verdict.go(true);
+        }
+        log.logUserInteraction("CONFIRMATION_DENIED",
+                "The person declined what the safety check did not allow: " + command);
+        OutputFormatter.printInfo("The user declined this command. The safety check's reason: "
+                                  + verdict.reason());
+        return Verdict.stop(ExitCode.INTERRUPTED);
     }
 
     /**
@@ -244,7 +288,8 @@ final class CommandGate {
             return Verdict.stop(1);
         }
         log.logUserInteraction("CONFIRMATION_DENIED", "The person declined: " + command);
-        OutputFormatter.printInfo("Command execution cancelled");
+        OutputFormatter.printInfo("The user declined this command, which needed their approval "
+                                  + "because " + reason + ".");
         return Verdict.stop(ExitCode.INTERRUPTED);
     }
 
@@ -274,16 +319,7 @@ final class CommandGate {
             // Auto approval exists for the runs nobody is watching. A worker's question reaches no
             // one and was answered "no" by the code that noticed as much, so the step was lost
             // without anyone deciding anything; here the model decides it.
-            CommandApproval.Decision verdict = CommandApproval.judge(command, description, null);
-            log.logSecurityEvent("COMMAND_APPROVAL",
-                    "Automatic approval for: " + command + " (" + verdict.reason() + ")",
-                    verdict.allowed());
-            if (!verdict.allowed()) {
-                OutputFormatter.printError("Command refused by the safety check: " + verdict.reason());
-                return Verdict.stop(1);
-            }
-            OutputFormatter.printInfo("Safety check allowed this command: " + verdict.reason());
-            return Verdict.go(true);
+            return judged(log, command, description, null);
         }
 
         log.logUserInteraction("CONFIRMATION_REQUIRED",

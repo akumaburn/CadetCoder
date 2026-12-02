@@ -14,7 +14,7 @@ shell, timers, background jobs, sessions, themes and prompt templates. Requests
 ask providers for zero data retention by default.
 
 Build it with `mvn clean package -DskipTests`. The jar lands at
-`target/CadetCoder-1.5.2-SNAPSHOT.jar`.
+`target/CadetCoder-1.5.3-SNAPSHOT.jar`.
 
 ![A session in the CadetCoder interactive shell. The user lists and searches a
 small Java project, then asks in plain English why it crashes. The model reads
@@ -86,17 +86,17 @@ cd cadetcoder
 mvn clean package -DskipTests
 ```
 
-The executable jar lands at `target/CadetCoder-1.5.2-SNAPSHOT.jar`. Define an
+The executable jar lands at `target/CadetCoder-1.5.3-SNAPSHOT.jar`. Define an
 alias for the examples below.
 
 ```bash
-alias cadet='java -jar /absolute/path/to/target/CadetCoder-1.5.2-SNAPSHOT.jar'
+alias cadet='java -jar /absolute/path/to/target/CadetCoder-1.5.3-SNAPSHOT.jar'
 ```
 
 On a machine with several JDKs, pin 17 in the alias.
 
 ```bash
-alias cadet='/usr/lib/jvm/java-17-openjdk/bin/java -jar /absolute/path/to/target/CadetCoder-1.5.2-SNAPSHOT.jar'
+alias cadet='/usr/lib/jvm/java-17-openjdk/bin/java -jar /absolute/path/to/target/CadetCoder-1.5.3-SNAPSHOT.jar'
 ```
 
 CadetCoder writes its state to `~/.cadet/` on first run. That covers the
@@ -975,9 +975,9 @@ approval. There are four modes:
 
 | Mode | Who decides |
 |---|---|
-| `auto` | The model, in a separate request that sees only the command. This is the default. |
+| `auto` | The model, in a separate request. What it does not allow is put to you. This is the default. |
 | `ask` | You, at the terminal. `manual` is the older name for this mode. |
-| `allow` | Nobody. What needs approval goes ahead. |
+| `allow` | Nobody. What needs approval goes ahead, except what only you may allow. |
 | `read-only` | Nothing in the project changes. Writes, edits and commands are refused. |
 
 `Shift+Tab` in the shell moves to the next mode, in the order `auto`, `allow`,
@@ -991,11 +991,37 @@ CadetCoder does not save it. The mode a session starts in is
 `security.commandApproval`, or `read-only` when `security.readOnlyMode` is set.
 Use `config security.commandApproval <mode>` to change the saved mode.
 
-No mode changes what the screens refuse outright. A program on the dangerous
-list, such as `rm`, a credential file and a protected system path are refused
-in every mode. `allow` does not answer the questions that only you may answer,
-such as a force push. A model cannot change the mode: `/permissions <mode>`
-from a model is refused like `config`.
+Some commands and files only you may allow:
+
+- a program on the dangerous list, such as `rm` or `sudo`
+- a credential file
+- a protected system path, such as `/etc`
+- a file outside the project, while `security.allowOutsideProject` is off
+- a command that reaches the network, while `security.allowRemoteExecution` is
+  off
+- a force push
+
+CadetCoder puts these to you in every mode, with every rule that holds them.
+The model never answers them, and `allow` does not answer them either. A yes
+lets that one command run, or lets that one action open those files. A command
+that finds its files while it runs, such as `edit`, asks when it reaches one.
+A yes to a directory that `grep` searches covers the files in it, except
+credential files. A glob in `multiread` is asked about as the files it
+matches.
+
+Under `auto`, CadetCoder asks you when the model does not allow a command. It
+also asks you when the model answers no to a confirmation, such as applying an
+edit. You see the model's reason with the question.
+
+CadetCoder refuses without asking in these cases:
+
+- Nobody can be asked, as in a worker or a script.
+- Sandbox mode does not list the program, or does not allow the file.
+- The session is in `read-only` mode, and the action changes the project.
+- The file does not exist, so a yes would open nothing.
+
+A model cannot change the mode: `/permissions <mode>` from a model is refused
+like `config`.
 
 
 `F2` stops a run. `/resume` carries it on from where it stopped.
@@ -1637,9 +1663,13 @@ These are the settings the code actually consults.
 - `security.sandboxMode` restricts `bash` to a command whitelist and file access
   to safe extensions.
 - `security.allowOutsideProject` decides whether file commands may reach paths
-  outside the project root. It is `false` by default. Set it to `true` to let
+  outside the project root. It is `false` by default. Then a model's file
+  command on a path outside the project is put to you. Set it to `true` to let
   them read there. Writes still stay inside the project or the system temporary
   directory when it is `true`.
+- `security.allowRemoteExecution` decides whether a shell command that reaches
+  the network, such as `curl` or `ssh`, runs without your approval. It is
+  `false` by default, and then such a command is put to you.
 - `security.allowedCommands` names the programs `bash` may start in sandbox
   mode. Empty means the shipped list: `echo pwd cd ls dir cat type grep find
   git mvn npm yarn python java javac node`. A value replaces that list rather
@@ -1673,13 +1703,16 @@ These are the settings the code actually consults.
   judged from the line alone. A script over 20,000 characters is cut there,
   and at most four scripts and 40,000 characters are shown in all.
   The model answers `ALLOW: <why>` or `DENY: <why>`, and anything else — a
-  refusal to answer, an error, an unreachable provider — is read as a refusal.
+  refusal to answer, an error, an unreachable provider — is read as `DENY`. A
+  `DENY` is put to you with the model's reason. It refuses the command only
+  where nobody can be asked.
   `auto` suits a long run whose commands are routine, and workers need `auto`
   or `allow`, because nobody can answer a worker's question. In `ask` mode,
   where nobody can be reached, the command is blocked, and the message names
-  the permission mode. No mode can approve what the screens below refuse
-  outright. `-Dcadet.commandApproval=<mode>` sets the mode for one run, until
-  the person chooses another.
+  the permission mode. No mode answers for you about what the screens below
+  hold for you; see [Permission modes](#permission-modes).
+  `-Dcadet.commandApproval=<mode>` sets the mode for one run, until the person
+  chooses another.
 
 A model cannot change your saved setup. When a model asks for them,
 CadetCoder refuses these commands:
@@ -1722,17 +1755,19 @@ takes the line apart the way a shell would, through quotes, pipes, `&&`, `;`,
 `$(...)` and backticks, and screens every program the line would start and
 every file it would write. A quoted metacharacter is text, so `awk '{print $1}'`
 and `grep -r todo src | wc -l` run. A program on the dangerous list, a
-protected system path and a named credential file are refused, and the refusal
-says which of those it was.
+protected system path and a named credential file are put to you, and the
+question says which of those it was. When several apply to one line, the
+question names each one. Sandbox mode refuses a program it does not list
+outright, because your yes would not change that.
 
 `read` and `multiread` show a dotenv file, such as `.env` or `.env.local`, with
 every value hidden. A line `DB_PASSWORD=secret` reads as
 `DB_PASSWORD=<hidden, 6 characters>`. A plain comment and any line that is not
 an assignment are hidden too. A model can therefore learn which variables a
 project uses without the values reaching the provider, the transcript or the
-session log. Writing, editing, searching and any `bash` line that names the
-file are still refused. Other credential files, such as SSH keys and
-`~/.aws/credentials`, are not shown at all.
+session log. Writing or editing the file, and any `bash` line that names it,
+are put to you. A search skips it. Other credential files, such as SSH keys and
+`~/.aws/credentials`, are shown only when you allow it.
 
 `chmod` is not on the dangerous list, because `chmod +x` is how a new script
 becomes runnable. It goes to the permission mode instead, so the mode and the
@@ -2022,7 +2057,7 @@ change how hard a run is pushed.
 ## Limitations
 
 Both items below were reproduced against
-`target/CadetCoder-1.5.2-SNAPSHOT.jar`.
+`target/CadetCoder-1.5.3-SNAPSHOT.jar`.
 
 ### `login` cannot accept a key without a TTY
 

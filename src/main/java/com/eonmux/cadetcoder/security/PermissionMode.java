@@ -6,10 +6,10 @@ import java.util.Optional;
 /**
  * Who decides whether a command or an edit that needs approval goes ahead.
  *
- * <p>No mode changes what the static screens refuse: a program on the dangerous list, a
- * credential file and a protected system path are refused in every mode. No mode answers the
- * questions only the person may answer, such as a force push. A mode decides the questions that
- * are left.</p>
+ * <p>No mode answers the questions only the person may answer: a program on the dangerous list,
+ * a credential file, a protected system path and a force push are put to the person in every
+ * mode, and refused only when nobody can be asked. A mode decides the questions that are left.
+ * Under {@code auto}, what the model does not approve is put to the person too.</p>
  */
 public enum PermissionMode {
 

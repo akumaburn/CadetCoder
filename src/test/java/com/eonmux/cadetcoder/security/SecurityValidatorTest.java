@@ -384,9 +384,9 @@ public class SecurityValidatorTest {
             assertFalse(validator.isCommandExecutionAllowed("echo hello; rm -rf /tmp", why));
             assertTrue(why.toString().contains("rm"));
 
-            SecurityValidator.CommandScreening refused = validator.screenCommand("rm -rf /");
-            assertFalse(refused.allowed());
-            assertFalse("a denylisted program is not a matter of opinion", refused.reconsiderable());
+            SecurityValidator.CommandScreening held = validator.screenCommand("rm -rf /");
+            assertFalse(held.allowed());
+            assertTrue("a listed program is the person's to settle", held.personOnly());
 
             SecurityValidator.CommandScreening unreadable = validator.screenCommand("$TOOL --version");
             assertFalse(unreadable.allowed());

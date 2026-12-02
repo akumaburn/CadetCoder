@@ -158,7 +158,7 @@ public class NotebookEditCommand extends LoggingCommandSupport implements Comman
         // Applied to the resolved path, so an alternative chosen above is checked too. A notebook
         // is a file like any other, and editing one has to obey the same boundary as write and
         // edit rather than accepting whatever path it was handed.
-        WritePathPolicy.Decision decision = WritePathPolicy.decide(path);
+        WritePathPolicy.Decision decision = FileQuestion.decideWrite("notebookedit", path);
         if (!decision.isAllowed()) {
             logSecurityEvent("NOTEBOOK_WRITE_VALIDATION", decision + ": " + path, false);
             OutputFormatter.printError(WritePathPolicy.reasonFor(decision, path));

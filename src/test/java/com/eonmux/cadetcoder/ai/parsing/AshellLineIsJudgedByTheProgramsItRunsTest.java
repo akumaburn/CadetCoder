@@ -17,11 +17,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  * file still tracked. The same held for {@code cat src/rm} and any other line where a listed name
  * appears as an argument.</p>
  *
- * <h2>What still stops a line</h2>
+ * <h2>What still holds a line</h2>
  *
- * <p>Every refusal the gate would make: a listed program however it is spelled or wrapped, a
- * protected path, a credential file. A line the gate only cannot read -- a script file, a program
- * built by expansion -- is not a violation here: the approval step at execution asks about it.</p>
+ * <p>Everything the gate would hold: a listed program however it is spelled or wrapped, a
+ * protected path, a credential file. None of them is a violation here, because the gate puts them
+ * to the person at execution, and neither is a line the gate only cannot read -- a script file, a
+ * program built by expansion. Each is a warning that says what will be asked.</p>
  */
 public class AshellLineIsJudgedByTheProgramsItRunsTest {
 
@@ -42,28 +43,35 @@ public class AshellLineIsJudgedByTheProgramsItRunsTest {
                 .anyMatch(violation -> violation.startsWith(SecurityValidator.REFUSED_COMMAND));
     }
 
+    private boolean held(String line) {
+        return screened(line).getWarnings().stream()
+                .anyMatch(warning -> warning.startsWith("Needs approval to run: "));
+    }
+
     @Test
     public void alistedNameThatIsOnlyAnArgumentDoesNotRefuseTheLine() {
         assertThat(refused("git rm --cached data.csv")).isFalse();
         assertThat(refused("git init")).isFalse();
         assertThat(refused("cat src/rm")).isFalse();
+        assertThat(held("git rm --cached data.csv")).isFalse();
+        assertThat(held("cat src/rm")).isFalse();
         assertThat(screened("git rm --cached data.csv").isValid()).isTrue();
     }
 
     @Test
-    public void alistedProgramIsRefusedHoweverItIsWritten() {
-        assertThat(refused("rm -rf /")).isTrue();
-        assertThat(refused("/bin/rm target/out.txt")).isTrue();
-        assertThat(refused("echo hi;rm -f a")).isTrue();
-        assertThat(refused("env rm x")).isTrue();
-        assertThat(refused("sudo systemctl restart nginx")).isTrue();
-        assertThat(refused("bash -c 'rm -rf build'")).isTrue();
+    public void alistedProgramIsHeldForThePersonHoweverItIsWritten() {
+        for (String line : new String[] {"rm -rf /", "/bin/rm target/out.txt", "echo hi;rm -f a",
+                                         "env rm x", "sudo systemctl restart nginx",
+                                         "bash -c 'rm -rf build'"}) {
+            assertThat(held(line)).as(line).isTrue();
+            assertThat(refused(line)).as("%s is put to the person at execution", line).isFalse();
+        }
     }
 
     @Test
-    public void therefusalSaysWhyInTheGatesWords() {
-        assertThat(screened("git status && rm -rf build").getViolations())
-                .anyMatch(violation -> violation.contains("'rm' is on the list of programs"));
+    public void theWarningSaysWhyInTheGatesWords() {
+        assertThat(screened("git status && rm -rf build").getWarnings())
+                .anyMatch(warning -> warning.contains("'rm' is on the list of programs"));
     }
 
     @Test

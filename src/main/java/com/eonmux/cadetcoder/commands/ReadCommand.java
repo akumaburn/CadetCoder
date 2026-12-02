@@ -4,6 +4,7 @@ import com.eonmux.cadetcoder.CommandRegistry;
 import com.eonmux.cadetcoder.OutputFormatter;
 import com.eonmux.cadetcoder.logging.DebugLogger;
 import com.eonmux.cadetcoder.security.EnvironmentFileMask;
+import com.eonmux.cadetcoder.security.FileGrants;
 import com.eonmux.cadetcoder.security.SecurityValidator;
 import com.eonmux.cadetcoder.ui.ProgramOutput;
 import com.eonmux.cadetcoder.ui.UnifiedOutput;
@@ -528,7 +529,8 @@ public class ReadCommand extends LoggingCommandSupport implements CommandRegistr
      * @return true if the path is a sensitive system file
      */
     private static boolean isSensitiveSystemFile(String pathStr) {
-        if (pathStr == null) {
+        if (pathStr == null || FileGrants.covers(pathStr)) {
+            // The person allowed this read when the rules held the file; see FileQuestion.
             return false;
         }
         if (pathStr.contains("/etc/passwd") || pathStr.contains("/etc/shadow")) {

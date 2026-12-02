@@ -26,6 +26,9 @@ import static org.mockito.Mockito.when;
  * {@code ping} while the user could type it, and {@code rsync} and {@code sftp} were refused at the
  * prompt but reached the model's screen unflagged.</p>
  *
+ * <p>With the setting off, both put a line that reaches the network to the person, and refuse it
+ * only where nobody can be asked.</p>
+ *
  * <p>The screen also matched without a left word boundary -- {@code (curl|...)\s} -- so any word
  * ENDING in a tool's name was network access: {@code npm run sync watch} was refused for the
  * {@code nc} inside {@code sync}.</p>
@@ -70,7 +73,10 @@ public class OneNetworkCommandListTest {
         configMock.close();
     }
 
-    /** Runs a command through the prompt's gate, with remote execution switched off. */
+    /**
+     * Runs a command through the prompt's gate, with remote execution switched off and nobody to
+     * ask, so the line the gate holds for the person is refused.
+     */
     private void shellGateRefuses(String command) {
         int exitCode = shell.execute(command.split(" "));
 
@@ -79,7 +85,7 @@ public class OneNetworkCommandListTest {
                 .isEqualTo(1);
         assertThat(output.getAllOutput())
                 .as("`%s` reaches the network and remote execution is off", command)
-                .contains("Remote execution is disabled");
+                .contains("it reaches the network, and security.allowRemoteExecution is off");
     }
 
     private boolean screenFlags(String command) {
@@ -91,8 +97,9 @@ public class OneNetworkCommandListTest {
                         new ParsingContext.Builder("do some work")
                                 .workingDirectory(System.getProperty("user.dir"))
                                 .build())
-                     .getViolations().stream()
-                     .anyMatch(violation -> violation.startsWith("Network access not allowed"));
+                     .getWarnings().stream()
+                     .anyMatch(warning -> warning.startsWith("Needs approval to run: ")
+                                          && warning.contains("it reaches the network"));
     }
 
     /** What the model was refused for proposing, the user could type. */
@@ -186,6 +193,12 @@ public class OneNetworkCommandListTest {
                                 .workingDirectory(System.getProperty("user.dir"))
                                 .build())
                              .getViolations())
+                .noneMatch(violation -> violation.startsWith("Network access not allowed"));
+        assertThat(screen.validateAction(action, new ParsingContext.Builder("fetch the spec")
+                                .workingDirectory(System.getProperty("user.dir"))
+                                .build())
+                         .getViolations())
+                .as("with the setting off the line is put to the person, never refused while parsing")
                 .noneMatch(violation -> violation.startsWith("Network access not allowed"));
     }
 }

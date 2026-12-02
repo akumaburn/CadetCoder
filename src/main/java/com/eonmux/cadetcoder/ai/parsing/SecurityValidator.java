@@ -167,11 +167,12 @@ public class SecurityValidator {
             }
         }
         
-        // Check for attempts to access outside project directory
+        // A path outside the project is put to the person before the action runs, as a protected
+        // path is, so it is a warning here and not a refusal.
         if (securityConfig != null && !securityConfig.isAllowOutsideProject() && filePath != null) {
             String workingDir = context.getWorkingDirectory();
             if (workingDir != null && !isPathWithinProject(filePath, workingDir)) {
-                violations.add("Attempt to access file outside project directory: " + filePath);
+                warnings.add("Needs approval to open a file outside the project: " + filePath);
                 riskLevel = SecurityLevel.HIGH;
             }
         }
@@ -203,22 +204,20 @@ public class SecurityValidator {
 
         if (bashCommand == null) return riskLevel;
 
-        // Check for network access
-        boolean networkRefused = false;
+        // The gate decides network access with everything else, and puts a line that reaches the
+        // network to the person when security.allowRemoteExecution is off. Only without a gate is
+        // it refused here.
+        if (gate == null && NetworkCommands.isReferencedBy(bashCommand)
+            && (securityConfig == null || !securityConfig.isAllowRemoteExecution())) {
+            violations.add("Network access not allowed: " + bashCommand);
+            return SecurityLevel.HIGH;
+        }
         if (NetworkCommands.isReferencedBy(bashCommand)) {
-            if (securityConfig != null && securityConfig.isAllowRemoteExecution()) {
-                warnings.add("Network command detected: " + bashCommand);
-                riskLevel = SecurityLevel.MEDIUM;
-            } else {
-                violations.add("Network access not allowed: " + bashCommand);
-                riskLevel = SecurityLevel.HIGH;
-                networkRefused = true;
-            }
+            warnings.add("Network command detected: " + bashCommand);
+            riskLevel = SecurityLevel.MEDIUM;
         }
 
-        // The gate screens network access first, so a line refused above would only be refused
-        // again for the same reason.
-        if (!networkRefused && screenPrograms(bashCommand, violations, warnings)) {
+        if (screenPrograms(bashCommand, violations, warnings)) {
             riskLevel = SecurityLevel.HIGH;
         }
         
@@ -248,8 +247,9 @@ public class SecurityValidator {
      * disagreeing.</p>
      *
      * <p>A line the gate only cannot read -- a script file, a program built by expansion -- is a
-     * warning here. The approval step at execution asks about it, and refusing it here would take
-     * that choice away from the user.</p>
+     * warning here, and so is a line the gate holds for the person, such as one that runs
+     * {@code sudo}. The approval step at execution asks about it, and refusing it here would take
+     * that choice away from the user. Only a line the gate refuses outright is refused here.</p>
      *
      * @param bashCommand the line the action would run
      * @param violations  receives the refusal, if any
@@ -261,8 +261,8 @@ public class SecurityValidator {
         if (gate == null) {
             List<String> named = DangerousCommands.referencedBy(bashCommand);
             for (String token : named) {
-                violations.add(REFUSED_COMMAND + "'" + token + "' is on the list of programs "
-                               + "CadetCoder will not run");
+                violations.add(REFUSED_COMMAND + "'" + token + "' runs only when the user allows "
+                               + "it, and the security configuration could not be read");
             }
             return !named.isEmpty();
         }
@@ -284,9 +284,9 @@ public class SecurityValidator {
         
         if (filePath == null) return riskLevel;
         
-        // Check for system paths
+        // A system path is put to the person before the action runs; see ActionRun.
         if (SYSTEM_PATH_PATTERN.matcher(filePath).find()) {
-            violations.add("Access to system path not allowed: " + filePath);
+            warnings.add("Needs approval to open a system path: " + filePath);
             riskLevel = SecurityLevel.HIGH;
         }
         
@@ -373,9 +373,9 @@ public class SecurityValidator {
      *
      * <p>which permitted a HIGH-risk action once the user turned {@code requireConfirmation} off.
      * A setting about whether to ask the user was deciding whether the screen applies, and asking
-     * for fewer prompts bought weaker screening. Nothing reached it, because every branch that
-     * raises the level to HIGH also records a violation, but the rule was written down and the next
-     * such branch would have inherited it.</p>
+     * for fewer prompts bought weaker screening. A path held for the person raises the level to
+     * HIGH with only a warning, so under that rule {@code requireConfirmation} would have decided
+     * whether the action was screened at all.</p>
      *
      * <p>Violations are the refusal. The risk level reports how dangerous the action looks. Whether
      * to ask the user belongs to the caller that has a user to ask.</p>

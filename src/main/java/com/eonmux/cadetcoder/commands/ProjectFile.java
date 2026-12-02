@@ -43,18 +43,34 @@ final class ProjectFile {
     /**
      * Why this run may not touch a file.
      *
+     * <p>A file the rules refuse is put to the person first, inside a model's action; see
+     * {@link FileQuestion#allowsDuring}.</p>
+     *
+     * @param command   the command about to open it, as the person sees it named; {@code null}
+     *                  asks nobody
      * @param file      the resolved path
      * @param validator the rule to ask
      * @return a sentence saying why, or {@code null} when it may
      */
-    static String reasonNotToTouch(Path file, SecurityValidator validator) {
+    static String reasonNotToTouch(String command, Path file, SecurityValidator validator) {
         if (file == null) {
             return "No file was named.";
         }
-        if (!validator.isFileAccessAllowed(file.toString())) {
-            return "Access to " + file + " is not allowed by the current security settings.";
+        String path = file.toString();
+        if (validator.isFileAccessAllowed(path)) {
+            return null;
         }
-        return null;
+        if (command != null
+            && FileQuestion.allowsDuring(command, file, validator.whyFileIsHeld(path), false,
+                                         () -> validator.isFileAccessAllowed(path))
+            && validator.isFileAccessAllowed(path)) {
+            return null;
+        }
+        return refusedBySettings(file);
+    }
+
+    private static String refusedBySettings(Path file) {
+        return "Access to " + file + " is not allowed by the current security settings.";
     }
 
     /**
@@ -65,16 +81,24 @@ final class ProjectFile {
      * {@code write} and {@code edit} already apply that rule, and a command that changes files
      * without it would be a way round them.</p>
      *
-     * @param file      the resolved path
-     * @param validator the rule to ask first
+     * <p>{@link WritePathPolicy} asks the file rules first. A file either refuses is put to the
+     * person first, inside a model's action; see {@link FileQuestion#decideWrite}.</p>
+     *
+     * @param command the command about to write it, as the person sees it named; {@code null}
+     *                asks nobody
+     * @param file    the resolved path
      * @return a sentence saying why, or {@code null} when it may
      */
-    static String reasonNotToWrite(Path file, SecurityValidator validator) {
-        String why = reasonNotToTouch(file, validator);
-        if (why != null) {
-            return why;
+    static String reasonNotToWrite(String command, Path file) {
+        if (file == null) {
+            return "No file was named.";
         }
-        WritePathPolicy.Decision decision = WritePathPolicy.decide(file);
-        return decision.isAllowed() ? null : WritePathPolicy.reasonFor(decision, file);
+        WritePathPolicy.Decision decision = FileQuestion.decideWrite(command, file);
+        if (decision.isAllowed()) {
+            return null;
+        }
+        return decision == WritePathPolicy.Decision.DENIED_BY_POLICY
+               ? refusedBySettings(file)
+               : WritePathPolicy.reasonFor(decision, file);
     }
 }

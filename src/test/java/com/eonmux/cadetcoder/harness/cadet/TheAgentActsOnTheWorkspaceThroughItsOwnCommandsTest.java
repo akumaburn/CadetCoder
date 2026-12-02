@@ -6,10 +6,13 @@ import com.eonmux.cadetcoder.harness.env.Reversibility;
 import com.eonmux.cadetcoder.harness.env.StepOutcome;
 import com.eonmux.cadetcoder.commands.CommandOutputBudget;
 import com.eonmux.cadetcoder.commands.ModelDispatch;
+import com.eonmux.cadetcoder.security.SecurityValidator;
+import com.eonmux.cadetcoder.ui.OutputRouter;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.MockedStatic;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -21,6 +24,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * The world the agent acts on is this project, reached through the same commands a person types.
@@ -306,6 +314,56 @@ class TheAgentActsOnTheWorkspaceThroughItsOwnCommandsTest {
 
         assertThat(launched).hasValue(0);
         assertThat(Json.at(happened.observation(), "exit")).isEqualTo(1);
+    }
+
+    /**
+     * Runs {@code read} of a file outside the workspace, with the person answering {@code yes}.
+     *
+     * <p>The {@code read} registered here says whether the file rules let it open the file, which
+     * is what the person's answer decides; the command runs on a thread of its own, as every
+     * command does.</p>
+     */
+    private static String readOutside(Path workspace, Path file, boolean yes, OutputRouter router) {
+        when(router.canPrompt()).thenReturn(true);
+        when(router.getConfirmation(anyString())).thenReturn(yes);
+        CommandRegistry commands = registryWith("read", command(args -> {
+            System.out.println(new SecurityValidator().isFileAccessAllowed(args[0])
+                               ? "the rules let it open the file" : "the rules refused the file");
+            return 0;
+        }));
+        String workingDir = System.getProperty("user.dir");
+        System.setProperty("user.dir", workspace.toString());
+        try (MockedStatic<OutputRouter> routers = mockStatic(OutputRouter.class)) {
+            routers.when(OutputRouter::getInstance).thenReturn(router);
+            StepOutcome happened = environment(commands, workspace, null)
+                    .act(action("read", List.of(file.toString())));
+            return (String) Json.at(happened.observation(), "output");
+        } finally {
+            System.setProperty("user.dir", workingDir);
+        }
+    }
+
+    @Test
+    void aFileTheRulesRefuseIsPutToThePersonAndAyesOpensIt(@TempDir Path workspace,
+                                                            @TempDir Path elsewhere) throws IOException {
+        Path         file   = Files.writeString(elsewhere.resolve("notes.txt"), "notes\n");
+        OutputRouter router = mock(OutputRouter.class);
+
+        String output = readOutside(workspace, file, true, router);
+
+        verify(router).getConfirmation(anyString());
+        assertThat(output).contains("the rules let it open the file");
+    }
+
+    @Test
+    void aNoKeepsTheCommandFromRunning(@TempDir Path workspace, @TempDir Path elsewhere)
+            throws IOException {
+        Path file = Files.writeString(elsewhere.resolve("notes.txt"), "notes\n");
+
+        String output = readOutside(workspace, file, false, mock(OutputRouter.class));
+
+        assertThat(output).contains("the user declined to allow it")
+                          .doesNotContain("the rules");
     }
 
     private static CommandEnvironment environment(CommandRegistry commands, Path workspace,

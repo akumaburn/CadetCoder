@@ -2,6 +2,7 @@ package com.eonmux.cadetcoder.ai.parsing;
 
 import com.eonmux.cadetcoder.commands.CommandAliases;
 import com.eonmux.cadetcoder.security.DangerousCommands;
+import com.eonmux.cadetcoder.test.SandboxedShell;
 import org.junit.Test;
 
 import java.util.Arrays;
@@ -46,9 +47,16 @@ public class OneShellCommandQuestionTest {
                 .build();
     }
 
-    private boolean refuses(ParsedAction proposed) {
-        return validator.validateAction(proposed, context()).getViolations().stream()
-                .anyMatch(violation -> violation.startsWith(SecurityValidator.REFUSED_COMMAND));
+    /**
+     * Whether the screen stopped the line or flagged it for the approval step. A listed program is
+     * put to the person at execution, so it is flagged rather than refused.
+     */
+    private boolean screens(ParsedAction proposed) {
+        SecurityValidator.ValidationResult result = validator.validateAction(proposed, context());
+        return result.getViolations().stream()
+                       .anyMatch(violation -> violation.startsWith(SecurityValidator.REFUSED_COMMAND))
+               || result.getWarnings().stream()
+                        .anyMatch(warning -> warning.startsWith("Needs approval to run: "));
     }
 
     /**
@@ -64,11 +72,11 @@ public class OneShellCommandQuestionTest {
             if (!"bash".equals(CommandAliases.canonicalize(verb))) {
                 continue;
             }
-            assertThat(refuses(action(verb, "command", "rm -rf /")))
+            assertThat(screens(action(verb, "command", "rm -rf /")))
                     .as("`%s` runs a shell command, so its line must be screened like bash's", verb)
                     .isTrue();
         }
-        assertThat(refuses(action("bash", "command", "rm -rf /")))
+        assertThat(screens(action("bash", "command", "rm -rf /")))
                 .as("the guard must not be vacuously satisfied by an empty alias set")
                 .isTrue();
     }
@@ -76,18 +84,18 @@ public class OneShellCommandQuestionTest {
     /** The shape the agentic loop's own front end produces. */
     @Test
     public void aCommandLineCarriedInTheArgsKeyIsScreened() {
-        assertThat(refuses(action("bash", "args", "rm -rf /")))
+        assertThat(screens(action("bash", "args", "rm -rf /")))
                 .as("ACTION_START writes ARGS: into `args`, and that line is what gets run")
                 .isTrue();
-        assertThat(refuses(action("run", "args", "dd if=/dev/zero of=/dev/sda")))
+        assertThat(screens(action("run", "args", "dd if=/dev/zero of=/dev/sda")))
                 .isTrue();
     }
 
     /** An ordinary command is still ordinary, whichever key and verb it arrives under. */
     @Test
-    public void anOrdinaryCommandIsNotRefused() {
-        assertThat(refuses(action("run", "args", "git status"))).isFalse();
-        assertThat(refuses(action("bash", "command", "mvn -o -B test"))).isFalse();
+    public void anOrdinaryCommandIsNotFlagged() {
+        assertThat(screens(action("run", "args", "git status"))).isFalse();
+        assertThat(screens(action("bash", "command", "mvn -o -B test"))).isFalse();
     }
 
     /**
@@ -143,15 +151,20 @@ public class OneShellCommandQuestionTest {
                 .getActions().get(0).getValidation();
     }
 
-    /** The JSON strategy consults the shared denylist rather than four substrings of its own. */
+    /** The JSON strategy asks the gate rather than keeping a list of its own. */
     @Test
-    public void theJsonStrategyUsesTheSharedDenylist() {
+    public void theJsonStrategyAsksTheGate() {
+        try (SandboxedShell sandbox = SandboxedShell.allowing("git")) {
+            assertThat(jsonVerdict("bash", "dd if=/dev/zero of=/dev/sda"))
+                    .as("sandbox mode refuses dd outright, so the action is a security risk")
+                    .isEqualTo(ParsedAction.ValidationResult.SECURITY_RISK);
+            assertThat(jsonVerdict("run", "shutdown -h now"))
+                    .as("`run` is the shell runner too")
+                    .isEqualTo(ParsedAction.ValidationResult.SECURITY_RISK);
+        }
         assertThat(jsonVerdict("bash", "dd if=/dev/zero of=/dev/sda"))
-                .as("dd is on the shared list; a private list of four substrings had never heard of it")
-                .isEqualTo(ParsedAction.ValidationResult.SECURITY_RISK);
-        assertThat(jsonVerdict("run", "shutdown -h now"))
-                .as("`run` is the shell runner too")
-                .isEqualTo(ParsedAction.ValidationResult.SECURITY_RISK);
+                .as("the gate puts dd to the person, so the parser must not drop the action")
+                .isNotEqualTo(ParsedAction.ValidationResult.SECURITY_RISK);
     }
 
     /** And it stops calling ordinary work dangerous. */

@@ -1,5 +1,7 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.logging.ObservabilityLogger;
+
 import java.util.Map;
 
 /**
@@ -121,7 +123,8 @@ final class PathArgument {
      * noticed rather than silently left unchecked.</p>
      *
      * @param command the command about to be dispatched
-     * @param log     where to report a command the table does not know
+     * @param log     where to report a command the table does not know; {@code null} reports it
+     *                to this class's own log
      * @return zero-based argument index of the path, or {@link #NONE}
      */
     static int indexFor(String command, LoggingCommandSupport log) {
@@ -130,9 +133,14 @@ final class PathArgument {
         }
         Integer index = INDEX.get(command);
         if (index == null) {
-            log.logWarning("Command Validation",
-                    "No path-argument mapping for command '" + command
-                    + "'; skipping file-path validation");
+            String warning = "No path-argument mapping for command '" + command
+                             + "'; skipping file-path validation";
+            if (log != null) {
+                log.logWarning("Command Validation", warning);
+            } else {
+                ObservabilityLogger.forCommand(PathArgument.class)
+                                   .warning("Command Validation", warning);
+            }
             return NONE;
         }
         return index;

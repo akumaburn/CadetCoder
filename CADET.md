@@ -19,7 +19,7 @@ whose models do not all answer on one wire protocol chooses per model through
 `ModelWire`.
 
 Build with Maven. The entry point is `com.eonmux.cadetcoder.Main`. The artifact
-is `target/CadetCoder-1.5.2-SNAPSHOT.jar`.
+is `target/CadetCoder-1.5.3-SNAPSHOT.jar`.
 
 ## Architecture
 
@@ -859,7 +859,7 @@ prompt the user cannot read.
 asked. A question nobody is shown is not a question, and an unanswered
 confirmation is denied, so the exchange would only cancel the step.
 `InteractivePrompts.carrying` also carries the scope across a thread handover,
-and `ThreadHandover` applies it alongside the other four.
+and `ThreadHandover` applies it alongside the other per-thread state it carries.
 
 Every interruptible command runs on a thread of its own. Without the carried
 scope, that thread would read the `cadet.interactive` property, which is true
@@ -1419,15 +1419,34 @@ inspect raw characters. A screen of characters alone would refuse
 `awk '{print $1}'` for the `$` in its own script, and would say nothing about
 why.
 
-`SecurityValidator.CommandScreening` separates two answers:
+`SecurityValidator.CommandScreening` separates three answers besides
+"allowed":
 
-- A refusal is about what the command does, and nothing overrides it.
+- A refusal stands whoever is asked. Only a line with no command or no
+  program, and a program sandbox mode does not list, are refused.
+- An answer `forThePerson` means only the person may allow the line. A program
+  on `DangerousCommands`, a credential file, a protected system path, a
+  redirect outside the project, a destructive `git push`, and network access
+  while `security.allowRemoteExecution` is off are such answers. When several
+  apply to one line, `firstDoubt` joins their reasons, so the person sees each
+  one.
 - An unclear answer means the line cannot be read: a program named by a
   variable, or a `bash -c` whose string is built by expansion. A program on
-  `DangerousCommands`' review list, such as `chmod`, is unclear by name.
+  `DangerousCommands`' review list, such as `chmod`, is unclear by name. The
+  permission mode settles it.
+
+The screen reads every segment of a line before it answers, and a sandbox
+refusal in any segment wins over a question. A question whose yes changes
+nothing is not asked.
 
 An unclear answer is logged as `SENT FOR REVIEW`, not as `BLOCKED`, and prints
 nothing. The decision that follows is logged and printed as its own event.
+
+The parse-time checks in `ai/parsing` follow the same screen. Their
+`SecurityValidator.screenPrograms` turns a held or unclear verdict into the
+warning `Needs approval to run: <reason>`, and `JSONSchemaParser` marks an
+action as `SECURITY_RISK` only for an outright refusal. A held line therefore
+reaches `CommandGate`, which asks.
 
 `ai/CommandApproval` settles the unclear ones, and the session's permission
 mode says who is asked. `security/PermissionModes` holds the mode:
@@ -1442,13 +1461,17 @@ mode says who is asked. `security/PermissionModes` holds the mode:
   follows the mode.
 
 `auto` is the default and asks the model, in a request of its own. Anything but
-`ALLOW:` or `DENY:` as the first thing the model says is read as a refusal, so a
-model that deliberates out loud gives no consent. `ask` asks the user at the
-terminal. Inside a worker nobody can be asked, so in `ask` a command there that
+`ALLOW:` or `DENY:` as the first thing the model says is read as `DENY`, so a
+model that deliberates out loud gives no consent. `CommandGate.judged` puts a
+`DENY` to the person, with the model's reason, and refuses the command only when
+nobody can be asked. The model's `DENY` is a reason to ask, because the model
+cannot see what the person wants as well as the person can. `ask` asks the user
+at the terminal. Inside a worker nobody can be asked, so in `ask` a command there that
 needs approval is refused. `allow` asks nobody: `CommandGate` runs an unclear
 command and skips the confirmation, and `StandInAnswer` answers a confirmation
-yes without a request. `allow` does not reach a question `forThePerson` marks,
-and no mode reaches a refusal. `/permissions` refuses a model through
+yes without a request. `allow` does not reach a question `forThePerson` marks:
+`CommandGate.askOnlyThePerson` asks the person in every mode, and the model is
+never asked it. No mode reaches a refusal. `/permissions` refuses a model through
 `ModelDispatch.refuseSetupChange`.
 
 The model is also shown the person's last three turns of the session
@@ -1531,7 +1554,10 @@ such as the confirmation of `edit`, `multiedit`, `refactor` or `commit`. In
 `auto` mode, `ai/StandInAnswer` puts the question, and what the command showed
 with it, to the model in a request of its own. The reply must start with
 `ANSWER:`, and a confirmation accepts only yes or no. A failed request, or a
-reply in another form, declines. In `allow` mode a confirmation is answered yes
+reply in another form, declines. When the model's answer to a yes-or-no
+question is not yes and a person can be asked, `StandInAnswer.thePersonDecides`
+puts the question to the person with the model's reason, and the person's
+answer stands. In `allow` mode a confirmation is answered yes
 without a request, and any other question goes to the model as in `auto`. In
 `ask` mode such a question reaches nobody, and the command takes its default: a confirmation is answered no, and
 `edit`, `multiedit` and `refactor` apply with a note that nobody was asked.
@@ -1560,6 +1586,45 @@ before it stages them. The files are the new and changed ones git reports
 (`GitIntegration.pathsStageAllWouldAdd`), so ignored build output is not
 checked. A walk of the working tree would warn about files such as those in
 `build/classes`, which git never stages.
+
+`commands/FileQuestion` decides a model's file action before it runs, for
+both agent paths: `ActionRun` for the chat loop, and
+`harness/cadet/CommandEnvironment` for `agent`. When the file rules refuse a
+path the action names, the person is asked, with the rule that holds the path
+(`SecurityValidator.whyFileIsHeld`, which names every rule that refuses it).
+The paths are the one `PathArgument` names, every file a `multiread` reads
+with its globs expanded (`MultiReadCommand.filesNamed`), and the directory a
+`grep` searches (`GrepCommand.searchRoot`). One question covers every path of
+an action. The model is never asked. A path is refused without a question in
+these cases:
+
+- Nobody can be asked.
+- Sandbox mode would refuse it after a yes.
+- The session is in `read-only` mode and the command writes.
+- The command reads a path that does not exist. The refusal gives the rule,
+  so it does not tell the model whether the file exists.
+
+A command that finds its files while it runs asks then. Every command that
+writes a file calls `FileQuestion.decideWrite` in place of
+`WritePathPolicy.decide`, so `edit` asks about a file named in the model's
+blocks. `ProjectFile.reasonNotToTouch` asks for `diff`, `stat` and `patch`.
+Both go through `FileQuestion.allowsDuring`, which asks only inside a model's
+action. A dry run of `patch` asks nobody.
+
+A yes becomes a grant in `security/FileGrants`. `FileQuestion.Answer.running`
+opens a scope for each model action, and a grant ends with the scope it was
+given in. A grant outside any scope is refused, so a command the person typed
+is never granted anything. `CommandRegistry` runs each command on a thread of
+its own, so `ThreadHandover` carries the scope there with
+`FileGrants.carrying`.
+
+- A granted path passes every file rule in
+  `SecurityValidator.isFileAccessAllowed` and `WritePathPolicy.decide`, and
+  the credential checks that `read` and `ls` keep of their own.
+- A file beneath a granted directory passes the project boundary and the
+  protected system locations. The credential rule still applies to it,
+  because the person was shown the directory and not the file.
+- Sandbox mode's extension rule applies to both.
 
 A path argument that passes `SecurityValidator.isFileAccessAllowed` reaches the
 command as written. `ActionRun` does not delete `..` from it or normalize it.

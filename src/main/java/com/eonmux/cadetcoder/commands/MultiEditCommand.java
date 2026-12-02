@@ -334,8 +334,7 @@ public class MultiEditCommand extends LoggingCommandSupport implements Iterative
                     case CANCEL:
                         // Declined, not failed: the files are untouched because the user said so.
                         return StepResult.interrupted(StandInAnswer.answersNow()
-                                ? "Edits declined: the model, answering for you because "
-                                  + "the permission mode is auto, said no; its reason is above"
+                                ? "Edits declined; who answered no, and why, is shown above"
                                 : "Edits cancelled by user", context);
                     case MODIFY:
                         context.put("step", "modify_edits");
@@ -814,7 +813,7 @@ public class MultiEditCommand extends LoggingCommandSupport implements Iterative
         }
 
         try {
-            WritePathPolicy.Decision decision = WritePathPolicy.decide(filePath);
+            WritePathPolicy.Decision decision = FileQuestion.decideWrite("multiedit", filePath);
             if (!decision.isAllowed()) {
                 OutputFormatter.printError(WritePathPolicy.reasonFor(decision, filePath));
                 return null;

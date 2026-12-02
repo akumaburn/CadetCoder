@@ -54,7 +54,7 @@ public class StatCommand extends LoggingCommandSupport implements CommandRegistr
     /** One path's facts, or the reason there are none. */
     private int report(String given) {
         Path file  = ProjectFile.at(given);
-        String why = ProjectFile.reasonNotToTouch(file, security);
+        String why = ProjectFile.reasonNotToTouch("stat", file, security);
         if (why != null) {
             OutputFormatter.printError(why);
             return 1;

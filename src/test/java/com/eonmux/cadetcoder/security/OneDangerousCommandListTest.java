@@ -15,7 +15,7 @@ import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 /**
- * The verbs CadetCoder refuses must be one list, not two that disagree.
+ * The verbs CadetCoder holds for the person must be one list, not two that disagree.
  *
  * <p>Two classes named {@code SecurityValidator} each declared their own set of dangerous commands.
  * {@code ai.parsing.SecurityValidator} screens what the MODEL proposes and flags a violation;
@@ -29,8 +29,9 @@ import static org.mockito.Mockito.when;
  * <p>The drift ran the other way too: the gate refused {@code killall}, {@code pkill} and the
  * {@code mkfs.ext4} family, which the screen let through unflagged.</p>
  *
- * <p>Neither list is a policy on its own. There is one answer to "is this verb one this tool
- * runs?", so these tests hold both gates to it.</p>
+ * <p>Neither list is a policy on its own. There is one answer to "does this verb need the
+ * person's approval?", so these tests hold both gates to it. The gate puts such a verb to the
+ * person; the screen flags it with a warning that says so, and refuses none of them.</p>
  */
 public class OneDangerousCommandListTest {
 
@@ -67,7 +68,7 @@ public class OneDangerousCommandListTest {
 
     private void gateRefuses(String command) {
         assertThat(gate.isCommandExecutionAllowed(command))
-                .as("`%s` is a command this tool must not run", command)
+                .as("`%s` is a command this tool must not run on its own", command)
                 .isFalse();
     }
 
@@ -86,9 +87,8 @@ public class OneDangerousCommandListTest {
                         new ParsingContext.Builder("do some work")
                                 .workingDirectory(System.getProperty("user.dir"))
                                 .build())
-                     .getViolations().stream()
-                     .anyMatch(violation -> violation.startsWith(
-                             com.eonmux.cadetcoder.ai.parsing.SecurityValidator.REFUSED_COMMAND));
+                     .getWarnings().stream()
+                     .anyMatch(warning -> warning.startsWith("Needs approval to run: "));
     }
 
     private void screenFlags(String command, String why) {

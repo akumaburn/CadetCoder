@@ -143,9 +143,9 @@ public class AdotenvFileIsReadWithItsValuesHiddenTest {
     @Test
     public void aModelsReadOfEnvIsNotRefusedBeforeItRuns() throws Exception {
         write(".env", envFile());
-        assertThat(ActionRun.whyPathIsRefused("read", ".env")).isNull();
-        assertThat(ActionRun.whyPathIsRefused("multiread", ".env")).isNull();
-        assertThat(ActionRun.whyPathIsRefused("write", ".env")).contains("credential file");
-        assertThat(ActionRun.whyPathIsRefused("edit", ".env")).contains("credential file");
+        assertThat(FileQuestion.whyPathIsRefused("read", ".env")).isNull();
+        assertThat(FileQuestion.whyPathIsRefused("multiread", ".env")).isNull();
+        assertThat(FileQuestion.whyPathIsRefused("write", ".env")).contains("credential file");
+        assertThat(FileQuestion.whyPathIsRefused("edit", ".env")).contains("credential file");
     }
 }

@@ -71,18 +71,26 @@ final class ActionRun {
             if (refusal != null) {
                 return refusal;
             }
+            PathCheck path = screenedPaths(action);
+            if (path.refusal() != null) {
+                return path.refusal();
+            }
+            ActionOutcome shellRefusal = screenedShellCommand(action);
+            if (shellRefusal != null) {
+                return shellRefusal;
+            }
             if ("agent".equals(action.command)) {
                 // The agent command takes one task description, not a list of words.
                 action.arguments = new String[] {String.join(" ", action.arguments)};
             }
-            return dispatch(action, context, registry);
+            return path.access().running(() -> dispatch(action, context, registry));
         } catch (Exception e) {
             return failed(action, e);
         }
     }
 
     /**
-     * Everything that can refuse an action before it runs.
+     * Everything about an action's form that can refuse it before it runs.
      *
      * @return why it was refused, or {@code null} when it may proceed
      */
@@ -98,18 +106,14 @@ final class ActionRun {
         }
 
         paths.substituteFoundPaths(action, context);
-
-        ActionOutcome pathRefusal = screenedPath(action);
-        if (pathRefusal != null) {
-            return pathRefusal;
-        }
-        return screenedShellCommand(action);
+        return null;
     }
 
     /**
-     * The path argument, if this command has one, checked.
+     * The path arguments, if this command has any, checked, and the person asked about the ones
+     * the file rules refuse; see {@link FileQuestion}.
      *
-     * <p>Only the argument that actually IS a path is checked, per {@link PathArgument} -- never
+     * <p>Only the arguments that actually ARE paths are checked, per {@link PathArgument} -- never
      * argv[0] of every "file operation". {@code grep}'s and {@code glob}'s argv[0] is a PATTERN, so
      * the old blanket gate tested a regex for existence ("File not found: SessionManager").</p>
      *
@@ -121,46 +125,39 @@ final class ActionRun {
      * which file was meant -- {@code a..b.txt} became {@code ab.txt} -- and {@code .} normalized to
      * an empty path, so {@code ls .} reached {@code ls} as {@code ls ""}.</p>
      */
-    /**
-     * Why an action may not open its path, or {@code null} when it may.
-     *
-     * <p>{@code read} and {@code multiread} show a dotenv file with its values hidden, so they
-     * are asked the read rule. Every other action is asked the file rule, which refuses it.</p>
-     *
-     * @param command  the action's command
-     * @param filePath its path argument
-     * @return the reason, or {@code null}
-     */
-    static String whyPathIsRefused(String command, String filePath) {
-        SecurityValidator validator = new SecurityValidator();
-        boolean           reads     = "read".equals(command) || "multiread".equals(command);
-        return reads ? validator.whyReadIsRefused(filePath) : validator.whyFileIsRefused(filePath);
-    }
-
-    private ActionOutcome screenedPath(ChatCommand.AIAction action) {
-        int index = PathArgument.indexFor(action.command, log);
-        if (index < 0 || action.arguments.length <= index) {
-            return null;
+    private PathCheck screenedPaths(ChatCommand.AIAction action) {
+        FileQuestion.Answer answer = FileQuestion.put(action.command, action.arguments, log);
+        if (answer.refused()) {
+            return PathCheck.refusing(refused(answer.refusal(), "Security Validation",
+                    ActionOutcome.SECURITY,
+                    answer.declined() ? "file_access_declined" : "file_access_denied"));
         }
-        String filePath   = action.arguments[index];
-        String whyRefused = whyPathIsRefused(action.command, filePath);
-        if (whyRefused != null) {
-            return refused("Error: " + filePath + " was not opened, because " + whyRefused + ".",
-                           "Security Validation", ActionOutcome.SECURITY, "file_access_denied");
-        }
-
-        if ("read".equals(action.command)) {
-            Path path = Paths.get(filePath);
+        if ("read".equals(action.command) && action.arguments.length > 0) {
+            String first = action.arguments[0];
+            Path   path  = Paths.get(first);
             if (!Files.exists(path)) {
-                return refused("Error: File not found: " + filePath, "File Operation",
-                               ActionOutcome.FILE_NOT_FOUND, "file_not_found");
+                return PathCheck.refusing(refused("Error: File not found: " + first,
+                        "File Operation", ActionOutcome.FILE_NOT_FOUND, "file_not_found"));
             }
             if (!Files.isReadable(path)) {
-                return refused("Error: Permission denied reading file: " + filePath,
-                               "File Operation", ActionOutcome.PERMISSION, "file_not_readable");
+                return PathCheck.refusing(refused("Error: Permission denied reading file: " + first,
+                        "File Operation", ActionOutcome.PERMISSION, "file_not_readable"));
             }
         }
-        return null;
+        return new PathCheck(null, answer);
+    }
+
+    /**
+     * What the path check decided.
+     *
+     * @param refusal why the action may not run, or {@code null} when it may
+     * @param access  what the person allowed; {@code null} with a refusal
+     */
+    private record PathCheck(ActionOutcome refusal, FileQuestion.Answer access) {
+
+        static PathCheck refusing(ActionOutcome refusal) {
+            return new PathCheck(refusal, null);
+        }
     }
 
     /**
@@ -174,9 +171,10 @@ final class ActionRun {
      * that is the case somebody is asked about: the model in the {@code auto} permission mode, the
      * person at the terminal in {@code ask}, and nobody in {@code allow}, where it goes ahead. Settling it in
      * advance would mean neither was ever asked. It is refused here only when nobody can be asked,
-     * and what the screen refuses outright is always refused here, where the reason reaches the
-     * model one turn earlier and costs no process. A command only the person may allow, such as a
-     * force push, is left to the gate only when the person can be asked.</p>
+     * and what the screen refuses outright -- a line with no program, or one sandbox mode forbids
+     * -- is always refused here, where the reason reaches the model one turn earlier and costs no
+     * process. A command only the person may allow, such as a force push or one that runs
+     * {@code sudo}, is left to the gate only when the person can be asked.</p>
      */
     private ActionOutcome screenedShellCommand(ChatCommand.AIAction action) {
         SecurityValidator validator = new SecurityValidator();

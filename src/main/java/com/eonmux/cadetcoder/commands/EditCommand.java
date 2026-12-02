@@ -304,8 +304,7 @@ public class EditCommand extends LoggingCommandSupport implements IterativeComma
                     case CANCEL:
                         // Declined, not failed: the file is untouched because the user said so.
                         return StepResult.interrupted(StandInAnswer.answersNow()
-                                ? "Edit declined: the model, answering for you because "
-                                  + "the permission mode is auto, said no; its reason is above"
+                                ? "Edit declined; who answered no, and why, is shown above"
                                 : "Edit cancelled by user", context);
                     case MODIFY:
                         context.put("step", "modify_edit");
@@ -720,7 +719,7 @@ public class EditCommand extends LoggingCommandSupport implements IterativeComma
         }
 
         try {
-            WritePathPolicy.Decision decision = WritePathPolicy.decide(filePath);
+            WritePathPolicy.Decision decision = FileQuestion.decideWrite("edit", filePath);
             if (!decision.isAllowed()) {
                 OutputFormatter.printError(WritePathPolicy.reasonFor(decision, filePath));
                 return null;

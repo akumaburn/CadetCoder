@@ -35,8 +35,18 @@ public class SecurityValidatorTest {
         return validator.validateAction(action, context());
     }
 
+    /**
+     * Whether a listed program was found. The gate puts one to the person at execution, so the
+     * screen reports it as a warning that names what will be asked, never as a refusal.
+     */
     private boolean flaggedAsDangerous(SecurityValidator.ValidationResult result) {
-        return result.getViolations().stream().anyMatch(v -> v.startsWith(SecurityValidator.REFUSED_COMMAND));
+        boolean held = result.getWarnings().stream()
+                .anyMatch(w -> w.startsWith("Needs approval to run: ")
+                               && w.contains("is on the list of programs"));
+        assertThat(result.getViolations())
+                .as("a listed program is put to the person, not refused while parsing")
+                .noneMatch(v -> v.startsWith(SecurityValidator.REFUSED_COMMAND));
+        return held;
     }
 
     @Test

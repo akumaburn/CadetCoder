@@ -185,7 +185,71 @@ public class SecurityValidator {
             return "it is a protected credential file, which CadetCoder does not read. Ask the user "
                    + "for any value you need from it";
         }
-        return "CadetCoder's file rules do not allow access to it";
+        return ruleThatRefuses(filePath);
+    }
+
+    /**
+     * Which file rule refuses a path, in words the person at the terminal reads.
+     *
+     * <p>Asked when the person is to decide whether one action may open the path anyway, so it
+     * names the rule and gives no advice to the model.</p>
+     *
+     * @param filePath the file asked for
+     * @return the rule, or {@code null} when the file may be opened
+     */
+    public String whyFileIsHeld(String filePath) {
+        if (isFileAccessAllowed(filePath)) {
+            return null;
+        }
+        List<String> rules = new ArrayList<>();
+        if (isSensitiveCredentialFile(filePath)) {
+            rules.add("it is a protected credential file");
+        }
+        rules.addAll(rulesThatRefuse(filePath));
+        return named(rules);
+    }
+
+    /**
+     * Every rule other than the credential rule that refuses a path, joined with "; ".
+     *
+     * <p>Every one is named, because a yes lifts all of them: a person told only that a file is
+     * outside the project would not know it is also in a protected system location.</p>
+     */
+    private String ruleThatRefuses(String filePath) {
+        return named(rulesThatRefuse(filePath));
+    }
+
+    /** @return the rules joined with "; ", or the general rule when none could be named */
+    private static String named(List<String> rules) {
+        return rules.isEmpty() ? "CadetCoder's file rules do not allow access to it"
+                               : String.join("; ", rules);
+    }
+
+    /** The rules {@link #ruleThatRefuses} names, in the order they are checked. */
+    private List<String> rulesThatRefuse(String filePath) {
+        if (filePath == null || filePath.isBlank()) {
+            return List.of("no file was named");
+        }
+        List<String> rules = new ArrayList<>();
+        try {
+            Path given = Paths.get(filePath);
+            Path path  = (given.isAbsolute() ? given : projectRoot.resolve(given)).normalize();
+            if (PATH_TRAVERSAL_PATTERN.matcher(filePath).find()) {
+                rules.add("its path climbs out of a directory with '..'");
+            }
+            if (!config.getSecurity().isAllowOutsideProject() && !path.startsWith(projectRoot)) {
+                rules.add("it is outside the project, and security.allowOutsideProject is off");
+            }
+            if (isDangerousSystemPath(path.toString())) {
+                rules.add("it is inside a protected system location");
+            }
+            if (rules.isEmpty() && config.getSecurity().isSandboxMode()) {
+                rules.add("sandbox mode does not allow files of this kind");
+            }
+        } catch (RuntimeException unreadable) {
+            return List.of("its path cannot be read");
+        }
+        return rules;
     }
 
     /**
@@ -266,11 +330,6 @@ public class SecurityValidator {
             return false;
         }
 
-        // Check for path traversal attempts
-        if (PATH_TRAVERSAL_PATTERN.matcher(filePath).find()) {
-            return false;
-        }
-
         try {
             // Resolved against the project root the containment check compares with, rather than
             // against the directory the process started in, so both sides name the same place.
@@ -278,25 +337,36 @@ public class SecurityValidator {
             Path   path          = (given.isAbsolute() ? given : projectRoot.resolve(given)).normalize();
             String canonicalPath = path.toString();
 
-            // Check if path is within project boundaries
-            if (!config.getSecurity().isAllowOutsideProject()) {
-                if (!path.startsWith(projectRoot)) {
+            // A path the person allowed for the action running now passes the rules below. A file
+            // beneath a directory they allowed passes the location rules, and still answers to the
+            // credential rule. The sandbox rule after them always applies. See FileGrants.
+            if (!FileGrants.isGranted(path)) {
+                // Check for path traversal attempts
+                if (PATH_TRAVERSAL_PATTERN.matcher(filePath).find()) {
                     return false;
                 }
-            }
 
-            // Check against dangerous paths
-            if (isDangerousSystemPath(canonicalPath)) {
-                return false;
-            }
+                boolean beneathGrant = FileGrants.isBeneathGrant(path);
 
-            // Deny well-known credential / secret files regardless of the
-            // project-containment policy so secrets are never read, written, or
-            // echoed. Matches the normalized resolved path (relative form), not
-            // a raw substring.
-            if (isSensitiveCredentialFile(path)
-                && !(environmentFilesAllowed && isOnlyAnEnvironmentFile(path))) {
-                return false;
+                // Check if path is within project boundaries
+                if (!beneathGrant && !config.getSecurity().isAllowOutsideProject()
+                    && !path.startsWith(projectRoot)) {
+                    return false;
+                }
+
+                // Check against dangerous paths
+                if (!beneathGrant && isDangerousSystemPath(canonicalPath)) {
+                    return false;
+                }
+
+                // Deny well-known credential / secret files regardless of the
+                // project-containment policy so secrets are never read, written, or
+                // echoed. Matches the normalized resolved path (relative form), not
+                // a raw substring.
+                if (isSensitiveCredentialFile(path)
+                    && !(environmentFilesAllowed && isOnlyAnEnvironmentFile(path))) {
+                    return false;
+                }
             }
 
             // Check file extensions if in sandbox mode
@@ -637,12 +707,16 @@ public class SecurityValidator {
     /**
      * What a screen made of a command line, and whether anything may reconsider it.
      *
-     * <p>The distinction is the whole point. A line that names {@code rm} is refused because of
-     * what it does, and no second opinion changes that. A line whose program is built out of a
-     * variable is refused because this checker cannot SEE what it does, which is a different
-     * statement and one that something with more context -- a person at the terminal, or the model
-     * in {@code auto} approval -- is entitled to settle. Collapsing the two into a boolean is what
-     * made every refusal final and unexplained.</p>
+     * <p>The distinction is the whole point. A line that names {@code rm} is held because of what
+     * it does, and only the person at the terminal may let it run: the model that proposed it does
+     * not get a second opinion from another model. A line whose program is built out of a variable
+     * is held because this checker cannot SEE what it does, which is a different statement and one
+     * that something with more context -- a person at the terminal, or the model in {@code auto}
+     * approval -- is entitled to settle. Collapsing the two into a boolean is what made every
+     * refusal final and unexplained.</p>
+     *
+     * <p>A refusal nothing may overturn is left only for a line that names no program, and for a
+     * program sandbox mode does not list, because the person set sandbox mode.</p>
      *
      * @param allowed        whether the line may run
      * @param reason         why not, in words meant for whoever has to act on it; empty when allowed
@@ -658,7 +732,7 @@ public class SecurityValidator {
             return new CommandScreening(true, "", false, false);
         }
 
-        /** @return a refusal nothing may overturn */
+        /** @return a refusal nothing may overturn: the line cannot run, or sandbox mode forbids it */
         public static CommandScreening refused(String reason) {
             return new CommandScreening(false, reason, false, false);
         }
@@ -670,7 +744,8 @@ public class SecurityValidator {
 
         /**
          * @return a line that may run only once the person at the terminal has said yes to it, as a
-         *         push that can discard commits on the remote may
+         *         push that can discard commits on the remote, or a program on the
+         *         {@link DangerousCommands} list, may
          */
         public static CommandScreening forThePerson(String reason) {
             return new CommandScreening(false, reason, true, true);
@@ -682,11 +757,12 @@ public class SecurityValidator {
      *
      * <p>The line is taken apart by {@link ShellCommandLine} and every command it names is screened
      * in turn -- the ones an operator separates, the ones a substitution nests, and the one a
-     * {@code sh -c} string carries. Each is put through the {@link DangerousCommands} denylist
+     * {@code sh -c} string carries. Each is put through the {@link DangerousCommands} list
      * (applied to the BASENAME, and through prefix runners such as {@code env}/{@code xargs}, so
-     * {@code /bin/rm} and {@code env rm} are refused just like {@code rm}), the
+     * {@code /bin/rm} and {@code env rm} are held just like {@code rm}), the
      * {@link #DANGEROUS_PATHS} check on absolute-path arguments and redirection targets, the
-     * credential denylist, and the sandbox allowlist.</p>
+     * credential denylist, and the sandbox allowlist. What those find is put to the person; only
+     * the sandbox allowlist refuses outright.</p>
      *
      * <p>What it deliberately no longer does is refuse a line for containing a character. A pipe, a
      * redirection, a glob and a {@code $} inside an {@code awk} script are how ordinary shell work
@@ -709,21 +785,24 @@ public class SecurityValidator {
         if (line.segments().isEmpty()) {
             return CommandScreening.refused("the line names no program to run");
         }
+        // What the person has to settle does not end the reading either: a later command that
+        // sandbox mode forbids still refuses the whole line.
+        CommandScreening doubt = CommandScreening.ok();
         if (!config.getSecurity().isAllowRemoteExecution()
             && NetworkCommands.isReferencedBy(command)) {
-            return CommandScreening.refused(
-                    "Remote execution is disabled: this command reaches the network "
-                    + "(security.allowRemoteExecution is off)");
+            doubt = CommandScreening.forThePerson(
+                    "it reaches the network, and security.allowRemoteExecution is off");
         }
         if (commandReferencesCredentialFile(command)) {
             // The path is left out on purpose: naming it would print the location of a secret into
             // the transcript, the session log and the model's next prompt.
-            return CommandScreening.refused("it names a protected credential file. `read` shows a "
-                                            + ".env file with its values hidden");
+            doubt = firstDoubt(doubt, CommandScreening.forThePerson(
+                    "it names a protected credential file. `read` shows a .env file with its values "
+                    + "hidden"));
         }
         // A command this cannot read does not end the reading: `./build.sh && rm -rf work` has to
-        // be refused for its rm, not handed to the approval step as a question about a script.
-        CommandScreening doubt = CommandScreening.ok();
+        // be put to the person for its rm, not handed to the safety check as a question about a
+        // script.
         for (ShellCommandLine.Segment segment : line.allSegments()) {
             CommandScreening verdict = screenSegment(segment);
             if (isRefusal(verdict)) {
@@ -758,10 +837,10 @@ public class SecurityValidator {
             return program;
         }
         CommandScreening arguments = screenArguments(segment.tokens());
-        if (!arguments.allowed()) {
+        if (isRefusal(arguments)) {
             return arguments;
         }
-        return firstDoubt(redirected, program);
+        return firstDoubt(firstDoubt(redirected, program), arguments);
     }
 
     /**
@@ -769,7 +848,7 @@ public class SecurityValidator {
      * command ({@code env FOO=1 xargs ...}), so the program that actually runs is the one screened.
      *
      * @param segment a command with at least one token
-     * @return refused for a listed program, unclear for one this cannot read, otherwise ok
+     * @return for the person for a listed program, unclear for one this cannot read, otherwise ok
      */
     private CommandScreening screenProgram(ShellCommandLine.Segment segment) {
         List<String> tokens = segment.tokens();
@@ -793,8 +872,9 @@ public class SecurityValidator {
                 break;
             }
             if (DangerousCommands.isDangerous(candidate)) {
-                return CommandScreening.refused(
-                        "'" + candidate + "' is on the list of programs CadetCoder will not run");
+                return CommandScreening.forThePerson(
+                        "'" + candidate + "' is on the list of programs whose harm CadetCoder "
+                        + "cannot undo");
             }
             if (DangerousCommands.isReviewed(candidate)) {
                 return CommandScreening.unclear(DangerousCommands.whyReviewed(candidate));
@@ -826,27 +906,28 @@ public class SecurityValidator {
      * Screens a command's arguments against the protected locations and the sandbox allowlist.
      *
      * @param tokens the command's words, at least one
-     * @return refused, or ok
+     * @return for the person, refused by sandbox mode, or ok
      */
     private CommandScreening screenArguments(List<String> tokens) {
-        // Deny arguments that point into protected system locations, using the same check the file
-        // commands apply, so "cat /etc/shadow" is refused for the shell exactly as
-        // "read /etc/shadow" already is.
-        for (String token : tokens) {
-            if (isProtectedSystemPathArgument(token)) {
-                return CommandScreening.refused(
-                        "'" + token + "' points into a protected system location");
-            }
-        }
-
         // In sandbox mode, only allow whitelisted programs. The allowlist is matched against the
         // program as written: it is an opt-in "only these invocations" mode, so nothing it used to
-        // refuse becomes allowed here.
+        // refuse becomes allowed here. Checked first, because it refuses outright and a question
+        // for the person about the same line would be a question whose yes changes nothing.
         if (config.getSecurity().isSandboxMode()) {
             String program = tokens.get(0).toLowerCase();
             if (!sandboxAllows(config.getSecurity(), program)) {
                 return CommandScreening.refused(
                         "sandbox mode is on and '" + program + "' is not on security.allowedCommands");
+            }
+        }
+
+        // Hold arguments that point into protected system locations, using the same check the file
+        // commands apply, so "cat /etc/shadow" is put to the person for the shell exactly as
+        // "read /etc/shadow" is.
+        for (String token : tokens) {
+            if (isProtectedSystemPathArgument(token)) {
+                return CommandScreening.forThePerson(
+                        "'" + token + "' points into a protected system location");
             }
         }
         return CommandScreening.ok();
@@ -869,6 +950,10 @@ public class SecurityValidator {
         // be put to whoever settles the first, which under auto approval is the model.
         if (later.personOnly() && !earlier.personOnly()) {
             return later;
+        }
+        // The person is told every reason, since a yes to the first is a yes to the whole line.
+        if (later.personOnly() && earlier.personOnly() && !earlier.reason().contains(later.reason())) {
+            return CommandScreening.forThePerson(earlier.reason() + "; " + later.reason());
         }
         return earlier.allowed() ? later : earlier;
     }
@@ -894,15 +979,15 @@ public class SecurityValidator {
             }
             String opened = asTheShellOpens(target);
             if (opened == null) {
-                return CommandScreening.refused(
+                return CommandScreening.forThePerson(
                         "it redirects to '" + target + "', whose '~' form the check does not resolve");
             }
             if (isProtectedSystemPathArgument(opened)) {
-                return CommandScreening.refused(
+                return CommandScreening.forThePerson(
                         "it redirects to '" + target + "', inside a protected system location");
             }
             if (redirect.writes() && !writeIsAllowedTo(opened)) {
-                return CommandScreening.refused(
+                return CommandScreening.forThePerson(
                         "it writes to '" + target + "', which the file policy does not allow");
             }
         }

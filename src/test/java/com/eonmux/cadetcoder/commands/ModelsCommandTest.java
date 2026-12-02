@@ -4,6 +4,7 @@ import com.eonmux.cadetcoder.ai.providers.ProviderConnector;
 import com.eonmux.cadetcoder.ai.providers.ProviderRegistry;
 import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.test.PinnedCatalog;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import org.junit.After;
 import org.junit.Before;
@@ -14,6 +15,7 @@ import org.junit.rules.TemporaryFolder;
 import java.io.File;
 import java.lang.reflect.Field;
 import java.nio.file.Path;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -95,7 +97,10 @@ public class ModelsCommandTest {
         ai.setProvider("anthropic");
         ai.setModel("claude-sonnet-4-5");
         ai.setContextTokens(0);
-        try {
+        // Pinned, because models.dev retires a model and the live catalog then has no entry to
+        // name; the window's source is what this test is about.
+        try (PinnedCatalog pin = PinnedCatalog.of(Map.of("anthropic", PinnedCatalog.provider(
+                PinnedCatalog.model("claude-sonnet-4-5", 200_000, 64_000))))) {
             assertThat(modelsCommand.execute(new String[] {"current"})).isEqualTo(0);
 
             assertThat(outputCapture.getAllOutput())

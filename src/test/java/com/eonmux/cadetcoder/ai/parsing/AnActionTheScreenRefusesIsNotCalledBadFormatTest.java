@@ -1,5 +1,8 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
+import com.eonmux.cadetcoder.test.SandboxedShell;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -19,6 +22,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * <p>Recovery repairs a reply that could not be read. A reply that was read and refused needs no
  * repair, and whatever recovery made of it would be refused for the same reason.</p>
+ *
+ * <p>A line that starts {@code rm} is put to the person now, not refused. Sandbox mode, with only
+ * {@code git} allowed, still refuses it outright, so these tests run under it.</p>
  */
 class AnActionTheScreenRefusesIsNotCalledBadFormatTest {
 
@@ -28,6 +34,18 @@ class AnActionTheScreenRefusesIsNotCalledBadFormatTest {
             + "ARGS: rm .commandcode/taste/taste.md\n"
             + "REASON: Delete the tooling file that stage-all committed\n"
             + "ACTION_END";
+
+    private SandboxedShell sandbox;
+
+    @BeforeEach
+    void allowOnlyGit() {
+        sandbox = SandboxedShell.allowing("git");
+    }
+
+    @AfterEach
+    void restoreTheShell() {
+        sandbox.close();
+    }
 
     @Test
     void theresultSaysTheActionWasRefusedAndWhy() {

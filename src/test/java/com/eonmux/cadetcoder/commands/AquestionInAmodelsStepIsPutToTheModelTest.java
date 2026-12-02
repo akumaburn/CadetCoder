@@ -5,6 +5,7 @@ import com.eonmux.cadetcoder.ai.CommandApproval;
 import com.eonmux.cadetcoder.ai.PromptData;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import com.eonmux.cadetcoder.ui.OutputCapture;
+import com.eonmux.cadetcoder.ui.OutputRouter;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -18,6 +19,7 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -135,6 +137,62 @@ class AquestionInAmodelsStepIsPutToTheModelTest {
         assertThat(output.getAllOutput())
                 .contains("the change is not what was asked for")
                 .doesNotContain("Applying without confirmation");
+    }
+
+    /** A router whose person answers {@code yes}. */
+    private static OutputRouter aPersonWhoSays(boolean yes) {
+        OutputRouter router = mock(OutputRouter.class);
+        when(router.canPrompt()).thenReturn(true);
+        when(router.getConfirmation(anyString())).thenReturn(yes);
+        return router;
+    }
+
+    private int editByTheModelWith(OutputRouter router) {
+        try (MockedStatic<OutputRouter> routers = mockStatic(OutputRouter.class)) {
+            routers.when(OutputRouter::getInstance).thenReturn(router);
+            return editByTheModel();
+        }
+    }
+
+    @Test
+    void inAutoModeAnEditTheModelRefusesIsPutToThePerson() throws Exception {
+        System.setProperty(CommandApproval.PROPERTY, "auto");
+        when(model.completeUnrecorded(any(PromptData.class)))
+                .thenReturn("ANSWER: no\nBECAUSE: the change is not what was asked for.");
+        OutputRouter router = aPersonWhoSays(true);
+
+        assertThat(editByTheModelWith(router)).isZero();
+
+        verify(router).getConfirmation(anyString());
+        assertThat(Files.readString(file)).contains("value = 45");
+        assertThat(output.getAllOutput())
+                .contains("The model, answering for you, said no: the change is not what was asked for")
+                .contains("Answered by the user: yes");
+    }
+
+    @Test
+    void thePersonsNoStands() throws Exception {
+        System.setProperty(CommandApproval.PROPERTY, "auto");
+        when(model.completeUnrecorded(any(PromptData.class)))
+                .thenReturn("ANSWER: no\nBECAUSE: the change is not what was asked for.");
+
+        assertThat(editByTheModelWith(aPersonWhoSays(false))).isNotZero();
+
+        assertThat(Files.readString(file)).contains("value = 30");
+        assertThat(output.getAllOutput()).contains("Answered by the user: no");
+    }
+
+    @Test
+    void anEditTheModelAllowsIsNotPutToThePerson() throws Exception {
+        System.setProperty(CommandApproval.PROPERTY, "auto");
+        when(model.completeUnrecorded(any(PromptData.class)))
+                .thenReturn("ANSWER: yes\nBECAUSE: the preview changes one value as asked.");
+        OutputRouter router = aPersonWhoSays(false);
+
+        assertThat(editByTheModelWith(router)).isZero();
+
+        verify(router, never()).getConfirmation(anyString());
+        assertThat(Files.readString(file)).contains("value = 45");
     }
 
     @Test

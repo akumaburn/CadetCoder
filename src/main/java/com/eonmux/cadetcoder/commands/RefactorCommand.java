@@ -276,8 +276,7 @@ public class RefactorCommand implements IterativeCommand, CommandRegistry.Interr
                     case CANCEL:
                         // Declined, not failed: nothing was rewritten because the user said so.
                         return StepResult.interrupted(StandInAnswer.answersNow()
-                                ? "Refactoring declined: the model, answering for you because "
-                                  + "the permission mode is auto, said no; its reason is above"
+                                ? "Refactoring declined; who answered no, and why, is shown above"
                                 : "Refactoring cancelled by user", context);
                     case MODIFY:
                         context.put("step", "modify_refactoring");
@@ -464,7 +463,7 @@ public class RefactorCommand implements IterativeCommand, CommandRegistry.Interr
      */
     private boolean writeTarget(String targetFile, String content) {
         java.nio.file.Path target = Paths.get(targetFile);
-        WritePathPolicy.Decision decision = WritePathPolicy.decide(target);
+        WritePathPolicy.Decision decision = FileQuestion.decideWrite("refactor", target);
         if (!decision.isAllowed()) {
             OutputFormatter.printError("Refactoring target rejected: "
                                        + WritePathPolicy.reasonFor(decision, target));

@@ -1,7 +1,9 @@
 package com.eonmux.cadetcoder.commands;
 
 import com.eonmux.cadetcoder.ExitCode;
+import com.eonmux.cadetcoder.ai.AIManager;
 import com.eonmux.cadetcoder.ai.CommandApproval;
+import com.eonmux.cadetcoder.ai.PromptData;
 import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
@@ -15,6 +17,7 @@ import org.mockito.MockedStatic;
 import org.mockito.MockitoAnnotations;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -27,12 +30,12 @@ import static org.mockito.Mockito.when;
  *
  * <h2>The two kinds of refusal</h2>
  *
- * <p>A line that names {@code rm} is refused for what it does, and nobody is asked about it. A line
- * whose program is built out of a variable is refused because it cannot be read, which is a
- * statement about the checker rather than about the command. {@code security.commandApproval} says
- * who settles the second kind: {@code manual} asks the person at the terminal, {@code auto} asks
- * the model. Where neither can be reached the command is still blocked, and the message says which
- * setting would have given the decision to somebody.</p>
+ * <p>A line that names {@code rm} is held for what it does, and only the person at the terminal
+ * is asked about it, whatever the mode. A line whose program is built out of a variable is held
+ * because it cannot be read, which is a statement about the checker rather than about the command.
+ * {@code security.commandApproval} says who settles the second kind: {@code manual} asks the person
+ * at the terminal, {@code auto} asks the model. Where neither can be reached the command is still
+ * blocked, and the message says which setting would have given the decision to somebody.</p>
  */
 public class WhoIsAskedAboutAcommandThatCannotBeReadTest {
 
@@ -129,17 +132,49 @@ public class WhoIsAskedAboutAcommandThatCannotBeReadTest {
     }
 
     @Test
-    public void whatIsRefusedOutrightIsNotPutToAnybody() {
-        // The distinction this whole gate rests on: a person is asked what could not be read, never
-        // what the denylist named.
+    public void aListedProgramIsPutToThePersonWithTheReason() {
+        // A refusal nobody was asked about stopped work the person would have allowed, while they
+        // watched. The person is asked, and told why.
         OutputRouter router = mock(OutputRouter.class);
         when(router.canPrompt()).thenReturn(true);
-        when(router.getConfirmation(anyString())).thenReturn(true);
+        when(router.getConfirmation(anyString())).thenReturn(false);
 
         int exitCode = runWith(router, new String[] {"rm", "-rf", "/tmp/whatever"});
 
+        assertThat(exitCode).isEqualTo(ExitCode.INTERRUPTED);
+        verify(router).getConfirmation(anyString());
+        assertThat(output.getAllOutput())
+                .contains("Only you can allow this: 'rm' is on the list of programs")
+                .contains("The user declined this command");
+    }
+
+    @Test
+    public void aListedProgramIsNotPutToTheModel() {
+        System.setProperty(CommandApproval.PROPERTY, "auto");
+        OutputRouter router = mock(OutputRouter.class);
+        when(router.canPrompt()).thenReturn(true);
+        when(router.getConfirmation(anyString())).thenReturn(false);
+
+        try (MockedStatic<AIManager> managers = mockStatic(AIManager.class)) {
+            AIManager model = mock(AIManager.class);
+            managers.when(AIManager::getInstance).thenReturn(model);
+
+            runWith(router, new String[] {"sudo", "-n", "ss", "-tnp"});
+
+            verify(model, never()).completeUnrecorded(any(PromptData.class));
+        }
+        verify(router).getConfirmation(anyString());
+    }
+
+    @Test
+    public void aListedProgramIsRefusedWhereNobodyCanBeAsked() {
+        OutputRouter router = mock(OutputRouter.class);
+        when(router.canPrompt()).thenReturn(false);
+
+        int exitCode = runWith(router, new String[] {"sudo", "-n", "ss", "-tnp"});
+
         assertThat(exitCode).isEqualTo(1);
         verify(router, never()).getConfirmation(anyString());
-        assertThat(output.getAllOutput()).contains("is on the list of programs CadetCoder will not run");
+        assertThat(output.getAllOutput()).contains("nobody can be asked to allow it");
     }
 }

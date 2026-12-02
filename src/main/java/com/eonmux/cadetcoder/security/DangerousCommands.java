@@ -5,7 +5,8 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * The verbs CadetCoder will not run, and the one place that decides.
+ * The verbs CadetCoder runs only when the person at the terminal allows them, and the one place
+ * that decides.
  *
  * <p>Two classes named {@code SecurityValidator} each kept a private copy of this list.
  * {@link com.eonmux.cadetcoder.ai.parsing.SecurityValidator} screens what the model proposes;
@@ -19,17 +20,17 @@ import java.util.Set;
  *
  * <h2>What belongs here</h2>
  *
- * <p>A verb whose accidental use cannot be undone from inside this tool. The gate refuses the verb
- * outright rather than judging its arguments -- it splits on whitespace and does not parse shell
- * grammar, so it cannot tell {@code chmod +x build.sh} from {@code chmod -R 777 /} with any
- * confidence, and guessing wrong in that direction is the expensive one. That is the same bargain
- * already struck for {@code rm}, which is refused here whatever it is pointed at. The escape hatch
- * is the user's own shell, which this tool never stands in front of.</p>
+ * <p>A verb whose accidental use cannot be undone from inside this tool. The gate puts the verb
+ * to the person at the terminal rather than judging its arguments, because it cannot tell
+ * {@code rm -rf build} from {@code rm -rf ~} with any confidence, and guessing wrong in that
+ * direction is the expensive one. The safety check under {@code auto} approval is a model too, so
+ * it is not asked: the person sees the whole line and decides. When nobody can be asked, as in a
+ * worker, the line is refused.</p>
  */
 public final class DangerousCommands {
 
     /**
-     * Verbs refused by name.
+     * Verbs held for the person by name.
      *
      * <p>Grouped by what they destroy, and complete within each group: a list that names
      * {@code useradd} and {@code userdel} but not {@code usermod}, or {@code shutdown} and
@@ -96,7 +97,7 @@ public final class DangerousCommands {
     }
 
     /**
-     * Whether a token names a program this tool refuses to run.
+     * Whether a token names a program that runs only when the person allows it.
      *
      * @param token a token from a command line, path-qualified or not
      * @return {@code true} when the program it names is on the list
@@ -123,7 +124,7 @@ public final class DangerousCommands {
     }
 
     /**
-     * The refused verbs a whole command line names, in the order they appear.
+     * The held verbs a whole command line names, in the order they appear.
      *
      * <p>Applying {@link #isDangerous} to a command line means splitting it first, and the split has
      * to be the same one every time: whitespace and the shell operators that end one program and
@@ -135,7 +136,7 @@ public final class DangerousCommands {
      * a way of consulting.</p>
      *
      * @param commandLine the command as written; {@code null} and blank name nothing
-     * @return the refused programs the line names, reduced to their basenames; empty when none
+     * @return the held programs the line names, reduced to their basenames; empty when none
      */
     public static java.util.List<String> referencedBy(String commandLine) {
         if (commandLine == null) {
@@ -152,10 +153,10 @@ public final class DangerousCommands {
     }
 
     /**
-     * Whether a command line names any refused program.
+     * Whether a command line names any held program.
      *
      * @param commandLine the command as written; {@code null} and blank name nothing
-     * @return {@code true} when at least one refused program is named anywhere on the line
+     * @return {@code true} when at least one held program is named anywhere on the line
      */
     public static boolean isReferencedBy(String commandLine) {
         return !referencedBy(commandLine).isEmpty();
@@ -168,7 +169,7 @@ public final class DangerousCommands {
     private static final String TOKEN_SEPARATORS = "[\\s;|&()<>=]+";
 
     /**
-     * The refused verbs, for callers that need to state the rule rather than apply it.
+     * The held verbs, for callers that need to state the rule rather than apply it.
      *
      * @return an immutable view of the names; the {@code mkfs.} family is matched by
      *         {@link #isDangerous} and is not enumerated here

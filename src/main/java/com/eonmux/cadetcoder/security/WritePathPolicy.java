@@ -29,6 +29,9 @@ import java.nio.file.Paths;
  *       lands outside are the same escape, and both are refused rather than warned about.</li>
  * </ol>
  *
+ * <p>A path the person allowed for the action running now, through {@link FileGrants}, passes
+ * the first and third rules.</p>
+ *
  * <p>The decision is returned rather than printed, so each caller keeps its own logging and its own
  * failure value.</p>
  */
@@ -76,6 +79,10 @@ public final class WritePathPolicy {
 
             Path currentDir     = Paths.get(System.getProperty("user.dir")).toAbsolutePath().normalize();
             Path normalizedFile = normalize(filePath, currentDir);
+
+            if (FileGrants.isGranted(normalizedFile)) {
+                return Decision.ALLOWED;
+            }
 
             String systemTmpDir = System.getProperty("java.io.tmpdir");
             if (systemTmpDir != null

@@ -460,19 +460,31 @@ public class JSONSchemaParser implements ParsingStrategy {
     }
     
     /**
-     * Whether this action proposes running a verb the tool refuses to run.
+     * Whether this action proposes a shell line the gate refuses outright.
      *
-     * <p>The denylist is {@link com.eonmux.cadetcoder.security.DangerousCommands}, which is where it
-     * has lived since two other classes were found keeping private copies of it. This was a third:
-     * four substring tests -- {@code "rm "}, {@code "del "}, {@code "format"}, {@code "fdisk"} --
-     * that knew nothing of {@code dd}, {@code mkfs}, {@code chmod}, {@code shutdown} or any of the
-     * rest, and that flagged {@code git format-patch} because its name contains {@code format}.
-     * Which verbs the shell runner answers to is {@link ParsedAction}'s question for the same
-     * reason: this copy knew {@code bash} and {@code execute}, and {@code run} went unscreened.</p>
+     * <p>The gate is {@link com.eonmux.cadetcoder.security.SecurityValidator#screenCommand}, the
+     * check {@code bash} passes through before it starts a process. This parser kept a list of its
+     * own, then the shared list of dangerous programs, and a verdict of {@code SECURITY_RISK} drops
+     * the action before it runs. A line naming {@code rm} or {@code sudo} is put to the person by
+     * the gate; marked here, it was refused without anybody being asked, and the model was told
+     * its format was wrong. Only what the gate itself refuses -- a line with no program, or one
+     * sandbox mode forbids -- is a security risk here. Which verbs the shell runner answers to is
+     * {@link ParsedAction}'s question for the same reason: an earlier copy knew {@code bash} and
+     * {@code execute}, and {@code run} went unscreened.</p>
      */
     private boolean isDangerousCommand(String command, Map<String, Object> parameters) {
-        return com.eonmux.cadetcoder.security.DangerousCommands.isReferencedBy(
-                ParsedAction.shellCommandLineOf(command, parameters));
+        String line = ParsedAction.shellCommandLineOf(command, parameters);
+        if (line == null || line.isBlank()) {
+            return false;
+        }
+        try {
+            com.eonmux.cadetcoder.security.SecurityValidator.CommandScreening verdict =
+                    new com.eonmux.cadetcoder.security.SecurityValidator().screenCommand(line);
+            return !verdict.allowed() && !verdict.reconsiderable();
+        } catch (RuntimeException noConfiguration) {
+            // Without a configuration the gate cannot run, and nobody is there to be asked.
+            return com.eonmux.cadetcoder.security.DangerousCommands.isReferencedBy(line);
+        }
     }
     
     private String getValidationMessage(ParsedAction.ValidationResult validation, String command) {

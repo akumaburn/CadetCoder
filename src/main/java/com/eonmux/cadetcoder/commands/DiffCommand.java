@@ -90,7 +90,7 @@ public class DiffCommand extends LoggingCommandSupport implements CommandRegistr
      */
     private String textOf(String given) {
         Path file   = ProjectFile.at(given);
-        String why  = ProjectFile.reasonNotToTouch(file, security);
+        String why  = ProjectFile.reasonNotToTouch("diff", file, security);
         if (why != null) {
             OutputFormatter.printError(why);
             return null;
