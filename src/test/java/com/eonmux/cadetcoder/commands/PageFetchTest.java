@@ -127,7 +127,7 @@ class PageFetchTest {
         assertThat(PageFetch.describe(new SocketTimeoutException())).isEqualTo("the request timed out");
         assertThat(PageFetch.describe(new ConnectException())).isEqualTo("the connection was refused");
         assertThat(PageFetch.describe(new URISyntaxException("a b", "bad"))).isEqualTo("the URL is malformed");
-        assertThat(PageFetch.describe(new IOException())).isEqualTo("IOException");
+        assertThat(PageFetch.describe(new IOException())).isEqualTo("the fetch failed without giving a reason");
         assertThat(PageFetch.describe(new IOException("  short  "))).isEqualTo("short");
         assertThat(PageFetch.describe(new IOException("y".repeat(300))))
                 .isEqualTo("y".repeat(200) + "...");

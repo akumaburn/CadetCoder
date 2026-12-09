@@ -250,7 +250,8 @@ final class PageFetch {
      * A friendly, bounded one-line description of a fetch failure for the model.
      *
      * <p>The raw exception text can be long, type-prefixed or {@code null}, which is noisy or
-     * misleading to the model. The full detail belongs in the debug log, which the caller writes.</p>
+     * misleading to the model, and a Java class name tells it nothing it can act on. The full
+     * detail belongs in the debug log, which the caller writes.</p>
      *
      * @param failure what went wrong
      * @return one line saying so
@@ -270,7 +271,7 @@ final class PageFetch {
         }
         String message = failure.getMessage();
         if (message == null || message.trim().isEmpty()) {
-            return failure.getClass().getSimpleName();
+            return "the fetch failed without giving a reason";
         }
         String trimmed = message.trim();
         return trimmed.length() > MAX_DESCRIPTION ? trimmed.substring(0, MAX_DESCRIPTION) + "..." : trimmed;

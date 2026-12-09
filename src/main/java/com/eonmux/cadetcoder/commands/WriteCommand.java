@@ -78,9 +78,23 @@ public final class WriteCommand extends LoggingCommandSupport implements Command
         this.interruptionContext = context;
     }
 
+    /**
+     * Writes the file. The command's log is closed however the write ends, an unexpected failure
+     * on its way to the registry included.
+     */
     @Override
     public int execute(String[] args) {
         startCommandLogging("write", args);
+        int result = 1;
+        try {
+            result = parseAndWrite(args);
+            return result;
+        } finally {
+            completeCommandLogging(result);
+        }
+    }
+
+    private int parseAndWrite(String[] args) {
         logStep("Initializing write command");
         if (args == null || args.length == 0) {
             return rejectArguments("No file path provided");
@@ -103,7 +117,6 @@ public final class WriteCommand extends LoggingCommandSupport implements Command
         logErrorQuietly("execute", problem);
         OutputFormatter.printError(problem);
         OutputFormatter.printInfo("Usage: " + CommandUsage.render(getUsage()));
-        completeCommandLogging(1);
         return 1;
     }
 
@@ -118,9 +131,7 @@ public final class WriteCommand extends LoggingCommandSupport implements Command
 
     private int writeAndReport(WriteRequest request) {
         try {
-            int result = writeFile(request);
-            completeCommandLogging(result);
-            return result;
+            return writeFile(request);
         } catch (NoSuchFileException e) {
             return reportFailure(e, "File or directory not found: " + e.getMessage(),
                                  "Check if the parent directory exists.");
@@ -142,7 +153,6 @@ public final class WriteCommand extends LoggingCommandSupport implements Command
             OutputFormatter.printInfo(hint);
         }
         OutputFormatter.printInfo("Usage: " + CommandUsage.render(getUsage()));
-        completeCommandLogging(1);
         return 1;
     }
 

@@ -4,6 +4,7 @@ import com.eonmux.cadetcoder.agents.WorkerPool;
 import com.eonmux.cadetcoder.agents.WorkerRegistry;
 import com.eonmux.cadetcoder.config.Configuration;
 import com.eonmux.cadetcoder.agents.WorkerTask;
+import com.eonmux.cadetcoder.ai.request.PromptData;
 import com.eonmux.cadetcoder.config.PerformanceConfig;
 import com.eonmux.cadetcoder.config.SecurityConfig;
 import com.eonmux.cadetcoder.jobs.BackgroundWork;
@@ -26,6 +27,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -216,5 +218,47 @@ public class WhoAnswersWhenAcommandNeedsApprovalTest {
 
         assertThat(check.judge(null, null, null).allowed()).isFalse();
         assertThat(check.judge("  ", null, null).allowed()).isFalse();
+    }
+
+    /** The check fails closed: any failure to complete it is a denial, which goes to the person. */
+    @Test
+    public void aCheckThatBreaksIsADenialToldByItsReason() {
+        CompletionService completions = mock(CompletionService.class);
+        when(completions.completeUnrecorded(any(PromptData.class)))
+                .thenThrow(new UnsupportedOperationException("the provider sent no body"));
+        SafetyCheck check = new SafetyCheck(completions,
+                new SafetyCheck.Evidence(new SecurityValidator(new SecurityConfig()),
+                                         RecentRequests.NONE));
+
+        CommandApproval.Decision decision = check.judge("ls -la", null, null);
+
+        assertThat(decision.allowed()).isFalse();
+        assertThat(decision.reason())
+                .isEqualTo("the safety check could not be completed: the provider sent no body");
+    }
+
+    /** A stand-in that cannot reach the model gives no answer, rather than ending the step. */
+    @Test
+    public void aModelThatCannotBeAskedGivesNoAnswerForThePerson() {
+        CompletionService completions = mock(CompletionService.class);
+        when(completions.completeUnrecorded(any(PromptData.class)))
+                .thenThrow(new NullPointerException());
+        StandInAnswer standIn = new StandInAnswer(modes, RecentRequests.NONE, completions);
+
+        assertThat(standIn.ask("Which file?", null, StandInAnswer.Question.OPEN)).isEmpty();
+    }
+
+    /** A question that cannot be put has not been answered yes. */
+    @Test
+    public void aQuestionThatCannotBePutIsAnsweredNo() {
+        try (MockedStatic<OutputRouter> routers = mockStatic(OutputRouter.class)) {
+            OutputRouter router = mock(OutputRouter.class);
+            when(router.canPrompt()).thenReturn(true);
+            when(router.getConfirmation(anyString()))
+                    .thenThrow(new IllegalStateException("the shell stopped while asking"));
+            routers.when(OutputRouter::getInstance).thenReturn(router);
+
+            assertThat(CommandApproval.askThePerson("ls -la", "it cannot be read")).isFalse();
+        }
     }
 }

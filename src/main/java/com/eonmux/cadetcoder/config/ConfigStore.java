@@ -139,18 +139,34 @@ public final class ConfigStore {
         return openNamed(file, home, notices, ConfigListener.NONE);
     }
 
-    /** Reads a new store's file quietly, then reports what went wrong while doing so. */
+    /**
+     * Reads a new store's file quietly, then reports what went wrong while doing so.
+     *
+     * <p>The problems held back are told once the listener has put the configuration's console
+     * settings in force, and they are told whether or not reading went on to fail: a warning
+     * already found, such as a file left readable by other users, is still worth having when the
+     * run then stops.</p>
+     */
     private static ConfigStore opened(ConfigStore store) {
         store.opening = true;
+        boolean read = false;
         try {
             store.readFrom(store.configPath);
+            read = true;
         } finally {
             store.opening = false;
+            if (!read) {
+                tellDeferredProblems(store);
+            }
         }
         store.listener.read(store.config);
+        tellDeferredProblems(store);
+        return store;
+    }
+
+    private static void tellDeferredProblems(ConfigStore store) {
         store.deferredProblems.forEach(problem -> problem.tell(store.notices));
         store.deferredProblems.clear();
-        return store;
     }
 
     /**

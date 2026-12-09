@@ -1,9 +1,11 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.logging.DebugLogger;
 import com.eonmux.cadetcoder.security.SecurityValidator;
 import com.eonmux.cadetcoder.ui.CapturedRun;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.ui.ProgramOutput;
+import com.eonmux.cadetcoder.util.FailureReason;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -127,14 +129,30 @@ final class MultiReadBatch {
         // Captured per THREAD rather than by swapping System.out: multiread is reachable from the
         // agent loop, which WorkerPool runs on several threads at once, and a global swap there
         // leaves the process printing into a discarded buffer (see CapturedRun).
-        // A file that cannot be read is reported by read itself, and the batch goes on.
-        CapturedRun.Result run = CapturedRun.of(() -> reader.execute(new String[] {
-                file, "--limit", String.valueOf(limit), "--offset", String.valueOf(offset)}));
+        CapturedRun.Result run = CapturedRun.of(() -> readReportingFailure(file, limit, offset));
 
         // Re-emitted after the capture ends, so it goes wherever this thread's output belongs. The
         // capture held no markers, so the file's lines are marked here.
         ProgramOutput.print(run.output());
         return new Capture(run.exitCode(), countLines(run.output()));
+    }
+
+    /**
+     * Reads one file of the batch, which costs only that file when it fails.
+     *
+     * <p>A file that cannot be read is reported by {@code read} itself. Anything else that stops
+     * the read is logged and reported in the file's place, and the batch goes on to the next
+     * file.</p>
+     */
+    private int readReportingFailure(String file, int limit, int offset) {
+        try {
+            return reader.execute(new String[] {
+                    file, "--limit", String.valueOf(limit), "--offset", String.valueOf(offset)});
+        } catch (RuntimeException e) {
+            DebugLogger.getInstance().error("MultiReadBatch", "Failed to read " + file, e);
+            OutputFormatter.printError("Failed to read " + file + ": " + FailureReason.of(e));
+            return 1;
+        }
     }
 
     /** Counts emitted lines, which is what the batch-wide budget is spent on. */

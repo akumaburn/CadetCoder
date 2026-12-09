@@ -2,6 +2,7 @@ package com.eonmux.cadetcoder.commands;
 
 import com.eonmux.cadetcoder.ai.parsing.AIAction;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
+import com.eonmux.cadetcoder.util.FailureReason;
 import com.eonmux.cadetcoder.util.ProjectTreeWalk;
 
 import java.io.IOException;
@@ -114,9 +115,10 @@ final class ActionPaths {
     /**
      * Remembers the files an action just proved exist, so a later action can be pointed at them.
      *
-     * <p>A directory that cannot be read, or a path the file system cannot represent, is only
-     * logged, because tracking is an optimisation: a command that ran must not be reported as
-     * failed because its bookkeeping did.</p>
+     * <p>Whatever stops the tracking -- a directory that cannot be read, a path the file system
+     * cannot represent, an argument the model left empty -- is only logged, because tracking is an
+     * optimisation: a command that ran must not be reported as failed because its bookkeeping
+     * did.</p>
      *
      * @param action  the action that ran
      * @param context the conversation to record them in
@@ -128,8 +130,8 @@ final class ActionPaths {
         }
         try {
             track(action.command(), arguments, context);
-        } catch (IOException | InvalidPathException | DirectoryIteratorException e) {
-            log.logWarning("File Tracking", "Error tracking files: " + e.getMessage());
+        } catch (IOException | RuntimeException e) {
+            log.logWarning("File Tracking", "Error tracking files: " + FailureReason.of(e));
         }
     }
 

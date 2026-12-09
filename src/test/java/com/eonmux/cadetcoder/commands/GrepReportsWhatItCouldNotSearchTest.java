@@ -9,6 +9,8 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import com.eonmux.cadetcoder.test.ProjectFolder;
+import com.eonmux.cadetcoder.util.TextFiles;
+import org.mockito.MockedStatic;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -18,6 +20,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mockStatic;
 
 /**
  * A search that cannot read something has to say so.
@@ -146,6 +150,23 @@ public class GrepReportsWhatItCouldNotSearchTest {
                 .as("the file was in scope and was not searched")
                 .contains("1 file could not be read and was skipped")
                 .contains("locked.conf");
+    }
+
+    /** Whatever goes wrong reading one file costs that file alone, and is said like any other. */
+    @Test
+    public void aFileThatBreaksTheReaderIsReportedAndTheWalkGoesOn() throws Exception {
+        write("src/notes.txt", "the needlemarker is here\n");
+        Path broken = write("src/broken.txt", "the needlemarker is in here too\n");
+        try (MockedStatic<TextFiles> files = mockStatic(TextFiles.class, CALLS_REAL_METHODS)) {
+            files.when(() -> TextFiles.isTextFile(broken))
+                 .thenThrow(new IllegalStateException("the file changed while it was read"));
+
+            String out = search("needlemarker");
+
+            assertThat(out).contains("the needlemarker is here");
+            assertThat(out).contains("1 file could not be read and was skipped")
+                           .contains("broken.txt");
+        }
     }
 
     /**

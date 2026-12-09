@@ -1,12 +1,15 @@
 package com.eonmux.cadetcoder.context;
 
 import org.apache.lucene.analysis.standard.StandardAnalyzer;
+import org.apache.lucene.index.DirectoryReader;
+import org.apache.lucene.index.IndexWriter;
 import org.apache.lucene.search.IndexSearcher;
 import org.apache.lucene.search.Query;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.MockedStatic;
 
 import java.io.File;
 import java.io.IOException;
@@ -16,6 +19,9 @@ import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mockStatic;
 
 /**
  * The on-disk search index: opening it, writing files into it, and searching it.
@@ -135,5 +141,23 @@ class SearchIndexTest {
         } finally {
             SearchIndex.release(searcher);
         }
+    }
+
+    /** Whatever stops an index from opening is a reason to rebuild it, not to stop searching. */
+    @Test
+    void anIndexThatBreaksTheReaderOnOpeningIsRebuilt() throws IOException {
+        index.close();
+        SearchIndex reopened = new SearchIndex(indexDir.toString(), analyzer);
+        try (MockedStatic<DirectoryReader> readers = mockStatic(DirectoryReader.class, CALLS_REAL_METHODS)) {
+            readers.when(() -> DirectoryReader.open(any(IndexWriter.class)))
+                   .thenThrow(new UnsupportedOperationException("an index this build cannot read"))
+                   .thenCallRealMethod();
+
+            assertThat(reopened.openDiscardingIfUnreadable()).isTrue();
+        }
+        index = reopened;
+        File file = Files.writeString(temp.resolve("After.txt"), "rebuilt gadget").toFile();
+        index.add(file);
+        assertThat(hitsFor("gadget")).isEqualTo(1);
     }
 }

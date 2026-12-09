@@ -350,8 +350,7 @@ public class Main implements Callable<Integer> {
     private int dispatch(Configuration config) {
         InvocationRun run = new InvocationRun(services, commands);
         if (interactive) {
-            run.startInteractiveMode();
-            return 0;
+            return run.startInteractiveMode();
         }
         if (scriptFile != null) {
             // Cleared before anything runs, so that even a command that somehow re-enters Main

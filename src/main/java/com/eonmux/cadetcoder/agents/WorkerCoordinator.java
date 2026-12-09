@@ -65,15 +65,26 @@ final class WorkerCoordinator implements Runnable {
             // been recorded stays recorded.
             Thread.currentThread().interrupt();
         } catch (RuntimeException e) {
-            DebugLogger.getInstance().error("WorkerCoordinator", "A worker run failed to start", e);
-            // Attributed to the workers that never got to run, so the failure is visible as a
-            // result rather than only as a count that does not add up.
-            recordUnstarted(e);
+            failedToStart(e);
+        } catch (Error e) {
+            // Recorded before it goes on: nothing calls get() on this task's future, so without the
+            // log line and the results the failure would be seen nowhere.
+            failedToStart(e);
+            throw e;
         } finally {
             // complete() releases anyone waiting on the run, however it ended.
             run.complete();
             pool.shutdown();
         }
+    }
+
+    /**
+     * Logs a failure of the coordinator itself and attributes it to the workers that never got to
+     * run, so it is visible as a result rather than only as a count that does not add up.
+     */
+    private void failedToStart(Throwable cause) {
+        DebugLogger.getInstance().error("WorkerCoordinator", "A worker run failed to start", cause);
+        recordUnstarted(cause);
     }
 
     private void submitAll(ExecutorCompletionService<WorkerResult> asTheyFinish) {
@@ -110,7 +121,7 @@ final class WorkerCoordinator implements Runnable {
      * Gives every task that was never submitted a result saying why.
      *
      * <p>Only reachable when the coordinator itself fails -- a pool shut down mid-submission, or an
-     * {@link Error}. Without it those workers would simply be missing, and a run that reported "1 of
+     * {@link Error} such as a pool thread that cannot be created, which is then rethrown. Without it those workers would simply be missing, and a run that reported "1 of
      * 4 finished" with no explanation for the other three is indistinguishable from one still
      * going.</p>
      */

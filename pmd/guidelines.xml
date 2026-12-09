@@ -163,7 +163,7 @@
                 <value>
                 <!-- Main#call: the process's last boundary: a failure no command handled is logged and reported by the FailureReporter, and the exit code says it failed. -->
                 ancestor::MethodDeclaration[1][@Name = 'call'][../../@CanonicalName = 'com.eonmux.cadetcoder.Main'] |
-                <!-- InvocationRun#startInteractiveMode: a terminal backend that fails to start is logged, reported, and replaced by the basic shell rather than leaving the terminal in raw mode. -->
+                <!-- InvocationRun#startInteractiveMode: the process's interactive entry point: a shell that fails to start is logged, reported once with the console restored, and the session is still saved. -->
                 ancestor::MethodDeclaration[1][@Name = 'startInteractiveMode'][../../@CanonicalName = 'com.eonmux.cadetcoder.InvocationRun'] |
                 <!-- ExitSteps#step: a shutdown step: each one runs whatever the others did, and its failure is written to standard error. -->
                 ancestor::MethodDeclaration[1][@Name = 'step'][../../@CanonicalName = 'com.eonmux.cadetcoder.ExitSteps'] |
@@ -198,7 +198,55 @@
                 <!-- ResponseParsingEngine#parseResponse: the refinement, screening and recovery that follow the strategies also work on untrusted text: a defect in them is logged and becomes an unparseable reply. -->
                 ancestor::MethodDeclaration[1][@Name = 'parseResponse'][../../@CanonicalName = 'com.eonmux.cadetcoder.ai.parsing.ResponseParsingEngine'] |
                 <!-- Constraint#inspect: a constraint's check is logic the model wrote: a check that throws is recorded as a violation, never as a pass. -->
-                ancestor::MethodDeclaration[1][@Name = 'inspect'][../../@CanonicalName = 'com.eonmux.cadetcoder.harness.spec.Constraint']
+                ancestor::MethodDeclaration[1][@Name = 'inspect'][../../@CanonicalName = 'com.eonmux.cadetcoder.harness.spec.Constraint'] |
+                <!-- RepositoryContext#render: an optional part of the prompt: a repository JGit cannot read is logged and left out, and the prompt is sent without it. -->
+                ancestor::MethodDeclaration[1][@Name = 'render'][../../@CanonicalName = 'com.eonmux.cadetcoder.git.RepositoryContext'] |
+                <!-- SessionStore#captureTranscript: an optional part of a saved session: scrollback that cannot be taken is logged, and the conversation is saved without it. -->
+                ancestor::MethodDeclaration[1][@Name = 'captureTranscript'][../../@CanonicalName = 'com.eonmux.cadetcoder.session.SessionStore'] |
+                <!-- ResumedContext#forSession: an optional enrichment of a resumed run: a restore that fails is logged, and the run starts cold. -->
+                ancestor::MethodDeclaration[1][@Name = 'forSession'][../../@CanonicalName = 'com.eonmux.cadetcoder.session.ResumedContext'] |
+                <!-- RequestReport#printHidden: an optional metrics line: a line that cannot be written is logged, and never turns a request that succeeded into a retry. -->
+                ancestor::MethodDeclaration[1][@Name = 'printHidden'][../../@CanonicalName = 'com.eonmux.cadetcoder.ai.RequestReport'] |
+                <!-- SafetyCheck#judge: a gate that fails closed: a check that cannot be completed is logged and becomes a denial put to the person with its reason. -->
+                ancestor::MethodDeclaration[1][@Name = 'judge'][../../@CanonicalName = 'com.eonmux.cadetcoder.ai.SafetyCheck'] |
+                <!-- StandInAnswer#modelsAnswer: a gate that fails closed: a model that cannot be asked is logged and gives no answer, so the person is asked instead. -->
+                ancestor::MethodDeclaration[1][@Name = 'modelsAnswer'][../../@CanonicalName = 'com.eonmux.cadetcoder.ai.StandInAnswer'] |
+                <!-- CommandApproval#askThePerson: a gate that fails closed: a question that cannot be put to the person is logged and answered no. -->
+                ancestor::MethodDeclaration[1][@Name = 'askThePerson'][../../@CanonicalName = 'com.eonmux.cadetcoder.ai.CommandApproval'] |
+                <!-- UserAsk#getUserInput: a question to the person: input that cannot be read is logged, reported without a class name, and answered with the safe default. -->
+                ancestor::MethodDeclaration[1][@Name = 'getUserInput'][../../@CanonicalName = 'com.eonmux.cadetcoder.commands.UserAsk'] |
+                <!-- ActionScreen#screen: one action of a reply: a screen that breaks on it is logged and refuses that action, and the others are still screened. -->
+                ancestor::MethodDeclaration[1][@Name = 'screen'][../../@CanonicalName = 'com.eonmux.cadetcoder.ai.parsing.ActionScreen'] |
+                <!-- ReplyRecovery#tried: one recovery strategy over an untrusted reply: a defect in it is logged as that strategy's failure, and the others are still tried. -->
+                ancestor::MethodDeclaration[1][@Name = 'tried'][../../@CanonicalName = 'com.eonmux.cadetcoder.ai.parsing.ReplyRecovery'] |
+                <!-- ResponseParsingEngine#attemptErrorRecovery: a recovery over untrusted text: a recovered reply that cannot be read is logged, and the original failure stands. -->
+                ancestor::MethodDeclaration[1][@Name = 'attemptErrorRecovery'][../../@CanonicalName = 'com.eonmux.cadetcoder.ai.parsing.ResponseParsingEngine'] |
+                <!-- ResponseParsingEngine#readRecovered: a recovery over untrusted text while the breaker is open: a recovered reply that cannot be read leaves the breaker's own failure. -->
+                ancestor::MethodDeclaration[1][@Name = 'readRecovered'][../../@CanonicalName = 'com.eonmux.cadetcoder.ai.parsing.ResponseParsingEngine'] |
+                <!-- GrepSearch#searchOne: one file of a search: a file that breaks the reader is reported as not searched, and the walk goes on. -->
+                ancestor::MethodDeclaration[1][@Name = 'searchOne'][../../@CanonicalName = 'com.eonmux.cadetcoder.commands.GrepSearch'] |
+                <!-- GlobExpansion#expandGlob: one pattern of a batch: a pattern whose expansion breaks is logged and matches nothing, and the batch goes on. -->
+                ancestor::MethodDeclaration[1][@Name = 'expandGlob'][../../@CanonicalName = 'com.eonmux.cadetcoder.commands.GlobExpansion'] |
+                <!-- MultiReadBatch#readReportingFailure: one file of a batch read: a read that breaks is logged and reported for that file, and the batch goes on. -->
+                ancestor::MethodDeclaration[1][@Name = 'readReportingFailure'][../../@CanonicalName = 'com.eonmux.cadetcoder.commands.MultiReadBatch'] |
+                <!-- LoopPasses#reportingFailure: one pass of a loop: a pass that fails unexpectedly is logged and reported by the FailureReporter, and the next pass runs. -->
+                ancestor::MethodDeclaration[1][@Name = 'reportingFailure'][../../@CanonicalName = 'com.eonmux.cadetcoder.commands.LoopPasses'] |
+                <!-- AgentActions#fromDelimitedBlock: one reading of an untrusted reply: a block the parser breaks on is logged, and the line scan reads the reply instead. -->
+                ancestor::MethodDeclaration[1][@Name = 'fromDelimitedBlock'][../../@CanonicalName = 'com.eonmux.cadetcoder.commands.AgentActions'] |
+                <!-- ActionPaths#trackFoundFiles: optional bookkeeping after an action ran: tracking that fails is logged, and the action is not reported as failed. -->
+                ancestor::MethodDeclaration[1][@Name = 'trackFoundFiles'][../../@CanonicalName = 'com.eonmux.cadetcoder.commands.ActionPaths'] |
+                <!-- ActionRecovery#mended: an optional repair of a failed action, worked out from untrusted text: a mending that breaks is logged, and the action's own failure stands. -->
+                ancestor::MethodDeclaration[1][@Name = 'mended'][../../@CanonicalName = 'com.eonmux.cadetcoder.commands.ActionRecovery'] |
+                <!-- FileBlocks#allowedToWrite: a gate that fails closed for one file of an edit: a decision that cannot be reached is logged and refuses that file, and the other files are still written and saved. -->
+                ancestor::MethodDeclaration[1][@Name = 'allowedToWrite'][../../@CanonicalName = 'com.eonmux.cadetcoder.commands.FileBlocks'] |
+                <!-- ShellTerminal#write: an optional route for a copy: a terminal that cannot take the sequence is logged, and the copy still goes to the machine's clipboard. -->
+                ancestor::MethodDeclaration[1][@Name = 'write'][../../@CanonicalName = 'com.eonmux.cadetcoder.commands.ShellTerminal'] |
+                <!-- ContextEngine#reindexOne: one file of a reindex: a file that breaks the indexer is logged and counted as unreadable, and the reindex goes on. -->
+                ancestor::MethodDeclaration[1][@Name = 'reindexOne'][../../@CanonicalName = 'com.eonmux.cadetcoder.context.ContextEngine'] |
+                <!-- ContextEngine#noteUnreadable: one file of a reindex: a file that cannot be recorded either is logged and left out, and the reindex goes on. -->
+                ancestor::MethodDeclaration[1][@Name = 'noteUnreadable'][../../@CanonicalName = 'com.eonmux.cadetcoder.context.ContextEngine'] |
+                <!-- SearchIndex#openDiscardingIfUnreadable: the recovery of a derived cache: an index that cannot be opened is logged, discarded and rebuilt, unless another process holds it. -->
+                ancestor::MethodDeclaration[1][@Name = 'openDiscardingIfUnreadable'][../../@CanonicalName = 'com.eonmux.cadetcoder.context.SearchIndex']
                 </value>
             </property>
         </properties>

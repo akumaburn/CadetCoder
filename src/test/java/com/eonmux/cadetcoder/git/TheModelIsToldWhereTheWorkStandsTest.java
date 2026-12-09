@@ -127,6 +127,22 @@ public class TheModelIsToldWhereTheWorkStandsTest {
         }
     }
 
+    /**
+     * A commit object missing from the store fails inside the history walk's iterator, as an
+     * unchecked exception; the prompt is still sent, without the block.
+     */
+    @Test
+    public void ahistoryThatCannotBeWalkedIsLeftOutRatherThanFailingThePrompt() throws Exception {
+        try (Git git = repositoryWith("oldest", "newest")) {
+            String parent = git.log().call().iterator().next().getParent(0).getName();
+            Path   object = project.toPath().resolve(".git/objects")
+                                   .resolve(parent.substring(0, 2)).resolve(parent.substring(2));
+            Files.delete(object);
+
+            assertThat(RepositoryContext.render(asked(false, true, 10), project)).isEmpty();
+        }
+    }
+
     @Test
     public void ahistoryBoundOfZeroCarriesNoCommits() throws Exception {
         try (Git ignored = repositoryWith("the work so far")) {

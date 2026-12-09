@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.error.FailureReporter;
 import com.eonmux.cadetcoder.jobs.BackgroundWork;
 import com.eonmux.cadetcoder.session.ResumePoint;
 import com.eonmux.cadetcoder.session.SessionStore;
@@ -81,18 +82,22 @@ public class LoopCommand extends LoggingCommandSupport
     private final Supplier<SessionStore> sessions;
     /** The session's jobs and timers, which a point saved where the loop stopped records. */
     private final BackgroundWork         background;
+    /** Reports a pass that failed unexpectedly, as the registry reports a command. */
+    private final FailureReporter        failures;
 
     /**
      * @param chats      makes the conversation each pass runs in, dispatching through the registry
      *                   that holds this command
      * @param sessions   the run's session, which an interrupted loop saves where it stopped into
      * @param background the session's jobs and timers, which that point records
+     * @param failures   reports a pass that failed unexpectedly, as the registry reports a command
      */
     public LoopCommand(Supplier<ChatCommand> chats, Supplier<SessionStore> sessions,
-                       BackgroundWork background) {
+                       BackgroundWork background, FailureReporter failures) {
         this.chats      = Objects.requireNonNull(chats, "chats");
         this.sessions   = Objects.requireNonNull(sessions, "sessions");
         this.background = Objects.requireNonNull(background, "background");
+        this.failures   = Objects.requireNonNull(failures, "failures");
     }
 
     @Override
@@ -125,6 +130,11 @@ public class LoopCommand extends LoggingCommandSupport
     /** @return a new conversation for one pass, dispatching through this command's registry */
     ChatCommand newPassChat() {
         return chats.get();
+    }
+
+    /** @return what reports a pass that failed unexpectedly, as the registry reports a command */
+    FailureReporter failures() {
+        return failures;
     }
 
     /** @return whether what the last iteration said is put to the next one */

@@ -1,5 +1,7 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
+import com.eonmux.cadetcoder.util.FailureReason;
+
 import java.util.List;
 import java.util.Map;
 
@@ -53,19 +55,19 @@ final class UnparseableReply {
 
     /**
      * The report for a parse that failed unexpectedly. Reports a FORMAT error (the turn can be
-     * retried with a format correction) and surfaces the underlying exception so the cause is
-     * visible in logs and diagnostics rather than being swallowed.
+     * retried with a format correction) carrying the failure's reason. The report is read by the
+     * model and the person, so it names the reason and not the Java type; the type and the stack
+     * trace are in the debug log, which the caller writes.
      *
      * @param aiResponse the reply
      * @param startTime  when the parse began, in epoch milliseconds
      * @param cause      the failure
-     * @return a FORMAT error naming the failure
+     * @return a FORMAT error giving the failure's reason
      */
     static ParsedResponse failedUnexpectedly(String aiResponse, long startTime, Throwable cause) {
         return new ParsedResponse.Builder(ParsedResponse.ParseResult.FORMAT_ERROR,
                                         ParsedResponse.ParsingStrategy.JSON_SCHEMA, aiResponse)
-            .addError("Parsing failed unexpectedly: " + cause.getClass().getSimpleName()
-                      + (cause.getMessage() != null ? ": " + cause.getMessage() : ""))
+            .addError("Parsing failed unexpectedly: " + FailureReason.of(cause))
             .addError("Unable to extract actionable content from AI response")
             .setProcessingTime(System.currentTimeMillis() - startTime)
             .build();

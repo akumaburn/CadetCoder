@@ -1,10 +1,12 @@
 package com.eonmux.cadetcoder.commands;
 
 import com.eonmux.cadetcoder.context.FilePathResolver;
+import com.eonmux.cadetcoder.logging.DebugLogger;
 import com.eonmux.cadetcoder.security.WritePathPolicy;
 import com.eonmux.cadetcoder.session.SessionStore;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.util.AtomicFileWrite;
+import com.eonmux.cadetcoder.util.FailureReason;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -139,6 +141,10 @@ final class FileBlocks {
     /**
      * Asks the write policy about a file, and says why when it refuses.
      *
+     * <p>A gate that fails closed, for one file of the reply: a decision that cannot be reached --
+     * the person could not be asked, the grants could not be read -- is logged and refuses that
+     * file, and the other blocks are still applied and saved.</p>
+     *
      * @param filePath the file about to be written; {@code null} is never allowed
      * @return the same file when it may be written, empty otherwise
      */
@@ -155,6 +161,12 @@ final class FileBlocks {
             return Optional.of(filePath);
         } catch (InvalidPathException e) {
             OutputFormatter.printError("Invalid file path: " + filePath);
+            return Optional.empty();
+        } catch (RuntimeException e) {
+            DebugLogger.getInstance().warn("FileBlocks",
+                    "Whether " + filePath + " may be written could not be decided", e);
+            OutputFormatter.printError("Not writing " + filePath + ": whether it may be written "
+                                       + "could not be decided (" + FailureReason.of(e) + ").");
             return Optional.empty();
         }
     }

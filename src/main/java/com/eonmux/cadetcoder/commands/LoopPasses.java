@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.logging.DebugLogger;
 import com.eonmux.cadetcoder.resume.ResumeScope;
 import com.eonmux.cadetcoder.session.ResumePoint;
 import com.eonmux.cadetcoder.ui.OutputCapture;
@@ -219,9 +220,28 @@ final class LoopPasses {
         int iterations = LoopPass.inPass(at.pass(), at.of(), at.before(),
                 () -> OutputCapture.collectAlongside(
                         said::add,
-                        () -> exitCode[0] = runs.applyAsInt(passChat())));
+                        () -> exitCode[0] = reportingFailure(at, runs)));
         return new Pass(tailOf(said), exitCode[0] == ExitCode.UNREACHABLE,
                         exitCode[0] == ExitCode.INTERRUPTED, iterations);
+    }
+
+    /**
+     * Runs one pass's conversation, which costs only that pass when it fails.
+     *
+     * <p>A pass runs its conversation directly rather than through the registry, so this is the
+     * boundary the registry would otherwise be: a failure no part of the pass handled is logged and
+     * reported the way the registry reports a command's, the pass ends with exit code 1, and the
+     * loop goes on to its next pass.</p>
+     */
+    private int reportingFailure(PassPosition at, ToIntFunction<ChatCommand> runs) {
+        try {
+            return runs.applyAsInt(passChat());
+        } catch (RuntimeException e) {
+            DebugLogger.getInstance().error("LoopPasses",
+                    "Pass " + at.pass() + " of " + at.of() + " failed", e);
+            loop.failures().handleException(e);
+            return 1;
+        }
     }
 
     /**

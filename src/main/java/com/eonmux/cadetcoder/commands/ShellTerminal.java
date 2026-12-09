@@ -2,6 +2,7 @@ package com.eonmux.cadetcoder.commands;
 
 import com.eonmux.cadetcoder.logging.CadetLogger;
 import com.eonmux.cadetcoder.ui.Clipboard;
+import com.eonmux.cadetcoder.util.FailureReason;
 
 import dev.tamboui.terminal.Backend;
 
@@ -58,21 +59,25 @@ final class ShellTerminal {
         clipboard.systemCopy(text);
     }
 
-    /** Writes sequences to the terminal, if there is one and it will take them. */
+    /**
+     * Writes sequences to the terminal, if there is one and it will take them.
+     *
+     * <p>Best effort: the copy also goes to the machine's own clipboard, so a terminal that rejects
+     * the sequence, or a UI that is closing as it is asked for its backend, costs only this route,
+     * and there is no answer to read back that would say whether it worked.</p>
+     */
     private void write(List<String> sequences) {
-        Backend target = backend == null ? null : backend.get();
-        if (target == null) {
-            return;
-        }
         try {
+            Backend target = backend == null ? null : backend.get();
+            if (target == null) {
+                return;
+            }
             for (String sequence : sequences) {
                 target.writeRaw(sequence);
             }
             target.flush();
-        } catch (IOException rejected) {
-            // Best effort: a terminal that rejects the sequence simply does not change behaviour,
-            // and there is no answer to read back that would say whether it did.
-            LOG.debug("The terminal did not take an escape sequence: " + rejected.getMessage());
+        } catch (IOException | RuntimeException rejected) {
+            LOG.debug("The terminal did not take an escape sequence: " + FailureReason.of(rejected));
         }
     }
 }

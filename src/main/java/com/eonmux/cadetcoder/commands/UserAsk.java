@@ -1,10 +1,12 @@
 package com.eonmux.cadetcoder.commands;
 
 import com.eonmux.cadetcoder.ai.StandInAnswer;
+import com.eonmux.cadetcoder.logging.DebugLogger;
 import com.eonmux.cadetcoder.ui.OutputCapture;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.ui.OutputRouter;
 import com.eonmux.cadetcoder.ui.UnifiedOutput;
+import com.eonmux.cadetcoder.util.FailureReason;
 import java.io.IOError;
 
 import java.util.Optional;
@@ -129,8 +131,9 @@ final class UserAsk {
     /**
      * Asks the question, or answers it in the user's absence.
      *
-     * <p>A console or input line that cannot be read does not end the run: the answer used in its
-     * place is the one given when nobody can be asked, which declines any confirmation.</p>
+     * <p>A question that cannot be asked or answered -- a console or input line that cannot be
+     * read, or a failure while showing it -- does not end the run: it is logged, and the answer used
+     * in its place is the one given when nobody can be asked, which declines any confirmation.</p>
      *
      * @param prompt the question
      * @param output the step's output, shown as context
@@ -141,9 +144,9 @@ final class UserAsk {
         Optional<String> answer;
         try {
             answer = askOrAnswerInAbsence(prompt, output);
-        } catch (IllegalStateException | IOError e) {
-            // The console or the shell's input line could not be read.
-            OutputFormatter.printWarning("Error getting user input: " + e.getMessage());
+        } catch (RuntimeException | IOError e) {
+            DebugLogger.getInstance().warn("UserAsk", "A question could not be asked", e);
+            OutputFormatter.printWarning("Error getting user input: " + FailureReason.of(e));
             return getDefaultUserInput(prompt, output);
         }
         // An explicit user cancellation must abort the current step rather than be replaced by a

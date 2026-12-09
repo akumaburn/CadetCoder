@@ -5,17 +5,22 @@ import com.eonmux.cadetcoder.security.SecurityValidator;
 import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import com.eonmux.cadetcoder.util.ProjectTreeWalk;
+import com.eonmux.cadetcoder.util.TextFiles;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
+import org.mockito.MockedStatic;
 
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mockStatic;
 
 /**
  * Behaviour of the batch reader.
@@ -95,6 +100,46 @@ public class MultiReadCommandTest {
                 .isEqualTo(0);
         assertThat(output).contains("AAA").contains("CCC");
         assertThat(output).contains("could not be read");
+    }
+
+    /** Whatever stops one file being read is reported in its place, and the rest are still read. */
+    @Test
+    public void aFileThatBreaksTheReadIsReportedAndTheBatchGoesOn() throws Exception {
+        write("a.txt", "AAA\n");
+        write("b.txt", "BBB\n");
+        write("c.txt", "CCC\n");
+        int exitCode;
+        try (MockedStatic<TextFiles> files = mockStatic(TextFiles.class, CALLS_REAL_METHODS)) {
+            files.when(() -> TextFiles.isTextFile(argThat(path -> path != null
+                                                     && path.getFileName().toString().equals("b.txt"))))
+                 .thenThrow(new IllegalStateException("the file changed while it was read"));
+
+            exitCode = command.execute(new String[] {"a.txt", "b.txt", "c.txt"});
+        }
+
+        String output = outputCapture.getAllOutput();
+        assertThat(exitCode).isEqualTo(0);
+        assertThat(output).contains("AAA").contains("CCC");
+        assertThat(output).contains("Failed to read b.txt: the file changed while it was read");
+    }
+
+    /** A glob whose expansion breaks counts as matching nothing; the other arguments are read. */
+    @Test
+    public void aGlobWhoseExpansionBreaksMatchesNothingAndTheBatchGoesOn() throws Exception {
+        write("a.txt", "AAA\n");
+        write("src/A.java", "class A {}\n");
+        int exitCode;
+        try (MockedStatic<GlobExpansion> globs = mockStatic(GlobExpansion.class, CALLS_REAL_METHODS)) {
+            globs.when(() -> GlobExpansion.literalPrefix("src/*.java"))
+                 .thenThrow(new IllegalStateException("the pattern cannot be walked"));
+
+            exitCode = command.execute(new String[] {"a.txt", "src/*.java"});
+        }
+
+        String output = outputCapture.getAllOutput();
+        assertThat(exitCode).isEqualTo(0);
+        assertThat(output).contains("AAA").doesNotContain("class A");
+        assertThat(output).contains("No files matched: src/*.java");
     }
 
     @Test

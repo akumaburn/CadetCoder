@@ -85,13 +85,20 @@ public final class Ledger {
         }
     }
 
+    /** Reads one line back as a transition; a line that is not one is named in the failure. */
     private Transition read(String line, int number) {
+        Object parsed;
         try {
-            if (!(Json.parse(line) instanceof Map<?, ?> record)) {
-                throw new LedgerException("ledger line " + number + " is not a record");
-            }
-            return Transition.fromValue(record);
+            parsed = Json.parse(line);
         } catch (IllegalArgumentException e) {
+            throw new LedgerException("ledger line " + number + " is not a record: " + e.getMessage(), e);
+        }
+        if (!(parsed instanceof Map<?, ?> record)) {
+            throw new LedgerException("ledger line " + number + " is not a record");
+        }
+        try {
+            return Transition.fromValue(record);
+        } catch (LedgerException | IllegalArgumentException e) {
             throw new LedgerException("ledger line " + number + " is not a record: " + e.getMessage(), e);
         }
     }

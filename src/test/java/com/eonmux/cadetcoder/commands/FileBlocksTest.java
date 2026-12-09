@@ -16,6 +16,10 @@ import java.nio.file.Path;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.spy;
 
 /**
  * The file blocks of an {@code edit} reply, written to the project.
@@ -97,6 +101,31 @@ public class FileBlocksTest {
         assertThat(written).containsExactly("docs/guide/Intro.md");
         Path created = project.getRoot().toPath().resolve("docs/guide/Intro.md");
         assertThat(Files.readString(created, StandardCharsets.UTF_8)).isEqualTo("# Intro");
+    }
+
+    /**
+     * A file whose permission cannot be decided is not written, and the other blocks of the reply
+     * are still applied: the edit is never left half-done with nothing saved.
+     */
+    @Test
+    public void aFileWhosePermissionCannotBeDecidedIsSkippedAndTheRestAreWritten() throws IOException {
+        TestServices services = TestServices.create();
+        FileQuestion question = spy(new FileQuestion(services.services().safeguards()));
+        doThrow(new IllegalStateException("the grants could not be read"))
+                .when(question).decideWrite(eq("edit"),
+                        argThat(path -> path != null && path.getFileName().toString().equals("Broken.txt")));
+        FileBlocks guarded = new FileBlocks(services.tasks().resolver(), question,
+                                            services.services().session(), services.reads());
+        Path broken = fileSaying("Broken.txt", "old\n");
+        Path kept   = fileSaying("Kept.txt", "old\n");
+
+        List<String> written = guarded.applyAll("File: Broken.txt\n```\nnew\n```\n\n"
+                                                + "File: Kept.txt\n```\nnew\n```");
+
+        assertThat(written).containsExactly("Kept.txt");
+        assertThat(Files.readString(broken, StandardCharsets.UTF_8)).isEqualTo("old\n");
+        assertThat(Files.readString(kept, StandardCharsets.UTF_8)).isEqualTo("new");
+        assertThat(output.getAllOutput()).contains("the grants could not be read");
     }
 
     private Path fileSaying(String name, String text) throws IOException {
