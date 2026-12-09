@@ -36,7 +36,6 @@ import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.nio.file.attribute.FileTime;
 import java.time.Clock;
 import java.util.Set;
@@ -72,7 +71,7 @@ public final class TestServices {
 
     /**
      * New services, as a run of the program starts with them, over a new configuration directory
-     * under the test home directory the build sets.
+     * under {@code configurations/} in the {@link TestHome test home}.
      *
      * @return the services
      */
@@ -81,8 +80,8 @@ public final class TestServices {
     }
 
     /**
-     * New services that read the surroundings given, over a new configuration directory under the
-     * test home directory the build sets.
+     * New services that read the surroundings given, over a new configuration directory under
+     * {@code configurations/} in the {@link TestHome test home}.
      *
      * @param surroundings the time, the releases and the search service the services read
      * @return the services
@@ -92,8 +91,8 @@ public final class TestServices {
     }
 
     /**
-     * New services that read {@code clock}, over a new configuration directory under the test home
-     * directory the build sets.
+     * New services that read {@code clock}, over a new configuration directory under {@code configurations/} in the
+     * {@link TestHome test home}.
      *
      * @param clock the time the services read
      * @return the services
@@ -117,7 +116,7 @@ public final class TestServices {
 
     /**
      * New services whose requests to the model are answered by {@code model}, over a new
-     * configuration directory under the test home directory the build sets.
+     * configuration directory under {@code configurations/} in the {@link TestHome test home}.
      *
      * @param model who answers every request the services put to a model
      * @return the services
@@ -142,10 +141,10 @@ public final class TestServices {
     }
 
     private static Path newDirectory() {
-        Path testHome = Paths.get(System.getProperty("user.home"));
+        Path configurations = TestHome.directory().resolve("configurations");
         try {
-            Files.createDirectories(testHome);
-            return Files.createTempDirectory(testHome, "cadet-");
+            Files.createDirectories(configurations);
+            return Files.createTempDirectory(configurations, "cadet-");
         } catch (IOException unwritable) {
             throw new UncheckedIOException(unwritable);
         }

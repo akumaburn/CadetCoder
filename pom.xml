@@ -306,8 +306,13 @@ printf 'build.repo=%s\n' "$repo";
 
                         Set here rather than per-test so that no test, and nothing a test starts,
                         can reach the real directory, whatever it resolves its paths from.
+
+                        A -Duser.home on the Maven command line overrides the user.home set here.
+                        The TestHome listener therefore sets user.home again from cadet.test.home
+                        before the first test class loads.
                     -->
                     <systemPropertyVariables>
+                        <cadet.test.home>${project.build.directory}/test-home</cadet.test.home>
                         <user.home>${project.build.directory}/test-home</user.home>
                     </systemPropertyVariables>
                     <excludes>
