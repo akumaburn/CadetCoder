@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.net;
 
 import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.test.TestOutputCapture;
 import com.eonmux.cadetcoder.testing.TestClock;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.After;
@@ -17,6 +18,7 @@ import java.time.Duration;
 import java.util.*;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.times;
@@ -235,6 +237,29 @@ public class LlamaServerBackendTest {
                 .hasMessageContaining("Provider 'llama-server' returned a server error (HTTP 503)")
                 .hasMessageContaining("try again later");
         verify(mockHttpClient, times(3)).sendAsync(any(HttpRequest.class), any());
+    }
+
+    @Test
+    public void complete_WithJsonNullBody_IsAnnouncedAsAProtocolFailure() throws Exception {
+        when(mockPromptData.getUserPrompt()).thenReturn("Test");
+        when(mockResponse.statusCode()).thenReturn(200);
+        when(mockResponse.body()).thenReturn("null");
+        when(mockHttpClient.sendAsync(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenReturn(CompletableFuture.completedFuture(mockResponse));
+        TestOutputCapture output = new TestOutputCapture();
+        output.startCapture();
+
+        Throwable thrown;
+        try {
+            thrown = catchThrowable(
+                    () -> llamaServerBackend.complete(mockPromptData, new HashMap<>()));
+        } finally {
+            output.stopCapture();
+        }
+
+        assertThat(thrown).isInstanceOf(LLMProtocolException.class)
+                          .hasMessageContaining("the body is empty or JSON null");
+        assertThat(output.getAllOutput()).contains("LlamaServerBackend:").contains("JSON null");
     }
 
     @Test

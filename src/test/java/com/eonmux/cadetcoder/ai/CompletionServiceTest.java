@@ -334,7 +334,7 @@ public class CompletionServiceTest {
     private ModelChoice selectingFrom(AIClientFactory clients) {
         AiConfig ai       = services.settings().getAi();
         ClientSettings         settings = new ClientSettings(
-                ai, services.settings().getUi(), services.services().baseDir(),
+                ai, services.settings().getUi(), services.services()::baseDir,
                 () -> services.session().getCurrentSessionId());
         RequestShaping         shaping  = new RequestShaping(
                 new ChatTemplateRegistry(), new ImageChannel(services.directory().catalog()),

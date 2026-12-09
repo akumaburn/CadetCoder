@@ -304,8 +304,10 @@ public final class ProviderConnector {
      * This connector, sending the id of the conversation its requests belong to under each of its
      * session headers; see {@link #withSessionHeaders(List)}.
      *
-     * <p>The id is read each time a backend is built or a listing is asked for, so a request made
-     * after the person started a new session names the new one.</p>
+     * <p>The id is read each time a backend is built or a listing is asked for. A backend keeps the
+     * id it was built with for every request it sends, so its completions name the session that
+     * was current when it was built until the client is chosen again; a listing asked for after
+     * the person started a new session names the new one.</p>
      *
      * @param id the id of the run's session
      * @return a copy of this connector in that session

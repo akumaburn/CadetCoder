@@ -54,6 +54,8 @@ class AquestionInAmodelsStepIsPutToTheModelTest {
     /** The model questions are put to: one that declines, unless a test says otherwise. */
     private StubbedProvider   model;
     private Path              file;
+    /** The services the command under test was last built over. */
+    private TestServices      services;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -96,9 +98,17 @@ class AquestionInAmodelsStepIsPutToTheModelTest {
      * question is the subject here.</p>
      */
     private TestServices servicesThatReadTheFile() {
-        TestServices services = TestServices.answeredBy(model);
+        services = TestServices.answeredBy(model);
         services.reads().sawContents(file);
         return services;
+    }
+
+    /**
+     * The session's conversation, which the model's answer for the person stays out of: it is an
+     * answer to a command's question, not a turn of the conversation.
+     */
+    private List<String> conversation() {
+        return services.session().getConversationHistory();
     }
 
     private int editByTheModel() {
@@ -119,6 +129,8 @@ class AquestionInAmodelsStepIsPutToTheModelTest {
                 .contains("Answered by the model")
                 .doesNotContain("Applying without confirmation")
                 .doesNotContain("declining confirmation");
+        assertThat(model.asked()).hasSize(1);
+        assertThat(conversation()).isEmpty();
     }
 
     @Test
@@ -138,6 +150,7 @@ class AquestionInAmodelsStepIsPutToTheModelTest {
                 .contains("-" + longLine)
                 .contains("+value = 45")
                 .doesNotContain("...");
+        assertThat(conversation()).isEmpty();
     }
 
     @Test
@@ -239,6 +252,7 @@ class AquestionInAmodelsStepIsPutToTheModelTest {
         assertThat(transcript).anySatisfy(line -> assertThat(line).contains("Answered by the model"));
         assertThat(model.asked()).hasSize(1);
         assertThat(model.lastUserPrompt()).contains(file.toString());
+        assertThat(conversation()).isEmpty();
     }
 
     @Test

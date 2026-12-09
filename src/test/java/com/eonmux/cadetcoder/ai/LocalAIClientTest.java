@@ -76,7 +76,7 @@ public class LocalAIClientTest {
     private LocalAIClient localClient(AiConfig ai) {
         RequestShaping shaping = new RequestShaping(
                 new ChatTemplateRegistry(),
-                new ImageChannel(new ModelCatalog(baseDir, new ProviderRegistry(),
+                new ImageChannel(new ModelCatalog(() -> baseDir, new ProviderRegistry(),
                                                   TestClock.standing())),
                 WireKnowledge.none());
         return new LocalAIClient(ai, new UiConfig(), shaping, BackendLink.shared(TestClock.standing()));

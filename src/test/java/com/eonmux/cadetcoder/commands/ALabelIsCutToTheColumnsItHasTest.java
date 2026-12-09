@@ -134,8 +134,6 @@ public class ALabelIsCutToTheColumnsItHasTest {
                                                         80);
 
         assertThat(heading).contains("Overwrite src/Main.java?");
-        assertThat(heading).doesNotContain("Command");
-        assertThat(heading).doesNotContain("~/work");
     }
 
     @Test

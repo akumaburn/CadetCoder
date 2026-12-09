@@ -36,7 +36,7 @@ public final class AgentStandIns {
                                                             conversation.session(),
                                                             conversation.clock(),
                                                             conversation.ticker()),
-                                   settings.world(), settings.baseDir(), settings.project());
+                                   settings.world(), settings.project());
     }
 
     /**
@@ -48,7 +48,7 @@ public final class AgentStandIns {
      */
     public static HarnessSettings searching(HarnessSettings settings, ContextEngine index) {
         ProjectKnowledge project = settings.project();
-        return new HarnessSettings(settings.conversation(), settings.world(), settings.baseDir(),
+        return new HarnessSettings(settings.conversation(), settings.world(),
                                    new ProjectKnowledge(project.context(), project.repository(),
                                                         () -> index));
     }

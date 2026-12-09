@@ -382,6 +382,20 @@ public class LSCommandTest {
     }
 
     @Test
+    public void testLS_MissingBareJavaFileIsReportedAsMissingNotAsAPlaceholder() {
+        String missing = "NoFileIsCalledThis.java";
+        assertThat(Files.exists(Path.of(missing))).as("the file must really be missing").isFalse();
+
+        int exitCode = ls(new Configuration()).execute(new String[] {missing});
+
+        assertThat(exitCode).isEqualTo(1);
+        String output = outputCapture.getAllOutput();
+        assertThat(output).contains("Path does not exist: " + missing)
+                          .contains("Check if the path exists or try using a different path")
+                          .doesNotContainIgnoringCase("placeholder");
+    }
+
+    @Test
     public void testLS_ExistingDirectoryIsNotTreatedAsPlaceholder() throws Exception {
         // ls-3: an existing directory must be listed verbatim, never reclassified as a
         // placeholder and silently rewritten to a different filesystem location.

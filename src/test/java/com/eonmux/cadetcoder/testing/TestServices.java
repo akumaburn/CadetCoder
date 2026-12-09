@@ -335,7 +335,7 @@ public final class TestServices {
 
     /** @return the settings an agent run is held to, as the commands are given them */
     public HarnessSettings harness() {
-        return new HarnessSettings(conversation(), actionRules(), services.baseDir(), project());
+        return new HarnessSettings(conversation(), actionRules(), project());
     }
 
     /** @return a new {@code agent} command, acting through {@link #registry()} */

@@ -360,6 +360,22 @@ public class GrepCommandTest {
     }
 
     /**
+     * A bare Java file name that is not there is a missing path, not a placeholder: grep says to
+     * check the path, and says nothing about placeholders.
+     */
+    @Test
+    public void testGrep_MissingBareJavaFileIsReportedAsMissingNotAsAPlaceholder() {
+        String missing = "NoFileIsCalledThis.java";
+        assertThat(Files.exists(Path.of(missing))).as("the file must really be missing").isFalse();
+
+        grepCommand.execute(new String[] {"foo", "-p", missing});
+
+        assertThat(outputCapture.getAllOutput()).contains("Search path does not exist: " + missing)
+                          .contains("Check if the path exists or try using a different path")
+                          .doesNotContainIgnoringCase("placeholder");
+    }
+
+    /**
      * grep-3: -i now means ignore-case (conventional grep), no longer --include.
      */
     @Test

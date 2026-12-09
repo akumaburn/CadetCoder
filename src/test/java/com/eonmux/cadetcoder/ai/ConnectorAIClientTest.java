@@ -74,7 +74,7 @@ public class ConnectorAIClientTest {
         ConnectorAIClient client = new ConnectorAIClient(
                 connector, "deepseek-v4-flash",
                 connector.createBackend("deepseek-v4-flash", "key", Map.of()),
-                new ImageChannel(new ModelCatalog(baseDir.getRoot().toPath(), new ProviderRegistry(),
+                new ImageChannel(new ModelCatalog(baseDir.getRoot()::toPath, new ProviderRegistry(),
                                                   TestClock.standing())));
 
         assertThatThrownBy(() -> client.complete(new PromptData("sys", "hi"), new HashMap<>()))

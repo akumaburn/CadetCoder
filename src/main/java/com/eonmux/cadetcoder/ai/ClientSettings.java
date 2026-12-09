@@ -17,11 +17,12 @@ import java.util.function.Supplier;
  *
  * @param ai        the AI settings, which name the provider, the model and their credentials
  * @param ui        the interface settings, whose verbosity says whether requests are traced
- * @param baseDir   the base directory, which holds a Copilot login
+ * @param baseDir   the base directory, read when a client is built, which holds a Copilot login;
+ *                  read then rather than once because a setting can move it during a session
  * @param sessionId the id of the run's session, read when asked, which a gateway that routes by
  *                  conversation is sent
  */
-public record ClientSettings(AiConfig ai, UiConfig ui, Path baseDir,
+public record ClientSettings(AiConfig ai, UiConfig ui, Supplier<Path> baseDir,
                              Supplier<String> sessionId) {
 
     /**

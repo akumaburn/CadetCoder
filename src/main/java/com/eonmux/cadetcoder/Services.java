@@ -173,12 +173,14 @@ public final class Services {
     }
 
     /**
-     * The services that talk to the model, over the base directory the command line settled on.
+     * The services that talk to the model. The prompt templates are read from the base directory
+     * the command line settled on; the model catalogue and the Copilot login follow the base
+     * directory as the settings name it when they are read.
      *
      * @return the services, each new
      */
     private ModelServices modelServices() {
-        ModelCatalog         catalog     = new ModelCatalog(baseDir(), providers, clock());
+        ModelCatalog         catalog     = new ModelCatalog(this::baseDir, providers, clock());
         ContextWindow        windows     = new ContextWindow(catalog);
         OutputWindow         output      = new OutputWindow(catalog);
         PromptTemplateEngine prompts     = new PromptTemplateEngine(baseDir());
@@ -216,8 +218,8 @@ public final class Services {
     /** Who answers when the settings name the provider: the connector, or a legacy client. */
     private ModelChoice configuredChoice(RequestShaping shaping) {
         Configuration  settings = settings();
-        ClientSettings clients  = new ClientSettings(settings.getAi(), settings.getUi(), baseDir(),
-                                                     this::sessionId);
+        ClientSettings clients  = new ClientSettings(settings.getAi(), settings.getUi(),
+                                                     this::baseDir, this::sessionId);
         return new ClientSelection(settings.getAi(),
                                    new ConnectorClients(clients, providers, shaping, clock()),
                                    new DefaultAIClientFactory(clients, shaping, clock()));

@@ -131,7 +131,7 @@ public class AmodelCannotChangeTheUsersSetupTest {
             assertRefused("login", args, () -> new LoginCommand(providers, services.clock(), services.copilot()).execute(args));
         }
         for (String[] args : new String[][] {{"logout"}, {"signout"}}) {
-            assertRefused("copilot", args, () -> new CopilotCommand(Path.of(config.getBaseDir()), services.completions(), services.copilot()).execute(args));
+            assertRefused("copilot", args, () -> new CopilotCommand(() -> Path.of(config.getBaseDir()), services.completions(), services.copilot()).execute(args));
         }
         verify(manager, never()).saveConfig();
     }
@@ -144,7 +144,7 @@ public class AmodelCannotChangeTheUsersSetupTest {
         assertNotRefused("login", new String[] {"status"},
                 () -> new LoginCommand(providers, services.clock(), services.copilot()).execute(new String[] {"status"}));
         assertNotRefused("copilot", new String[] {"status"},
-                () -> new CopilotCommand(Path.of(config.getBaseDir()), services.completions(), services.copilot()).execute(new String[] {"status"}));
+                () -> new CopilotCommand(() -> Path.of(config.getBaseDir()), services.completions(), services.copilot()).execute(new String[] {"status"}));
         for (String[] args : new String[][] {{}, {"status"}}) {
             assertNotRefused("compact", args, () -> new CompactCommand(manager, services.model().budget()).execute(args));
         }

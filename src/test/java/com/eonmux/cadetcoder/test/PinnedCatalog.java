@@ -48,7 +48,7 @@ public final class PinnedCatalog {
         // The catalog's clock stands at the moment the entries were written, so they are fresh.
         try {
             Instant written = Files.getLastModifiedTime(copyUnder(baseDir)).toInstant();
-            return new ModelCatalog(baseDir, new ProviderRegistry(), TestClock.at(written));
+            return new ModelCatalog(() -> baseDir, new ProviderRegistry(), TestClock.at(written));
         } catch (IOException unreadable) {
             throw new UncheckedIOException(unreadable);
         }
