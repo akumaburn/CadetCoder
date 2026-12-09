@@ -76,7 +76,7 @@ public class ChatCommandTest {
     private ModelChoice theProgramsSelection() {
         AiConfig ai       = services.settings().getAi();
         ClientSettings         settings = new ClientSettings(
-                ai, services.settings().getUi(), services.services().baseDir(),
+                ai, services.settings().getUi(), services.services()::baseDir,
                 () -> services.session().getCurrentSessionId());
         RequestShaping         shaping  = new RequestShaping(
                 new ChatTemplateRegistry(), new ImageChannel(services.directory().catalog()),
@@ -258,25 +258,25 @@ public class ChatCommandTest {
     }
 
     /**
-     * Finding 37: executeActionWithCapture must operate on a DEFENSIVE COPY of the parsed action's
-     * arguments. For an "agent" action it joins all arguments into a single task string; previously
-     * this overwrote the shared AIAction.arguments in place, so the loop-detection signature computed
-     * from the same object diverged from the parsed action. The parsed action must be left untouched.
+     * An agent action proposed inside a chat run is refused rather than dispatched: it would start
+     * a second model loop inside the first. The model is told why, nothing reaches the registry,
+     * and the action it proposed keeps its arguments, which the loop guard recognises repetition
+     * by.
      */
     @Test
-    public void testExecuteActionWithCapture_doesNotMutateParsedAgentAction() throws Exception {
+    public void anAgentActionInsideAChatIsRefusedAndNeverDispatched() {
         ChatCommand cmd = services.command(ChatCommand.class);
 
-        // A mocked registry so no real command runs; the agent-arg join happens before this call.
+        // A mocked registry, so a dispatch that should not happen is seen.
         CommandRegistry mockRegistry = mock(CommandRegistry.class);
-        when(mockRegistry.executeCommand(any(), any())).thenReturn(0);
 
-        // Build an agent action with multiple arguments.
         AIAction action = new AIAction(
                 "agent", new String[] {"investigate", "the", "bug"}, "delegate to agent");
-        actionRun(cmd).run(action, new ChatContext(), mockRegistry);
+        ActionOutcome outcome = actionRun(cmd).run(action, new ChatContext(), mockRegistry);
 
-        // The parsed action is unchanged: the agent-argument join applies only to what is dispatched.
+        assertThat(outcome.success()).isFalse();
+        assertThat(outcome.output()).contains(ModelDispatch.refusalFor("agent"));
+        verify(mockRegistry, never()).executeRegistered(any(), any());
         assertThat(action.arguments()).containsExactly("investigate", "the", "bug");
     }
 

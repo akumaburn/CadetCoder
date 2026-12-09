@@ -92,12 +92,53 @@ public class OnePlaceholderPathRuleTest {
     public void everyShapeTheTwoCopiesCalledAPlaceholderStillCountsAsOne() {
         for (String shape : new String[] {"path/to/src", "src/main/java/com/example/Foo.java",
                                           "found_path/thing", "some/placeholder/dir",
-                                          "a/example.txt", "/path/to/thing", "src", "test",
-                                          "Foo.java"}) {
+                                          "a/example.txt", "/path/to/thing", "src", "test"}) {
             assertThat(PlaceholderPath.looksLikeStandIn(shape))
-                    .as("%s was a placeholder before the copies were merged and must still be", shape)
+                    .as("%s is a placeholder for grep and ls and must stay one", shape)
                     .isTrue();
         }
+    }
+
+    @Test
+    public void aBareJavaFileNameIsNoPlaceholderForTheCommandsThatSearchDirectories() {
+        assertThat(PlaceholderPath.looksLikeStandIn("Foo.java"))
+                .as("grep and ls report a missing Foo.java as missing, not as a placeholder")
+                .isFalse();
+    }
+
+    @Test
+    public void aBareJavaFileNameIsLookedForWhenItIsRead() {
+        assertThat(PlaceholderPath.resolvedFile("OnePlaceholderPathRuleTest.java", warnings::add,
+                                                treeWalk))
+                .endsWith("util/OnePlaceholderPathRuleTest.java");
+    }
+
+    @Test
+    public void aBareTestNameIsNeverLookedForAsAFile() throws IOException {
+        // A file of that name exists where the walk can see it, so a read that treated the name as
+        // a stand-in for a file would answer with this one.
+        Files.writeString(probeRoot().resolve("test"), "probe");
+        IndexingConfig seesTheBuildDirectory = new IndexingConfig();
+        seesTheBuildDirectory.setExcludePatterns(new String[0]);
+        ProjectTreeWalk everywhere = new ProjectTreeWalk(seesTheBuildDirectory);
+
+        assertThat(Files.exists(Paths.get("test"))).as("the project has no ./test to read")
+                                                    .isFalse();
+        assertThat(PlaceholderPath.resolvedFile("test", warnings::add, everywhere))
+                .isEqualTo("test");
+    }
+
+    @Test
+    public void aJavaFileIsFoundInThePackageItsPathNamesWhenTheWalkCannotSeeIt() {
+        IndexingConfig hidesTheSources = new IndexingConfig();
+        hidesTheSources.setExcludePatterns(new String[] {"src", "target"});
+        ProjectTreeWalk blind = new ProjectTreeWalk(hidesTheSources);
+
+        String asked  = "path/to/com/eonmux/cadetcoder/util/PlaceholderPath.java";
+        Path   actual = Paths.get("src/main/java/com/eonmux/cadetcoder/util/PlaceholderPath.java");
+
+        assertThat(PlaceholderPath.resolvedFile(asked, warnings::add, blind))
+                .isEqualTo(actual.toString());
     }
 
     @Test

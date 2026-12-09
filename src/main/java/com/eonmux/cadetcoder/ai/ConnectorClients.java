@@ -97,7 +97,7 @@ public final class ConnectorClients {
     private ProviderCredential credentialFor(ProviderConnector connector) {
         String providerId = connector.getId();
         if ("github-copilot".equals(providerId)) {
-            return copilotCredential(settings.baseDir(), clock);
+            return copilotCredential(settings.baseDir().get(), clock);
         }
         AiConfig ai = settings.ai();
         return ProviderCredential.fixed(CredentialResolver.resolveApiKey(

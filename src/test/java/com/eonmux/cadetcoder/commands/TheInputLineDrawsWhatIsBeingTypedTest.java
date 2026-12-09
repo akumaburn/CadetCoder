@@ -123,6 +123,7 @@ public class TheInputLineDrawsWhatIsBeingTypedTest {
         String drawn = draw(asking(typed(""), "Overwrite src/Main.java?"));
 
         assertThat(drawn).contains("Overwrite src/Main.java?");
+        assertThat(drawn).doesNotContain("Command");
         assertThat(drawn).doesNotContain("Type '/'");
     }
 

@@ -66,32 +66,38 @@ final class ActionRun {
      * @param proposed the action as the model proposed it; never modified
      * @param context  the conversation, for the files this action proves exist
      * @param registry what actually dispatches the command
-     * @return what it came to
+     * @return what it came to, naming the action as it was put to its command: with its paths
+     *         repaired, so the model is told what really ran
      */
     ActionOutcome run(AIAction proposed, ChatContext context, CommandRegistry registry) {
         AIAction action = proposed;
         try {
             ActionOutcome refusal = screened(action);
             if (refusal != null) {
-                return refusal;
+                return refusal.of(action);
             }
             action = paths.substituteFoundPaths(action, context);
-            PathCheck path = screenedPaths(action);
-            if (path.refusal() != null) {
-                return path.refusal();
-            }
-            ActionOutcome shellRefusal = screenedShellCommand(action);
-            if (shellRefusal != null) {
-                return shellRefusal;
-            }
-            action = asDispatched(action);
-            AIAction dispatched = action;
-            return path.access().running(() -> dispatch(dispatched, context, registry));
+            return checkedAndDispatched(action, context, registry).of(action);
         } catch (RuntimeException e) {
             // The boundary of one model-proposed command: whatever it throws is reported to the
             // model as a failed action rather than ending the run.
-            return failed(action, e);
+            return failed(action, e).of(action);
         }
+    }
+
+    /** Puts an action whose paths are repaired to the path and shell checks, then runs it. */
+    private ActionOutcome checkedAndDispatched(AIAction action, ChatContext context,
+                                               CommandRegistry registry) {
+        PathCheck path = screenedPaths(action);
+        if (path.refusal() != null) {
+            return path.refusal();
+        }
+        ActionOutcome shellRefusal = screenedShellCommand(action);
+        if (shellRefusal != null) {
+            return shellRefusal;
+        }
+        AIAction dispatched = asDispatched(action);
+        return path.access().running(() -> dispatch(dispatched, context, registry));
     }
 
     /**

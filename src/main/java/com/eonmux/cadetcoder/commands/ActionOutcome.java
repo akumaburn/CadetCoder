@@ -1,5 +1,7 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.ai.parsing.AIAction;
+
 /**
  * What running one action came to.
  *
@@ -16,8 +18,12 @@ package com.eonmux.cadetcoder.commands;
  * @param output       what it produced; never {@code null}
  * @param errorType    which kind of failure, from the vocabulary below; {@code null} on success
  * @param errorDetails what specifically went wrong, for recovery to read; {@code null} on success
+ * @param action       the action as it was put to its command, with its paths repaired; what the
+ *                     model is told ran. {@code null} until {@link ActionRun#run} names it, which
+ *                     it does on every outcome it returns
  */
-record ActionOutcome(boolean success, String output, String errorType, String errorDetails) {
+record ActionOutcome(boolean success, String output, String errorType, String errorDetails,
+                     AIAction action) {
 
     /** The action's arguments did not meet the command's requirements. */
     static final String VALIDATION = "validation";
@@ -44,7 +50,7 @@ record ActionOutcome(boolean success, String output, String errorType, String er
      * @return the outcome
      */
     static ActionOutcome succeeded(String output) {
-        return new ActionOutcome(true, output, null, null);
+        return new ActionOutcome(true, output, null, null, null);
     }
 
     /**
@@ -56,6 +62,16 @@ record ActionOutcome(boolean success, String output, String errorType, String er
      * @return the outcome
      */
     static ActionOutcome failed(String output, String errorType, String errorDetails) {
-        return new ActionOutcome(false, output, errorType, errorDetails);
+        return new ActionOutcome(false, output, errorType, errorDetails, null);
+    }
+
+    /**
+     * This outcome, as what came of running {@code ran}.
+     *
+     * @param ran the action as it was put to its command
+     * @return the outcome, naming it
+     */
+    ActionOutcome of(AIAction ran) {
+        return new ActionOutcome(success, output, errorType, errorDetails, ran);
     }
 }

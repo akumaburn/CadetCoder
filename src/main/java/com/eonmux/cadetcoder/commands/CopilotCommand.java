@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.function.Supplier;
 
 /**
  * Connects and disconnects GitHub Copilot through the OAuth device flow, so the
@@ -33,19 +34,24 @@ import java.util.Objects;
 @picocli.CommandLine.Command (name = "copilot", description = "Connect or disconnect GitHub Copilot (OAuth device flow)")
 public final class CopilotCommand implements CommandRegistry.Command {
 
-    /** The base directory, which holds the login. */
-    private final Path              baseDir;
+    /**
+     * The base directory, which holds the login: read at each action, because a setting can move
+     * it during a session and {@code login} reads it at each action too.
+     */
+    private final Supplier<Path>    baseDir;
     /** Told to choose its client again once the login is removed. */
     private final CompletionService completions;
     /** What the login is made with. */
     private final CopilotSignIn     signIn;
 
     /**
-     * @param baseDir     the base directory, which holds the login
+     * @param baseDir     the base directory as the settings name it when asked, which holds the
+     *                    login
      * @param completions told to choose its client again once the login is removed
      * @param signIn      what the login is made with
      */
-    public CopilotCommand(Path baseDir, CompletionService completions, CopilotSignIn signIn) {
+    public CopilotCommand(Supplier<Path> baseDir, CompletionService completions,
+                          CopilotSignIn signIn) {
         this.baseDir     = Objects.requireNonNull(baseDir, "baseDir");
         this.completions = Objects.requireNonNull(completions, "completions");
         this.signIn      = Objects.requireNonNull(signIn, "signIn");
@@ -67,7 +73,7 @@ public final class CopilotCommand implements CommandRegistry.Command {
                 return status();
             case "logout":
             case "signout":
-                return ConnectorCredentials.logOutOfCopilot(baseDir, completions);
+                return ConnectorCredentials.logOutOfCopilot(baseDir.get(), completions);
             default:
                 OutputFormatter.printError("Unknown action: " + action);
                 OutputFormatter.printInfo("Usage: " + CommandUsage.render(getUsage()));
@@ -77,7 +83,7 @@ public final class CopilotCommand implements CommandRegistry.Command {
 
     private int login() {
         try {
-            GitHubCopilotAuth.CopilotToken token = signIn.under(baseDir).login(System.out);
+            GitHubCopilotAuth.CopilotToken token = signIn.under(baseDir.get()).login(System.out);
             OutputFormatter.printSuccess("GitHub Copilot connected. Token valid until epoch "
                                          + token.expiresAt() + ".");
             OutputFormatter.printInfo("Use it with: --provider github-copilot --model <model>");
@@ -105,7 +111,7 @@ public final class CopilotCommand implements CommandRegistry.Command {
      * {@code login status}.</p>
      */
     private int status() {
-        if (GitHubCopilotAuth.hasStoredLogin(baseDir)) {
+        if (GitHubCopilotAuth.hasStoredLogin(baseDir.get())) {
             OutputFormatter.printSuccess("GitHub Copilot is authenticated.");
             return 0;
         }

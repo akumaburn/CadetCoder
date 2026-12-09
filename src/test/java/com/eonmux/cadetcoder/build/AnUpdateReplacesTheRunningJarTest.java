@@ -112,6 +112,11 @@ public class AnUpdateReplacesTheRunningJarTest {
         assertThat(jar).usingCharset(StandardCharsets.UTF_8)
                 .hasContent("the running build's bytes");
         assertThat(jar.resolveSibling("cadet-latest.jar.bak")).doesNotExist();
+        // The refused download is not left lying beside the jar.
+        try (var leftovers = Files.list(tempFolder.getRoot().toPath())) {
+            assertThat(leftovers.map(Path::getFileName).map(Path::toString))
+                    .containsOnly("cadet-latest.jar");
+        }
     }
 
     @Test

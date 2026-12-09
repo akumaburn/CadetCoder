@@ -71,7 +71,7 @@ public class APIClientTest {
 
     /** @return which images the client's endpoint can be sent, as the catalogue says */
     private ImageChannel images() {
-        return new ImageChannel(new ModelCatalog(baseDir, new ProviderRegistry(),
+        return new ImageChannel(new ModelCatalog(() -> baseDir, new ProviderRegistry(),
                                                  TestClock.standing()));
     }
 

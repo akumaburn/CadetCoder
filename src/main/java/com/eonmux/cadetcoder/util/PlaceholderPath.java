@@ -25,8 +25,15 @@ import java.util.function.Consumer;
  * is asked. {@code src} and {@code test} are on the list because tutorials use them as stand-ins,
  * but they are also real directories in most projects, and a project that has them wants them
  * searched; a project with a real {@code com/example} package wants that package read. Every
- * command asks the same {@link #looksLikeStandIn} question in the same order, so a path that one
- * command uses as written is not silently redirected by another.</p>
+ * command asks the existence question first and then the same list of example shapes, so a path
+ * that one command uses as written is not silently redirected by another.</p>
+ *
+ * <h2>Where files and directories differ</h2>
+ *
+ * <p>A bare {@code Foo.java} says which file the model means but not where it is, so {@code read}
+ * looks for it; it names no directory, so {@code grep} and {@code ls} report it as missing like any
+ * other path. {@code src} and {@code test} stand in for directories only: {@code read} never looks
+ * for a file of either name.</p>
  *
  * <p>Stateless, and safe to use from any thread.</p>
  */
@@ -43,9 +50,6 @@ public final class PlaceholderPath {
     /**
      * The directory to actually search or list.
      *
-     * <p>A stand-in that names a Java file names no directory, so it is handed back for the caller
-     * to report as missing rather than swapped for a source root.</p>
-     *
      * @param path     what was asked for, or {@code null} for the working directory
      * @param warn     where to report a search that could not be run
      * @param treeWalk what the search for a directory of the same name skips
@@ -55,7 +59,7 @@ public final class PlaceholderPath {
         if (path == null) {
             return ".";
         }
-        if (Files.exists(Paths.get(path)) || !looksLikeStandIn(path) || namesAJavaFile(path)) {
+        if (Files.exists(Paths.get(path)) || !looksLikeStandIn(path)) {
             return path;
         }
         String dirName = Paths.get(path).getFileName().toString();
@@ -69,12 +73,12 @@ public final class PlaceholderPath {
      * @param path     what was asked for
      * @param warn     where to report a search that could not be run
      * @param treeWalk what the search for a file of the same name skips
-     * @return the path as given when it exists or is no stand-in, otherwise the project's file of
-     *         that name, or the path as given when the project has none
+     * @return the path as given when it exists or is no stand-in for a file, otherwise the
+     *         project's file of that name, or the path as given when the project has none
      */
     public static String resolvedFile(String path, Consumer<String> warn, ProjectTreeWalk treeWalk) {
         Objects.requireNonNull(path, "path");
-        if (Files.exists(Paths.get(path)) || !looksLikeStandIn(path)) {
+        if (Files.exists(Paths.get(path)) || !(hasAnExampleShape(path) || namesAJavaFile(path))) {
             return path;
         }
         String fileName = Paths.get(path).getFileName().toString();
@@ -92,16 +96,18 @@ public final class PlaceholderPath {
      * @return whether it has the shape of an example
      */
     public static boolean looksLikeStandIn(String path) {
+        return hasAnExampleShape(path) || path.equals("src") || path.equals("test");
+    }
+
+    /** Whether the path has a shape tutorials use for any path, file or directory. */
+    private static boolean hasAnExampleShape(String path) {
         return path.contains("/example/")
                || path.startsWith("path/to/")
                || path.startsWith("src/main/java/com/example/")
                || path.startsWith("found_path/")
                || path.contains("placeholder")
                || path.contains("example.")
-               || path.contains("/path/to/")
-               || path.equals("src")
-               || path.equals("test")
-               || namesAJavaFile(path);
+               || path.contains("/path/to/");
     }
 
     /** Whether the path is a bare Java file name: the model knows the name, not where it is. */
@@ -144,7 +150,8 @@ public final class PlaceholderPath {
                 return path.toString();
             }
         }
-        Path inPackage = packagePath(originalPath);
+        Path directory = Paths.get(originalPath).getParent();
+        Path inPackage = directory != null ? packagePath(directory.toString()) : null;
         Path file      = inPackage != null ? inPackage.resolve(fileName) : null;
         return file != null && Files.exists(file) ? file.toString() : originalPath;
     }

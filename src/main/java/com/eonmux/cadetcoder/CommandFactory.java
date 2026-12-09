@@ -130,7 +130,7 @@ public final class CommandFactory implements CommandRegistryFactory {
                                             services.foundFiles());
         ProjectKnowledge project = new ProjectKnowledge(services.projectContext(),
                                                         services.repositoryContext(), services.index());
-        this.harness      = new HarnessSettings(conversation, rules, services.baseDir(), project);
+        this.harness      = new HarnessSettings(conversation, rules, project);
         this.prompts      = new PromptSettings(model, settings.getContext(), project);
         this.tasks        = new TaskSettings(conversation, services.safeguards(), services.treeWalk(),
                                              services.failures());
@@ -296,7 +296,7 @@ public final class CommandFactory implements CommandRegistryFactory {
         CopilotSignIn copilot = new CopilotSignIn(services.clock(), services.ticker(),
                                                   new HttpCopilotTransport());
         return List.of(new LoginCommand(providers, services.clock(), copilot),
-                       new CopilotCommand(services.baseDir(), model.completions(), copilot),
+                       new CopilotCommand(services::baseDir, model.completions(), copilot),
                        new ModelsCommand(providers));
     }
 

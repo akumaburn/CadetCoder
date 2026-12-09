@@ -78,16 +78,25 @@ final class ChatActionStep {
         return ran(context, action);
     }
 
-    /** Runs an action the guard let through, and reports what came of it. */
-    private StepResult ran(ChatContext context, AIAction action) {
-        chat.logStep("Executing action", ChatActions.describe(action));
-        ChatActions.announce(action);
+    /**
+     * Runs an action the guard let through, and reports what came of it.
+     *
+     * <p>Everything after the run speaks of the action as it ran, with its paths repaired: the
+     * guard observes what really produced the output, recovery starts from what really failed, and
+     * the model is told the path that was read rather than the stand-in it wrote. The guard's check
+     * and the action history keep the action as proposed, which is what repetition is recognised
+     * by.</p>
+     */
+    private StepResult ran(ChatContext context, AIAction proposed) {
+        chat.logStep("Executing action", ChatActions.describe(proposed));
+        ChatActions.announce(proposed);
 
         long          started  = System.currentTimeMillis();
-        ActionOutcome outcome  = execute(action, context);
+        ActionOutcome outcome  = execute(proposed, context);
         long          duration = System.currentTimeMillis() - started;
-        chat.logPerformance("Action execution: " + action.command(), duration);
+        chat.logPerformance("Action execution: " + proposed.command(), duration);
 
+        AIAction action = outcome.action();
         // The guard compares RESULTS, not just command names, so this is what lets it tell "read the
         // same file twice, unchanged" (a loop) apart from "read, edit, read again" (progress).
         context.getLoopGuard().observe(action.command(), action.arguments(),
@@ -136,7 +145,7 @@ final class ChatActionStep {
         ActionOutcome result = run.run(action, context, chat.registry());
         // Emitted here, after the run has restored this thread's output, so the record reaches the
         // console rather than the captured buffer.
-        printRecord(action, context, result);
+        printRecord(result.action(), context, result);
 
         context.setLastCommandOutput(result.output());
         if (!result.success()) {

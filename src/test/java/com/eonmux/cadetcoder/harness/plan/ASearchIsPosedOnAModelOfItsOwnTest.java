@@ -30,7 +30,28 @@ public class ASearchIsPosedOnAModelOfItsOwnTest {
         assertThat(posed.model()).isNotSameAs(model);
         assertThat(posed.model().digest()).isEqualTo(model.digest());
         assertThat(posed.start()).isSameAs(START);
+    }
+
+    @Test
+    public void aSearchLeavesTheCallersModelWithTheCoverageItHad() {
+        WorldModel model = WorldModel.load(LanguageGuide.EXAMPLE);
+
+        SearchResult result = Planner.bfs(new SearchProblem(model, START, null, null),
+                                          SearchLimits.standard());
+
+        assertThat(result.found()).as("the search ran to a plan").isTrue();
         assertThat(model.coverage().covered()).isZero();
+    }
+
+    /** The same search run on the caller's model itself: what the test above rules out. */
+    @Test
+    public void aSearchRunOnTheCallersModelWouldCoverItsRules() {
+        WorldModel model = WorldModel.load(LanguageGuide.EXAMPLE);
+
+        new BreadthFirst(new SearchProblem(model, START, null, model::isGoal),
+                         SearchLimits.standard()).search();
+
+        assertThat(model.coverage().covered()).isPositive();
     }
 
     @Test

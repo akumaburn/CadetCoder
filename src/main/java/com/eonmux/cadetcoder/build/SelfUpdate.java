@@ -94,7 +94,10 @@ public final class SelfUpdate {
         private final Path directory;
         private final Path backup;
 
-        /** The download not yet moved into place, which a failure deletes; null once it is. */
+        /**
+         * The download not yet moved into place, which an attempt that installs nothing deletes;
+         * null once it is in place.
+         */
         private Path download;
 
         Installation(Path target) {
@@ -105,19 +108,19 @@ public final class SelfUpdate {
 
         /**
          * Runs the installation, putting the working jar back first whatever stops it part of the
-         * way, so the failure is reported over a program that still starts.
+         * way, so the failure is reported over a program that still starts. An attempt that
+         * installs nothing, whether it failed or refused the download, also deletes the download.
          *
          * @return the exit code: {@code 0} installed, {@code 1} not
          * @throws IOException if the download or the swap fails
          */
         int attempt(Release release) throws IOException {
-            boolean ended = false;
+            int exitCode = 1;
             try {
-                int exitCode = run(release);
-                ended = true;
+                exitCode = run(release);
                 return exitCode;
             } finally {
-                if (!ended) {
+                if (exitCode != 0) {
                     undo();
                 }
             }

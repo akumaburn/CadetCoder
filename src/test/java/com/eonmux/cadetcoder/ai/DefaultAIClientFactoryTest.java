@@ -39,11 +39,11 @@ public class DefaultAIClientFactoryTest {
         AiConfig ai         = new AiConfig();
         ai.setLocalEndpoint(unanswered);
         ai.setApiEndpoint(unanswered);
-        ClientSettings settings = new ClientSettings(ai, new UiConfig(), baseDir,
+        ClientSettings settings = new ClientSettings(ai, new UiConfig(), () -> baseDir,
                                                      () -> "test-session");
         RequestShaping shaping  = new RequestShaping(
                 new ChatTemplateRegistry(),
-                new ImageChannel(new ModelCatalog(baseDir, new ProviderRegistry(),
+                new ImageChannel(new ModelCatalog(() -> baseDir, new ProviderRegistry(),
                                                   TestClock.standing())),
                 WireKnowledge.none());
         factory = new DefaultAIClientFactory(settings, shaping, TestClock.standing());

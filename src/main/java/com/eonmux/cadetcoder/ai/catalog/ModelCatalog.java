@@ -9,6 +9,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 /**
  * Loads and caches the models.dev catalog &mdash; the same provider/model database
@@ -32,8 +33,11 @@ public final class ModelCatalog {
 
     private final AtomicReference<Map<String, ModelsDevProvider>> cache = new AtomicReference<>();
 
-    /** Where the disk cache lives: under the configured base directory. */
-    private final Path             baseDir;
+    /**
+     * Where the disk cache lives: under the base directory the settings name when the catalog is
+     * loaded, which a setting can move during a session.
+     */
+    private final Supplier<Path>   baseDir;
 
     /** The connectors, which name the related entries a connector's models are described by. */
     private final ProviderRegistry providers;
@@ -44,12 +48,13 @@ public final class ModelCatalog {
     /**
      * A catalog that loads nothing until it is first asked.
      *
-     * @param baseDir   the configured base directory, which holds the disk cache
+     * @param baseDir   the configured base directory as it stands when asked, which holds the disk
+     *                  cache
      * @param providers the connectors this tool knows, which name the catalog entries related to
      *                  their own
      * @param clock     what the disk cache's age is judged against
      */
-    public ModelCatalog(Path baseDir, ProviderRegistry providers, Clock clock) {
+    public ModelCatalog(Supplier<Path> baseDir, ProviderRegistry providers, Clock clock) {
         this.baseDir   = Objects.requireNonNull(baseDir, "baseDir");
         this.providers = Objects.requireNonNull(providers, "providers");
         this.clock     = Objects.requireNonNull(clock, "clock");
@@ -70,7 +75,7 @@ public final class ModelCatalog {
     private synchronized Map<String, ModelsDevProvider> loadOnce() {
         Map<String, ModelsDevProvider> loaded = cache.get();
         if (loaded == null) {
-            loaded = CatalogSources.load(baseDir, clock);
+            loaded = CatalogSources.load(baseDir.get(), clock);
             cache.set(loaded);
         }
         return loaded;
@@ -197,6 +202,6 @@ public final class ModelCatalog {
 
     /** Forces a re-fetch from models.dev, updating the disk and in-memory caches. */
     public synchronized void refresh() {
-        cache.set(CatalogSources.loadFetchingFirst(baseDir));
+        cache.set(CatalogSources.loadFetchingFirst(baseDir.get()));
     }
 }

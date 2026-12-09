@@ -211,6 +211,22 @@ public class ReadCommandTest {
         assertThat(outputCapture.getAllOutput()).doesNotContain("was not found; reading");
     }
 
+    // An existing path is read as asked even when it has an example's shape and the project has
+    // another file of the same name: here the project's own ReadCommand.java.
+    @Test
+    public void testExistingExampleShapedPathIsReadAsAsked() throws Exception {
+        Path asked = Files.createDirectories(tempFolder.getRoot().toPath().resolve("com/example"))
+                          .resolve("ReadCommand.java");
+        Files.writeString(asked, "class AskedFor {}");
+
+        int result = readCommand.execute(new String[] {asked.toString()});
+
+        assertThat(result).isEqualTo(0);
+        assertThat(outputCapture.getAllOutput())
+                .contains("class AskedFor {}")
+                .doesNotContain("Substituted path");
+    }
+
     /** A read command whose rules take the project to be the current {@code user.dir}. */
     private static ReadCommand newReadCommand() {
         Configuration configuration = new Configuration();
