@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.commands.CommandRegistry;
 import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Test;
@@ -62,7 +63,7 @@ public class AsynonymSurvivesTheCheckThatItIsAcommandTest {
                 .setAvailableCommands(TestServices.create().registry().getCommands().keySet())
                 .build();
 
-        ParsedResponse response = new ActionBlockParser().parse(
+        ParsedResponse response = new ActionBlockParser(ManualTicker.standing()).parse(
                 "ACTION_START\n"
                 + "COMMAND: show\n"
                 + "ARGS: src/main/java/Example.java\n"

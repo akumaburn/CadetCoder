@@ -8,6 +8,7 @@ import com.eonmux.cadetcoder.logging.SessionLogger;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Base support class for commands that provides observability logging capabilities.
@@ -41,12 +42,17 @@ public abstract class LoggingCommandSupport {
     /**
      * One run of the command: what it is called, when it began, and the context it gathered.
      *
+     * <p>When it began is a reading of {@link System#nanoTime}, which no change of the wall clock
+     * moves, so the duration logged at its end is the time that passed. It is read directly, as
+     * the process-wide loggers this support writes to read it: every command is built on this
+     * support, and the duration is only ever logged.</p>
+     *
      * <p>Not thread-safe; confined to the thread that opened it.</p>
      */
     private static final class CommandRun {
         private final String              name;
-        private final long                startTime = System.currentTimeMillis();
-        private final Map<String, Object> context   = new HashMap<>();
+        private final long                startNanos = System.nanoTime();
+        private final Map<String, Object> context    = new HashMap<>();
 
         CommandRun(String name) {
             this.name = name;
@@ -75,7 +81,8 @@ public abstract class LoggingCommandSupport {
         CommandRun run = runs.get();
         runs.remove();
         if (run != null) {
-            logger.commandComplete(run.name, exitCode, System.currentTimeMillis() - run.startTime);
+            logger.commandComplete(run.name, exitCode,
+                                   TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - run.startNanos));
         }
     }
 

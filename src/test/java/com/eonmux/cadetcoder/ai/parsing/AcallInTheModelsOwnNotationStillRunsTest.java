@@ -28,7 +28,7 @@ public class AcallInTheModelsOwnNotationStillRunsTest {
 
     private final TestServices services = TestServices.create();
 
-    private final ToolCallParser parser = new ToolCallParser();
+    private final ToolCallParser parser = new ToolCallParser(ManualTicker.standing());
 
     /** The context a real run hands the parser: it knows which commands exist. */
     private ParsingContext context() {

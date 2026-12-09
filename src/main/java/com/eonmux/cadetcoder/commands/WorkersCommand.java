@@ -331,7 +331,7 @@ public final class WorkersCommand implements CommandRegistry.InterruptibleComman
         all.sort(Comparator.comparingInt(result -> result.task().index()));
         if (!kept.isEmpty()) {
             // One record of the whole run, so `workers show <n>` reaches the kept workers too.
-            background.workers().setActive(WorkerRun.finished(all));
+            background.workers().setActive(pool.finished(all));
         }
         return WorkerResultReport.printSummary(all, kept.size() + run.total(), run.elapsedMillis());
     }

@@ -1,8 +1,9 @@
 package com.eonmux.cadetcoder.ai.metrics;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import org.junit.Test;
 
-import java.util.concurrent.atomic.AtomicLong;
+import java.time.Duration;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -33,8 +34,8 @@ public class RequestMetricsTest {
 
     @Test
     public void theRateIsTokensInTheWindowDividedByTheWindow() {
-        AtomicLong     now   = new AtomicLong(0);
-        TokenRateMeter meter = new TokenRateMeter(5_000, now::get);
+        ManualTicker   ticker = ManualTicker.standing();
+        TokenRateMeter meter  = new TokenRateMeter(5_000, ticker);
 
         meter.record(500);
 
@@ -44,27 +45,27 @@ public class RequestMetricsTest {
 
     @Test
     public void samplesLeaveTheWindowAsTimePasses() {
-        AtomicLong     now   = new AtomicLong(0);
-        TokenRateMeter meter = new TokenRateMeter(5_000, now::get);
+        ManualTicker   ticker = ManualTicker.standing();
+        TokenRateMeter meter  = new TokenRateMeter(5_000, ticker);
 
         meter.record(500);
-        now.set(4_999);
+        ticker.advance(Duration.ofMillis(4_999));
         assertThat(meter.tokensPerSecond()).as("still inside the window").isEqualTo(100.0);
 
-        now.set(5_000);
+        ticker.advance(Duration.ofMillis(1));
         assertThat(meter.tokensPerSecond()).as("exactly at the edge, now expired").isZero();
         assertThat(meter.tokensInWindow()).isZero();
     }
 
     @Test
     public void concurrentSamplesInsideTheWindowAccumulate() {
-        AtomicLong     now   = new AtomicLong(0);
-        TokenRateMeter meter = new TokenRateMeter(5_000, now::get);
+        ManualTicker   ticker = ManualTicker.standing();
+        TokenRateMeter meter  = new TokenRateMeter(5_000, ticker);
 
         meter.record(100);
-        now.set(1_000);
+        ticker.advance(Duration.ofMillis(1_000));
         meter.record(150);
-        now.set(2_000);
+        ticker.advance(Duration.ofMillis(1_000));
         meter.record(250);
 
         assertThat(meter.tokensInWindow()).isEqualTo(500);
@@ -73,8 +74,8 @@ public class RequestMetricsTest {
 
     @Test
     public void nonPositiveSamplesAreIgnoredAndResetClearsTheWindow() {
-        AtomicLong     now   = new AtomicLong(0);
-        TokenRateMeter meter = new TokenRateMeter(5_000, now::get);
+        ManualTicker   ticker = ManualTicker.standing();
+        TokenRateMeter meter  = new TokenRateMeter(5_000, ticker);
 
         meter.record(0);
         meter.record(-5);
@@ -142,15 +143,15 @@ public class RequestMetricsTest {
 
     @Test
     public void aRepeatedPrefixIsReportedAsCachedAndOnlyTheTailAsNew() {
-        AtomicLong             now      = new AtomicLong(0);
+        ManualTicker           ticker   = ManualTicker.standing();
         RequestMetricsRecorder recorder = new RequestMetricsRecorder(
-                new TokenRateMeter(5_000, now::get), now::get);
+                new TokenRateMeter(5_000, ticker), ticker);
 
         String system = "S".repeat(400);
         String turnOne = "A".repeat(400);
 
         RequestMetricsRecorder.InFlight first = recorder.begin(system, turnOne);
-        now.set(1_000);
+        ticker.advance(Duration.ofMillis(1_000));
         RequestMetrics firstMetrics = recorder.complete(first, "out");
 
         assertThat(firstMetrics.cachedInputTokens())
@@ -159,7 +160,7 @@ public class RequestMetricsTest {
 
         // Second turn EXTENDS the first: same system prompt, same first turn, plus new text.
         RequestMetricsRecorder.InFlight second = recorder.begin(system, turnOne + "B".repeat(400));
-        now.set(2_000);
+        ticker.advance(Duration.ofMillis(1_000));
         RequestMetrics secondMetrics = recorder.complete(second, "out");
 
         assertThat(secondMetrics.cachedInputTokens())
@@ -172,9 +173,9 @@ public class RequestMetricsTest {
 
     @Test
     public void aChangedPrefixIsReportedAsAlmostEntirelyNew() {
-        AtomicLong             now      = new AtomicLong(0);
+        ManualTicker           ticker   = ManualTicker.standing();
         RequestMetricsRecorder recorder = new RequestMetricsRecorder(
-                new TokenRateMeter(5_000, now::get), now::get);
+                new TokenRateMeter(5_000, ticker), ticker);
 
         recorder.complete(recorder.begin("S", "A".repeat(400)), "out");
 
@@ -188,26 +189,26 @@ public class RequestMetricsTest {
 
     @Test
     public void durationIsMeasuredFromBeginToComplete() {
-        AtomicLong             now      = new AtomicLong(0);
+        ManualTicker           ticker   = ManualTicker.standing();
         RequestMetricsRecorder recorder = new RequestMetricsRecorder(
-                new TokenRateMeter(5_000, now::get), now::get);
+                new TokenRateMeter(5_000, ticker), ticker);
 
         RequestMetricsRecorder.InFlight inFlight = recorder.begin("S", "U");
-        now.set(3_500);
+        ticker.advance(Duration.ofMillis(3_500));
 
         assertThat(recorder.complete(inFlight, "out").durationMillis()).isEqualTo(3_500);
     }
 
     @Test
     public void theInFlightTimerRunsOnlyWhileARequestIsOutstanding() {
-        AtomicLong             now      = new AtomicLong(0);
+        ManualTicker           ticker   = ManualTicker.standing();
         RequestMetricsRecorder recorder = new RequestMetricsRecorder(
-                new TokenRateMeter(5_000, now::get), now::get);
+                new TokenRateMeter(5_000, ticker), ticker);
 
         assertThat(recorder.inFlightElapsedMillis()).isEmpty();
 
         RequestMetricsRecorder.InFlight inFlight = recorder.begin("S", "U");
-        now.set(1_200);
+        ticker.advance(Duration.ofMillis(1_200));
         assertThat(recorder.inFlightElapsedMillis()).hasValue(1_200);
 
         recorder.complete(inFlight, "out");
@@ -218,15 +219,15 @@ public class RequestMetricsTest {
 
     @Test
     public void theLiveCounterCarriesTheTokenSplitAlongsideTheElapsedTime() {
-        AtomicLong             now      = new AtomicLong(0);
+        ManualTicker           ticker   = ManualTicker.standing();
         RequestMetricsRecorder recorder = new RequestMetricsRecorder(
-                new TokenRateMeter(5_000, now::get), now::get);
+                new TokenRateMeter(5_000, ticker), ticker);
 
         String system = "S".repeat(4000);
         recorder.complete(recorder.begin(system, "A".repeat(400)), "out");
 
         recorder.begin(system, "A".repeat(400) + "B".repeat(400));
-        now.set(4_200);
+        ticker.advance(Duration.ofMillis(4_200));
 
         var status = recorder.inFlightStatus();
         assertThat(status).isPresent();
@@ -244,9 +245,9 @@ public class RequestMetricsTest {
 
     @Test
     public void theLiveCounterDisappearsOnceTheRequestFinishes() {
-        AtomicLong             now      = new AtomicLong(0);
+        ManualTicker           ticker   = ManualTicker.standing();
         RequestMetricsRecorder recorder = new RequestMetricsRecorder(
-                new TokenRateMeter(5_000, now::get), now::get);
+                new TokenRateMeter(5_000, ticker), ticker);
 
         RequestMetricsRecorder.InFlight inFlight = recorder.begin("S", "U");
         assertThat(recorder.inFlightStatus()).isPresent();
@@ -257,9 +258,9 @@ public class RequestMetricsTest {
 
     @Test
     public void aFailedRequestStopsTheInFlightTimerToo() {
-        AtomicLong             now      = new AtomicLong(0);
+        ManualTicker           ticker   = ManualTicker.standing();
         RequestMetricsRecorder recorder = new RequestMetricsRecorder(
-                new TokenRateMeter(5_000, now::get), now::get);
+                new TokenRateMeter(5_000, ticker), ticker);
 
         RequestMetricsRecorder.InFlight inFlight = recorder.begin("S", "U");
         recorder.abandon(inFlight);
@@ -269,9 +270,9 @@ public class RequestMetricsTest {
 
     @Test
     public void startingANewRunForgetsThePreviousRunsPrefix() {
-        AtomicLong             now      = new AtomicLong(0);
+        ManualTicker           ticker   = ManualTicker.standing();
         RequestMetricsRecorder recorder = new RequestMetricsRecorder(
-                new TokenRateMeter(5_000, now::get), now::get);
+                new TokenRateMeter(5_000, ticker), ticker);
 
         String prompt = "A".repeat(400);
         recorder.complete(recorder.begin("S", prompt), "out");
@@ -286,9 +287,9 @@ public class RequestMetricsTest {
 
     @Test
     public void providerReportedUsageIsNotMarkedAsEstimated() {
-        AtomicLong             now      = new AtomicLong(0);
+        ManualTicker           ticker   = ManualTicker.standing();
         RequestMetricsRecorder recorder = new RequestMetricsRecorder(
-                new TokenRateMeter(5_000, now::get), now::get);
+                new TokenRateMeter(5_000, ticker), ticker);
 
         RequestMetrics metrics =
                 recorder.completeWithUsage(recorder.begin("S", "U"), 800, 200, 300);
@@ -301,9 +302,9 @@ public class RequestMetricsTest {
 
     @Test
     public void completedRequestsFeedTheWindowRate() {
-        AtomicLong             now      = new AtomicLong(0);
-        TokenRateMeter         meter    = new TokenRateMeter(5_000, now::get);
-        RequestMetricsRecorder recorder = new RequestMetricsRecorder(meter, now::get);
+        ManualTicker           ticker   = ManualTicker.standing();
+        TokenRateMeter         meter    = new TokenRateMeter(5_000, ticker);
+        RequestMetricsRecorder recorder = new RequestMetricsRecorder(meter, ticker);
 
         recorder.complete(recorder.begin("S", "U"), "o".repeat(2_000));
 
@@ -312,15 +313,35 @@ public class RequestMetricsTest {
     }
 
     @Test
+    public void theRecordersWindowAndDurationsAreMeasuredOnItsTicker() {
+        // The recorder the composition root builds. Its window decides the rate shown, so it must
+        // pass only as the ticker does: a step of the wall clock neither empties it nor holds a
+        // finished request inside it.
+        ManualTicker           ticker   = ManualTicker.standing();
+        RequestMetricsRecorder recorder = new RequestMetricsRecorder(ticker);
+
+        RequestMetricsRecorder.InFlight inFlight = recorder.begin("S", "U");
+        ticker.advance(Duration.ofMillis(800));
+        assertThat(recorder.completeWithUsage(inFlight, 0, 100, 50).durationMillis()).isEqualTo(800);
+
+        ticker.advance(Duration.ofMillis(4_999));
+        assertThat(recorder.windowTokensPerSecond()).as("still inside the window").isEqualTo(10.0);
+
+        ticker.advance(Duration.ofMillis(1));
+        assertThat(recorder.windowTokensPerSecond()).as("the window has passed").isZero();
+        assertThat(recorder.windowInputTokensPerSecond()).isZero();
+    }
+
+    @Test
     public void sessionTotalsAccumulateAndReportNothingBeforeTheFirstRequest() {
-        AtomicLong             now      = new AtomicLong(0);
+        ManualTicker           ticker   = ManualTicker.standing();
         RequestMetricsRecorder recorder = new RequestMetricsRecorder(
-                new TokenRateMeter(5_000, now::get), now::get);
+                new TokenRateMeter(5_000, ticker), ticker);
 
         assertThat(recorder.sessionSummary()).isNull();
 
         recorder.complete(recorder.begin("S", "U"), "out");
-        now.set(1_000);
+        ticker.advance(Duration.ofMillis(1_000));
         recorder.complete(recorder.begin("S", "UU"), "out");
 
         assertThat(recorder.requestCount()).isEqualTo(2);

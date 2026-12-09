@@ -4,6 +4,7 @@ import com.eonmux.cadetcoder.error.FailureReporter;
 import com.eonmux.cadetcoder.ui.CommandUsage;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.util.ProjectTreeWalk;
+import com.eonmux.cadetcoder.util.Ticker;
 import picocli.CommandLine;
 
 import java.io.IOException;
@@ -22,7 +23,7 @@ import java.util.regex.PatternSyntaxException;
         name = "glob",
         description = "Find files matching glob patterns"
 )
-public final class GlobCommand extends LoggingCommandSupport implements CommandRegistry.Command, java.util.concurrent.Callable<Integer> {
+public final class GlobCommand extends LoggingCommandSupport implements CommandRegistry.Command {
 
     /** Which directories below the start the walk skips. */
     private final ProjectTreeWalk treeWalk;
@@ -30,16 +31,21 @@ public final class GlobCommand extends LoggingCommandSupport implements CommandR
     private final FailureReporter failures;
     /** The time each match's age is counted to, and the zone a date is written in. */
     private final Clock           clock;
+    /** What the time the walk and the sort took is measured on. */
+    private final Ticker          ticker;
 
     /**
      * @param treeWalk which directories below the start the walk skips
      * @param failures the reporter of a glob that could not be run
      * @param clock    the time each match's age is counted to, and the zone a date is written in
+     * @param ticker   what the time the walk and the sort took is measured on
      */
-    public GlobCommand(ProjectTreeWalk treeWalk, FailureReporter failures, Clock clock) {
+    public GlobCommand(ProjectTreeWalk treeWalk, FailureReporter failures, Clock clock,
+                       Ticker ticker) {
         this.treeWalk = Objects.requireNonNull(treeWalk, "treeWalk");
         this.failures = Objects.requireNonNull(failures, "failures");
         this.clock    = Objects.requireNonNull(clock, "clock");
+        this.ticker   = Objects.requireNonNull(ticker, "ticker");
     }
 
     @CommandLine.Parameters (index = "0", description = "Glob pattern to match files (e.g., **/*.java, src/**/*.ts)")
@@ -75,31 +81,22 @@ public final class GlobCommand extends LoggingCommandSupport implements CommandR
     private boolean helpRequested;
 
 
-    @Override
-    public Integer call() {
-        return execute(null);
-    }
-
     /**
      * Runs one glob, on an instance that has never run one before.
      *
      * <p>The registry builds a single {@code GlobCommand} and hands it every {@code glob} for the
      * life of the session, so every field of this class would otherwise be shared between runs.
      * Each invocation parses into a fresh instance that shares only the injected tree walk, failure
-     * reporter and clock, so the field declarations stay the one statement of the defaults.</p>
+     * reporter, clock and ticker, so the field declarations stay the one statement of the
+     * defaults.</p>
      *
-     * <p>A {@code null} argument vector is {@link #call()}'s dispatch, which has already parsed
-     * into this instance: that instance is the invocation's, and there is nothing to hand over.</p>
-     *
-     * @param args the argument vector, or {@code null} when picocli has already bound the fields
+     * @param args the argument vector; {@code null} is read as none
      * @return the exit code
      */
     @Override
     public int execute(String[] args) {
-        if (args == null) {
-            return executeOnce(null);
-        }
-        return new GlobCommand(treeWalk, failures, clock).executeOnce(args);
+        return new GlobCommand(treeWalk, failures, clock, ticker)
+                .executeOnce(args == null ? new String[0] : args);
     }
 
     private int executeOnce(String[] args) {
@@ -107,9 +104,7 @@ public final class GlobCommand extends LoggingCommandSupport implements CommandR
             startCommandLogging("glob", args);
             logStep("Initializing glob command");
 
-            // A null argv means picocli's Callable dispatch (call()) has already bound the fields;
-            // re-parsing null would throw, so this run uses them as they are.
-            OptionalInt parsed = args == null ? OptionalInt.empty() : parsed(args);
+            OptionalInt parsed = parsed(args);
             if (parsed.isPresent()) {
                 return parsed.getAsInt();
             }
@@ -231,12 +226,12 @@ public final class GlobCommand extends LoggingCommandSupport implements CommandR
     /** Walks the tree below the start path, collecting what the pattern matches, and times it. */
     private List<GlobMatch> walked(Path startPath) throws IOException {
         logStep("Beginning file search", String.format("Pattern: %s, Max depth: %d", pattern, maxDepth));
-        long searchStartTime = System.currentTimeMillis();
+        long searchStartTime = ticker.nanos();
         logStep("Creating file matcher", String.format("Pattern: %s", pattern));
         GlobWalk.Query query = new GlobWalk.Query(
                 startPath, FileSystems.getDefault().getPathMatcher("glob:" + pattern), includeDirs);
         List<GlobMatch> matches        = GlobWalk.run(query, maxDepth, this, treeWalk);
-        long            searchDuration = System.currentTimeMillis() - searchStartTime;
+        long            searchDuration = ticker.since(searchStartTime).toMillis();
         logPerformance("File pattern matching", searchDuration);
         logDataProcessing("search", "files found", matches.size(), searchDuration);
         return matches;
@@ -245,9 +240,9 @@ public final class GlobCommand extends LoggingCommandSupport implements CommandR
     /** Sorts the matches, cuts them to {@code --limit}, and lists them. */
     private void show(List<GlobMatch> matches, Path startPath) {
         logStep("Sorting and displaying results", String.format("Found %d matches", matches.size()));
-        long            sortStartTime = System.currentTimeMillis();
+        long            sortStartTime = ticker.nanos();
         List<GlobMatch> shown         = sortedWithinLimit(matches);
-        logPerformance("File sorting", System.currentTimeMillis() - sortStartTime);
+        logPerformance("File sorting", ticker.since(sortStartTime).toMillis());
         new GlobListing(startPath, showFullPath, clock).show(shown, matches.size() - shown.size(), pattern, this);
     }
 

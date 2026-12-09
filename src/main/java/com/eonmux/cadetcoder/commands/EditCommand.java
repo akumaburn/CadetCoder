@@ -9,7 +9,6 @@ import com.eonmux.cadetcoder.ui.InteractivePrompts;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.util.TextFiles;
 import picocli.CommandLine.Command;
-import picocli.CommandLine.Parameters;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -17,7 +16,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.Callable;
 
 /**
  * Edits project files from a request in words: the model is shown the files the request names and
@@ -31,16 +29,13 @@ import java.util.concurrent.Callable;
  * {@link IterativeExecutor}.</p>
  */
 @Command (name = "edit", description = "Edit files with AI assistance")
-public final class EditCommand extends LoggingCommandSupport implements IterativeCommand, CommandRegistry.InterruptibleCommand, Callable<Integer> {
+public final class EditCommand extends LoggingCommandSupport implements IterativeCommand, CommandRegistry.InterruptibleCommand {
 
     /** The context key for the files loaded into the prompt, by the name the prompt shows. */
     static final String LOADED_FILES = "loadedFiles";
 
     /** How many files a commit message names before it starts counting them instead. */
     private static final int SUMMARISED_FILES = 3;
-
-    @Parameters (index = "0..*", description = "The edit request text")
-    private String[] editRequestParts;
 
     /** The conversation the dialogue holds, and the rules the files are put to. */
     private final TaskSettings            settings;
@@ -246,12 +241,9 @@ public final class EditCommand extends LoggingCommandSupport implements Iterativ
         return true;
     }
 
-    /** The request's words: the arguments given, else the ones picocli bound, else none. */
-    private String[] requestParts(String[] args) {
-        if (args != null && args.length > 0) {
-            return args;
-        }
-        return editRequestParts != null ? editRequestParts.clone() : new String[0];
+    /** The request's words: the arguments given, or none. */
+    private static String[] requestParts(String[] args) {
+        return args != null ? args : new String[0];
     }
 
     private static boolean hasText(String reply) {
@@ -289,11 +281,6 @@ public final class EditCommand extends LoggingCommandSupport implements Iterativ
         List<String> named = changedFiles.subList(0, SUMMARISED_FILES);
         return "updated " + String.join(", ", named)
                + " and " + (changedFiles.size() - SUMMARISED_FILES) + " more";
-    }
-
-    @Override
-    public Integer call() throws Exception {
-        return execute(editRequestParts);
     }
 
     @Override

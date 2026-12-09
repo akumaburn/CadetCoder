@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.security.DangerousCommands;
 import com.eonmux.cadetcoder.test.SandboxedShell;
 import com.eonmux.cadetcoder.testing.TestServices;
@@ -146,7 +147,7 @@ public class OneShellCommandQuestionTest {
 
     private ParsedAction.ValidationResult jsonVerdict(String verb, String commandLine) {
         // The validation the JSON strategy performs, reached the way the strategy reaches it.
-        return new JSONSchemaParser(services.services().safeguards().rules()).parse(
+        return new JSONSchemaParser(services.services().safeguards().rules(), ManualTicker.standing()).parse(
                 "{\"action\":\"" + verb + "\",\"parameters\":{\"command\":\"" + commandLine + "\"}}",
                 new ParsingContext.Builder("do some work").build())
                 .getActions().get(0).getValidation();

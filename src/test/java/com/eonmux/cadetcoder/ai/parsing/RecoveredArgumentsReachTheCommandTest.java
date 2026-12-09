@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.config.SecurityConfig;
 import org.junit.Test;
 
@@ -35,7 +36,7 @@ public class RecoveredArgumentsReachTheCommandTest {
                 "no action found");
         assertThat(recovery.isSuccess()).as("the ACTION block is right there to be extracted").isTrue();
 
-        ParsedResponse parsed = new JSONSchemaParser(gate()).parse(
+        ParsedResponse parsed = new JSONSchemaParser(gate(), ManualTicker.standing()).parse(
                 recovery.getRecoveredResponse(),
                 new ParsingContext.Builder("find the leftovers").build());
         assertThat(parsed.getActions()).as("the recovered JSON must yield an action").isNotEmpty();

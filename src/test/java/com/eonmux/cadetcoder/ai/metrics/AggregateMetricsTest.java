@@ -1,8 +1,10 @@
 package com.eonmux.cadetcoder.ai.metrics;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -19,16 +21,16 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class AggregateMetricsTest {
 
-    /** A recorder with a controllable clock, so durations and windows are exact. */
-    private static RequestMetricsRecorder recorderAt(long[] now) {
-        return new RequestMetricsRecorder(new TokenRateMeter(5_000L, () -> now[0]), () -> now[0]);
+    /** A recorder on a ticker the test moves, so durations and windows are exact. */
+    private static RequestMetricsRecorder recorderOn(ManualTicker ticker) {
+        return new RequestMetricsRecorder(new TokenRateMeter(5_000L, ticker), ticker);
     }
 
     @Test
     @DisplayName("Totals include requests made on other threads")
     void totalsAggregateAcrossThreads() throws Exception {
-        long[] now = {1_000};
-        RequestMetricsRecorder recorder = recorderAt(now);
+        ManualTicker           ticker   = ManualTicker.standing();
+        RequestMetricsRecorder recorder = recorderOn(ticker);
 
         int workers = 4;
         CountDownLatch ready = new CountDownLatch(workers);
@@ -63,11 +65,11 @@ class AggregateMetricsTest {
     @Test
     @DisplayName("Several requests in flight at once are all reported, not just the last to start")
     void inFlightCoversEveryOutstandingRequest() {
-        long[] now = {1_000};
-        RequestMetricsRecorder recorder = recorderAt(now);
+        ManualTicker           ticker   = ManualTicker.standing();
+        RequestMetricsRecorder recorder = recorderOn(ticker);
 
         RequestMetricsRecorder.InFlight first = recorder.begin("system", "aaaa");
-        now[0] = 3_000;
+        ticker.advance(Duration.ofMillis(2_000));
         RequestMetricsRecorder.InFlight second = recorder.begin("system", "bbbb");
 
         RequestMetricsRecorder.InFlightStatus status = recorder.inFlightStatus().orElseThrow();
@@ -90,8 +92,8 @@ class AggregateMetricsTest {
     @Test
     @DisplayName("An abandoned request stops counting as in flight")
     void abandonReleasesItsSlot() {
-        long[] now = {0};
-        RequestMetricsRecorder recorder = recorderAt(now);
+        ManualTicker           ticker   = ManualTicker.standing();
+        RequestMetricsRecorder recorder = recorderOn(ticker);
 
         RequestMetricsRecorder.InFlight a = recorder.begin("s", "a");
         RequestMetricsRecorder.InFlight b = recorder.begin("s", "b");
@@ -105,8 +107,8 @@ class AggregateMetricsTest {
     @Test
     @DisplayName("The cache split is measured per thread, not against another worker's prompt")
     void cacheSplitIsPerConversation() throws Exception {
-        long[] now = {0};
-        RequestMetricsRecorder recorder = recorderAt(now);
+        ManualTicker           ticker   = ManualTicker.standing();
+        RequestMetricsRecorder recorder = recorderOn(ticker);
 
         // Thread A establishes a baseline and then sends the same prompt again: fully cacheable.
         recorder.complete(recorder.begin("SYSTEM-A", "the quick brown fox jumps"), "ok");
@@ -135,8 +137,8 @@ class AggregateMetricsTest {
     @Test
     @DisplayName("Input and output rates are reported separately and both aggregate")
     void bothRatesAreTracked() {
-        long[] now = {0};
-        RequestMetricsRecorder recorder = recorderAt(now);
+        ManualTicker           ticker   = ManualTicker.standing();
+        RequestMetricsRecorder recorder = recorderOn(ticker);
 
         recorder.completeWithUsage(recorder.begin("s", "u"), 400, 100, 50);
 
@@ -144,7 +146,7 @@ class AggregateMetricsTest {
         assertThat(recorder.windowInputTokensPerSecond()).isEqualTo(100.0);
         assertThat(recorder.windowTokensPerSecond()).isEqualTo(10.0);
 
-        now[0] = 60_000; // window has fully passed
+        ticker.advance(Duration.ofSeconds(60)); // the window has fully passed
         assertThat(recorder.windowInputTokensPerSecond()).isZero();
         assertThat(recorder.windowTokensPerSecond()).isZero();
     }

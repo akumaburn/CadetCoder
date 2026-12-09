@@ -1,7 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 
@@ -65,43 +64,6 @@ record WebSearchRequest(String query, DomainFilter filter, int maxResults, Strin
         }
         return new WebSearchRequest(String.join(" ", query), new DomainFilter(allowed, blocked),
                                  maxResults, null);
-    }
-
-    /**
-     * The argument vector picocli's bound fields stand for, so both entry points share
-     * {@link #parse}.
-     *
-     * @param queryParts the query words, or {@code null}
-     * @param allowed    the domains given with {@code -a}, or {@code null}
-     * @param blocked    the domains given with {@code -b}, or {@code null}
-     * @param numResults the result count, or {@code null}
-     * @return the arguments, with the count left out when it is the default
-     */
-    static String[] argv(String[] queryParts, String[] allowed, String[] blocked,
-                         Integer numResults) {
-        List<String> args = new ArrayList<>();
-        if (queryParts != null) {
-            Collections.addAll(args, queryParts);
-        }
-        args.addAll(flagged("-a", allowed));
-        args.addAll(flagged("-b", blocked));
-        if (numResults != null && numResults != DEFAULT_RESULTS) {
-            args.add("-n");
-            args.add(numResults.toString());
-        }
-        return args.toArray(new String[0]);
-    }
-
-    /** Each value with the flag in front of it, or nothing when there are no values. */
-    private static List<String> flagged(String flag, String[] values) {
-        List<String> args = new ArrayList<>();
-        if (values != null) {
-            for (String value : values) {
-                args.add(flag);
-                args.add(value);
-            }
-        }
-        return args;
     }
 
     /**

@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.ai;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.ai.catalog.ModelCatalog;
 import com.eonmux.cadetcoder.ai.providers.ProviderRegistry;
 import com.eonmux.cadetcoder.ai.templates.ChatTemplateRegistry;
@@ -46,7 +47,8 @@ public class DefaultAIClientFactoryTest {
                 new ImageChannel(new ModelCatalog(() -> baseDir, new ProviderRegistry(),
                                                   TestClock.standing())),
                 WireKnowledge.none());
-        factory = new DefaultAIClientFactory(settings, shaping, TestClock.standing());
+        factory = new DefaultAIClientFactory(settings, shaping, TestClock.standing(),
+                                             ManualTicker.standing());
     }
 
     /** A loopback URL whose port was just released by the system, so nothing answers on it. */

@@ -1,5 +1,7 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.ai.parsing.ActionBlockParser;
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.session.ResumePoint;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import com.eonmux.cadetcoder.util.ExitCode;
@@ -22,6 +24,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * ({@link AgentActions}).
  */
 class ArunWithNobodyThereIsSteppedToItsEndTest {
+
+    /** Reads an action block in a reply, as the classic loop does. */
+    private static final ActionBlockParser BLOCKS = new ActionBlockParser(ManualTicker.standing());
 
     private TestOutputCapture output;
 
@@ -169,7 +174,7 @@ class ArunWithNobodyThereIsSteppedToItsEndTest {
         String reply = "COMMAND:  \ncomplete the summary";
 
         // Act
-        AgentAction action = AgentActions.from(reply);
+        AgentAction action = AgentActions.from(reply, BLOCKS);
 
         // Assert
         assertThat(action).isNull();
@@ -178,14 +183,14 @@ class ArunWithNobodyThereIsSteppedToItsEndTest {
     @Test
     void aReplyThatOpensWithCompleteIsACompletion() {
         // Act
-        AgentAction bare  = AgentActions.from("complete all tests pass");
-        AgentAction alone = AgentActions.from("  Complete  ");
+        AgentAction bare  = AgentActions.from("complete all tests pass", BLOCKS);
+        AgentAction alone = AgentActions.from("  Complete  ", BLOCKS);
 
         // Assert
         assertThat(bare.command()).isEqualTo("complete");
         assertThat(bare.args()).containsExactly("all", "tests", "pass");
         assertThat(alone.args()).isEmpty();
-        assertThat(AgentActions.from("Sure, I will help")).isNull();
-        assertThat(AgentActions.from(null)).isNull();
+        assertThat(AgentActions.from("Sure, I will help", BLOCKS)).isNull();
+        assertThat(AgentActions.from(null, BLOCKS)).isNull();
     }
 }

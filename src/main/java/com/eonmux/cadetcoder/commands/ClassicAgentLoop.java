@@ -2,12 +2,14 @@ package com.eonmux.cadetcoder.commands;
 
 import com.eonmux.cadetcoder.ai.SystemPromptProvider;
 import com.eonmux.cadetcoder.ai.UberMode;
+import com.eonmux.cadetcoder.ai.parsing.ActionBlockParser;
 import com.eonmux.cadetcoder.ai.request.PromptData;
 import com.eonmux.cadetcoder.commands.IterativeCommand.StepResult;
 import com.eonmux.cadetcoder.jobs.BackgroundNotices;
 import com.eonmux.cadetcoder.net.LLMContextOverflowException;
 import com.eonmux.cadetcoder.net.LLMException;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
+import com.eonmux.cadetcoder.util.Ticker;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -34,6 +36,10 @@ final class ClassicAgentLoop {
     private final SystemPromptProvider principles;
     /** The timers that came due and the jobs that ended or still run, told each step. */
     private final BackgroundNotices    notices;
+    /** What the run's time is measured on: a reply's wait, and the reading of an action block. */
+    private final Ticker               ticker;
+    /** Reads an action block in the model's reply. */
+    private final ActionBlockParser    blocks;
 
     /**
      * @param agent   the command this loop runs for: its model, its index, its interruption, its
@@ -47,6 +53,8 @@ final class ClassicAgentLoop {
         this.historyFit = new AgentHistoryFit(settings.conversation().model(), settings.compaction());
         this.principles = settings.conversation().model().principles();
         this.notices    = settings.background().notices();
+        this.ticker     = settings.conversation().ticker();
+        this.blocks     = new ActionBlockParser(ticker);
     }
 
     /**
@@ -155,7 +163,7 @@ final class ClassicAgentLoop {
      * @return what the run came to, or {@code null} to take another turn
      */
     private StepResult actOn(AgentState state, Map<String, Object> context, String reply) {
-        AgentAction action = AgentActions.from(reply);
+        AgentAction action = AgentActions.from(reply, blocks);
         if (action == null) {
             askForTheFormatAgain(context, reply);
             return null;
@@ -330,10 +338,10 @@ final class ClassicAgentLoop {
      */
     private String reply(String systemPrompt, String userPrompt) {
         agent.logAIStart("agent-ai", userPrompt, new HashMap<>());
-        long   started = System.currentTimeMillis();
+        long   started = ticker.nanos();
         String reply   = agent.completions().complete(new PromptData(systemPrompt, userPrompt),
                                                        new HashMap<>());
-        agent.logAIComplete("agent-ai", reply, System.currentTimeMillis() - started);
+        agent.logAIComplete("agent-ai", reply, ticker.since(started).toMillis());
         return reply;
     }
 }

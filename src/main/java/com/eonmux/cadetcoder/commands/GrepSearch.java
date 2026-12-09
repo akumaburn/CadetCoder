@@ -3,6 +3,7 @@ package com.eonmux.cadetcoder.commands;
 import com.eonmux.cadetcoder.security.SecurityValidator;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.util.ProjectTreeWalk;
+import com.eonmux.cadetcoder.util.Ticker;
 
 import java.io.IOException;
 import java.nio.file.FileVisitOption;
@@ -53,6 +54,8 @@ final class GrepSearch {
     private final GrepMatching          matching;
     private final BooleanSupplier       interrupted;
     private final LoggingCommandSupport log;
+    /** What the time each file took to search is measured on. */
+    private final Ticker                ticker;
     private final SecurityValidator     securityValidator;
     private final ProjectTreeWalk       treeWalk;
     private final GrepOmissions         omissions;
@@ -65,21 +68,24 @@ final class GrepSearch {
      *
      * @param interrupted whether the person at the terminal has asked for this to stop
      * @param log         where the walk narrates itself
+     * @param ticker      what the time each file took to search is measured on
      */
-    record Caller(BooleanSupplier interrupted, LoggingCommandSupport log) {
+    record Caller(BooleanSupplier interrupted, LoggingCommandSupport log, Ticker ticker) {
     }
 
     /**
      * @param scope    where to look
      * @param matching what counts as a match, and what is kept around one
      * @param access   the file rules every file is put to, and what the walk skips
-     * @param caller   whether to stop, and where the walk narrates itself
+     * @param caller   whether to stop, where the walk narrates itself, and what its time is
+     *                 measured on
      */
     GrepSearch(GrepScope scope, GrepMatching matching, FileAccess access, Caller caller) {
         this.scope             = scope;
         this.matching          = matching;
         this.interrupted       = caller.interrupted();
         this.log               = caller.log();
+        this.ticker            = caller.ticker();
         this.securityValidator = access.rules();
         this.treeWalk          = access.treeWalk();
         this.omissions         = new GrepOmissions(access.rules());
@@ -133,9 +139,9 @@ final class GrepSearch {
     /** Searches one file, degrading per file rather than per walk. */
     private void searchOne(Path file, GrepFileReader reader, Map<Path, List<GrepMatch>> results) {
         try {
-            long                     started = System.currentTimeMillis();
+            long                     started = ticker.nanos();
             GrepFileReader.FileLines read    = reader.read(file);
-            long                     took    = System.currentTimeMillis() - started;
+            long                     took    = ticker.since(started).toMillis();
 
             if (read.decodedLossily()) {
                 omissions.decodedLossily(file);

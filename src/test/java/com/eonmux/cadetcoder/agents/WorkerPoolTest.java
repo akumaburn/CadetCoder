@@ -32,7 +32,7 @@ public class WorkerPoolTest {
                                                                  new JobRegistry(ManualTicker.standing()),
                                                                  new WorkerRegistry());
     private final WorkerPool     pool       = new WorkerPool(new Configuration().getPerformance(),
-                                                             background::scopeEnded);
+                                                             background::scopeEnded, ManualTicker.standing());
 
     @After
     public void tearDown() {

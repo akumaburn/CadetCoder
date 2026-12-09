@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.agents;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.config.PerformanceConfig;
 
 import org.junit.After;
@@ -34,7 +35,7 @@ public class TheConfiguredThreadCountIsTheOneThatIsUsedTest {
         performance.setThreads(threads);
         performance.setParallelProcessing(parallel);
         // Only how many run at once is asked, so no worker runs and no scope of one ever ends.
-        return new WorkerPool(performance, scope -> { }).concurrency();
+        return new WorkerPool(performance, scope -> { }, ManualTicker.standing()).concurrency();
     }
 
     @Test

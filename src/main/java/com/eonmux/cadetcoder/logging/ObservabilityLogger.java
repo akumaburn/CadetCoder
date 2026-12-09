@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.logging;
 
 import com.eonmux.cadetcoder.logging.LogConsole.Mark;
+import com.eonmux.cadetcoder.util.Ticker;
 
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -394,13 +395,27 @@ public final class ObservabilityLogger {
     }
 
     /**
-     * Create a trace for the full lifecycle of an operation.
+     * Create a trace for the full lifecycle of an operation, timed on {@link System#nanoTime}.
+     *
+     * <p>The loggers are process-wide, so they read the process's own monotonic count rather than
+     * a run's ticker: no change of the wall clock during the operation moves its duration.</p>
      *
      * @param operationName the operation
      * @return the trace, already started
      */
     public OperationTrace startTrace(String operationName) {
-        return new OperationTrace(this, operationName);
+        return startTrace(operationName, System::nanoTime);
+    }
+
+    /**
+     * Create a trace for the full lifecycle of an operation, timed on the ticker given.
+     *
+     * @param operationName the operation
+     * @param ticker        what the operation's duration is measured on
+     * @return the trace, already started
+     */
+    OperationTrace startTrace(String operationName, Ticker ticker) {
+        return new OperationTrace(this, operationName, ticker);
     }
 
     /**
@@ -411,13 +426,17 @@ public final class ObservabilityLogger {
     public static final class OperationTrace {
         private final ObservabilityLogger logger;
         private final String operationName;
-        private final long startTime;
+        /** What the operation's duration is measured on. */
+        private final Ticker ticker;
+        /** The ticker's reading when the operation started. */
+        private final long startNanos;
         private final Map<String, Object> context;
 
-        private OperationTrace(ObservabilityLogger logger, String operationName) {
+        private OperationTrace(ObservabilityLogger logger, String operationName, Ticker ticker) {
             this.logger = logger;
             this.operationName = operationName;
-            this.startTime = System.currentTimeMillis();
+            this.ticker = ticker;
+            this.startNanos = ticker.nanos();
             this.context = new ConcurrentHashMap<>();
 
             logger.commandStep(operationName, "Started");
@@ -453,7 +472,7 @@ public final class ObservabilityLogger {
          * @param message what it achieved
          */
         public void success(String message) {
-            long duration = System.currentTimeMillis() - startTime;
+            long duration = ticker.since(startNanos).toMillis();
             logger.commandStep(operationName + " [OK]", message + " (" + duration + "ms)");
             logger.performance(operationName, duration, context);
         }
@@ -465,7 +484,7 @@ public final class ObservabilityLogger {
          * @param exception the cause; may be {@code null}
          */
         public void failure(String message, Exception exception) {
-            long duration = System.currentTimeMillis() - startTime;
+            long duration = ticker.since(startNanos).toMillis();
             logger.error(operationName, message + " (after " + duration + "ms)", exception);
         }
     }

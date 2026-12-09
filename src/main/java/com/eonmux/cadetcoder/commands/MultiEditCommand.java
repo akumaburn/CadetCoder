@@ -4,18 +4,14 @@ import com.eonmux.cadetcoder.ai.PromptSettings;
 import com.eonmux.cadetcoder.ai.StandInAnswer;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
 import picocli.CommandLine.Command;
-import picocli.CommandLine.Option;
-import picocli.CommandLine.Parameters;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.Callable;
 
 /**
  * Applies several edits to one file, all or nothing.
@@ -28,15 +24,9 @@ import java.util.concurrent.Callable;
  * {@link IterativeExecutor}.</p>
  */
 @Command (name = "multiedit", description = "Apply several edits to one file, all or nothing")
-public final class MultiEditCommand extends LoggingCommandSupport implements IterativeCommand, Callable<Integer> {
+public final class MultiEditCommand extends LoggingCommandSupport implements IterativeCommand {
 
-    @Parameters (index = "0", description = "The file to edit")
-    private String filePath;
-
-    @Parameters (index = "1..*", description = "The edit request text or edit operations")
-    private String[] editRequestParts;
-
-    @Option (names = {"-r", "--replace-all"}, description = "Replace all occurrences for each edit")
+    /** Whether each edit of this run replaces every occurrence; set from the run's arguments. */
     private boolean replaceAll;
 
     /** The conversation the dialogue holds, and the rules the file is put to. */
@@ -228,25 +218,6 @@ public final class MultiEditCommand extends LoggingCommandSupport implements Ite
             operations.add(new EditOperation(parts[i], parts[i + 1], replaceAll));
         }
         return operations;
-    }
-
-    @Override
-    public Integer call() throws Exception {
-        if (filePath == null) {
-            return execute(replaceAll ? new String[] {"-r"} : new String[0]);
-        }
-        List<String> argList = new ArrayList<>();
-        argList.add(filePath);
-        if (editRequestParts != null) {
-            Collections.addAll(argList, editRequestParts);
-        }
-        // The picocli-bound flag goes back into argv so execute() has one source of truth for it,
-        // as AgentCommand.call() does for its own options. execute() resets the field, since this
-        // command is a reused singleton, and would otherwise discard a --replace-all picocli bound.
-        if (replaceAll) {
-            argList.add("-r");
-        }
-        return execute(argList.toArray(new String[0]));
     }
 
     @Override

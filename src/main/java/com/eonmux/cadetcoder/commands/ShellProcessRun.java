@@ -4,6 +4,7 @@ import com.eonmux.cadetcoder.security.SecretRedactor;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.ui.ProgramOutput;
 import com.eonmux.cadetcoder.util.ExitCode;
+import com.eonmux.cadetcoder.util.Ticker;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -49,34 +50,35 @@ final class ShellProcessRun {
     private final LoggingCommandSupport log;
     private final BooleanSupplier       interrupted;
     private final CommandRegistry       registry;
+    /** What the time a process ran for is measured on. */
+    private final Ticker                ticker;
 
     /**
      * @param log         where the run narrates itself
      * @param interrupted whether the person has asked for the command to stop
      * @param registry    the commands of this tool, to recognise one given to the shell as a
      *                    program
+     * @param ticker      what the time a process ran for is measured on
      */
-    ShellProcessRun(LoggingCommandSupport log, BooleanSupplier interrupted, CommandRegistry registry) {
+    ShellProcessRun(LoggingCommandSupport log, BooleanSupplier interrupted, CommandRegistry registry,
+                    Ticker ticker) {
         this.log         = log;
         this.interrupted = interrupted;
         this.registry    = registry;
+        this.ticker      = ticker;
     }
 
     /**
      * The pieces of one started process that its ending has to deal with.
      *
-     * @param command   the command line, for the log
-     * @param process   the running process
-     * @param capture   the output reader's task
-     * @param output    what it has printed so far
-     * @param startedAt when it was started, in epoch milliseconds
+     * @param command      the command line, for the log
+     * @param process      the running process
+     * @param capture      the output reader's task
+     * @param output       what it has printed so far
+     * @param startedNanos the ticker's reading when it was started
      */
     private record Running(String command, Process process, Future<?> capture,
-                           StringBuffer output, long startedAt) {
-
-        long elapsed() {
-            return System.currentTimeMillis() - startedAt;
-        }
+                           StringBuffer output, long startedNanos) {
 
         /** Stops the reader and the process, for an ending that does not wait for either. */
         void abandon() {
@@ -95,7 +97,7 @@ final class ShellProcessRun {
      */
     int run(String command, int timeoutMs) throws IOException {
         log.logStep("Creating process", String.format("bash -c \"%s\"", command));
-        long    processStartTime = System.currentTimeMillis();
+        long    processStartTime = ticker.nanos();
         Process process          = startedProcess(command);
 
         // StringBuffer, not StringBuilder: the reader task appends on the executor's thread
@@ -117,6 +119,11 @@ final class ShellProcessRun {
         });
         return ended(new Running(command, process, capture, output, processStartTime),
                      executor, timeoutMs);
+    }
+
+    /** @return how many milliseconds the process has run for */
+    private long elapsedMs(Running running) {
+        return ticker.since(running.startedNanos()).toMillis();
     }
 
     /**
@@ -181,7 +188,7 @@ final class ShellProcessRun {
     /** Reports a process that ended by itself, with what it printed and how it exited. */
     private int reportFinished(Running running) {
         int  exitCode        = running.process().exitValue();
-        long processDuration = running.elapsed();
+        long processDuration = elapsedMs(running);
 
         log.logPerformance("Process execution", processDuration);
         log.logDataProcessing("Command output", "lines",
@@ -341,7 +348,7 @@ final class ShellProcessRun {
     private int reportTakenBack(Running running) {
         log.logDebug("Command execution", String.format("COMMAND: %s", running.command()));
         log.logDebug("Command execution", "STATUS: INTERRUPTED");
-        log.logDebug("Command execution", String.format("DURATION: %dms", running.elapsed()));
+        log.logDebug("Command execution", String.format("DURATION: %dms", elapsedMs(running)));
         logPartialOutput(running.output().toString(),
                          "PARTIAL_OUTPUT: <no output captured before interruption>");
 
@@ -358,7 +365,7 @@ final class ShellProcessRun {
      * @return {@code 1}
      */
     private int reportTimeout(Running running, int timeoutMs) {
-        long processDuration = running.elapsed();
+        long processDuration = elapsedMs(running);
         log.logError("Process execution",
                 String.format("Command timed out after %dms (limit: %dms)", processDuration, timeoutMs));
 
@@ -393,7 +400,7 @@ final class ShellProcessRun {
     private int handleInterruption(Running running) {
         log.logDebug("Command execution", String.format("COMMAND: %s", running.command()));
         log.logDebug("Command execution", "STATUS: INTERRUPTED");
-        log.logDebug("Command execution", String.format("DURATION: %dms", running.elapsed()));
+        log.logDebug("Command execution", String.format("DURATION: %dms", elapsedMs(running)));
 
         running.abandon();
         // Re-assert the interrupt flag so the registry monitor / outer loop observes it.

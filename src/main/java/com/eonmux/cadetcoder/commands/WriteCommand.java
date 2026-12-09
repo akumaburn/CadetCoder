@@ -8,13 +8,12 @@ import com.eonmux.cadetcoder.ui.CommandUsage;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.util.ExitCode;
 import com.eonmux.cadetcoder.util.ProjectTreeWalk;
-import picocli.CommandLine.*;
+import picocli.CommandLine.Command;
 
 import java.io.IOException;
 import java.nio.file.*;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.Callable;
 import java.util.function.Supplier;
 
 /**
@@ -29,7 +28,7 @@ import java.util.function.Supplier;
  * <p>Not thread-safe: the registry reuses one instance, and a run keeps its state in fields.</p>
  */
 @Command (name = "write", description = "Write content to a file")
-public final class WriteCommand extends LoggingCommandSupport implements CommandRegistry.Command, CommandRegistry.InterruptibleCommand, Callable<Integer> {
+public final class WriteCommand extends LoggingCommandSupport implements CommandRegistry.Command, CommandRegistry.InterruptibleCommand {
 
     private final CommandLog log = new CommandLog(this::logStep, this::logWarning, this::logErrorQuietly);
 
@@ -42,36 +41,22 @@ public final class WriteCommand extends LoggingCommandSupport implements Command
     /** The files the session has seen, which a file overwritten must be among. */
     private final ReadBeforeEdit         reads;
 
-    @Parameters (index = "0", description = "The file path to write to")
-    private String filePath;
-
     private CommandRegistry.InterruptionContext interruptionContext;
 
     /**
      * @param safeguards the run's safety policy: read-only mode, the file rules and the write
      *                   policy
      * @param treeWalk   what the search for a file of the same name elsewhere skips
-     * @param sessions   the run's session, saved before the file is written so the write can be
-     *                   undone
-     * @param reads      the files the session has seen, which a file overwritten must be among and
-     *                   a file written joins
+     * @param files      the run's session, saved before the file is written so the write can be
+     *                   undone, and the files it has seen, which a file overwritten must be among
+     *                   and a file written joins
      */
-    public WriteCommand(Safeguards safeguards, ProjectTreeWalk treeWalk,
-                        Supplier<SessionStore> sessions, ReadBeforeEdit reads) {
+    public WriteCommand(Safeguards safeguards, ProjectTreeWalk treeWalk, SessionFiles files) {
         this.safeguards = Objects.requireNonNull(safeguards, "safeguards");
         this.treeWalk   = Objects.requireNonNull(treeWalk, "treeWalk");
-        this.sessions   = Objects.requireNonNull(sessions, "sessions");
-        this.reads      = Objects.requireNonNull(reads, "reads");
+        this.sessions   = files.sessions();
+        this.reads      = files.reads();
     }
-
-    @Parameters (index = "1..*", description = "Content to write (or use -i for interactive input)")
-    private String[] contentParts;
-
-    @Option (names = {"-i", "--interactive"}, description = "Enter content interactively")
-    private boolean interactive;
-
-    @Option (names = {"-f", "--force"}, description = "Force overwrite without confirmation")
-    private boolean force;
 
     @Override
     public void setInterruptionContext(CommandRegistry.InterruptionContext context) {
@@ -252,12 +237,6 @@ public final class WriteCommand extends LoggingCommandSupport implements Command
     @Override
     public String getUsage() {
         return "write <file_path> [content] [-i|--interactive] [-f|--force]";
-    }
-
-    @Override
-    public Integer call() throws IOException {
-        String content = contentParts != null ? String.join(" ", contentParts) : "";
-        return writeFile(new WriteRequest(filePath, content, interactive, force));
     }
 
     /**

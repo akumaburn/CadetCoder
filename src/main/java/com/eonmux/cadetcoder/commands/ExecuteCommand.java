@@ -6,7 +6,6 @@ import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.util.ExitCode;
 import com.eonmux.cadetcoder.util.ProjectTreeWalk;
 import picocli.CommandLine.Command;
-import picocli.CommandLine.Parameters;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -15,10 +14,7 @@ import java.util.Objects;
 
 /** Runs a script file of this tool's commands, one per line, through {@link ScriptExecutor}. */
 @Command (name = "execute", description = "Run a file of commands, one per line")
-public final class ExecuteCommand implements CommandRegistry.Command, java.util.concurrent.Callable<Integer> {
-
-    @Parameters (index = "0", description = "Path to script file")
-    private String scriptFilePath;
+public final class ExecuteCommand implements CommandRegistry.Command {
 
     private final CommandRegistryFactory registries;
     /** Finds the script a path means, offering near matches when there is none. */
@@ -39,20 +35,14 @@ public final class ExecuteCommand implements CommandRegistry.Command, java.util.
     }
 
     @Override
-    public Integer call() throws Exception {
-        return execute(new String[] {scriptFilePath});
-    }
-
-    @Override
     public int execute(String[] args) {
         if (args.length == 0) {
             OutputFormatter.printError("Script file path is required");
             return 1;
         }
 
-        // A local, not the field. The registry builds one ExecuteCommand and hands it every
-        // run, so a field written here is the argument the NEXT run starts from; the field is
-        // picocli's binding for call() and nothing else.
+        // A local: the registry builds one ExecuteCommand and hands it every run, so a field
+        // written here would be the argument the NEXT run starts from.
         ScriptChoice choice = scriptAt(args[0]);
         if (choice.script() == null) {
             return choice.exitCode();

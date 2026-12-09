@@ -74,7 +74,7 @@ public class EachShellKeyDoesWhatItSaysTest {
         navigation = new ShellNavigation(console, selection, flash, repaint);
         activity   = new ShellActivity(
                 Glyphs.ASCII, transcript, prompt,
-                new ShellActivity.Pending(new RequestMetricsRecorder(),
+                new ShellActivity.Pending(new RequestMetricsRecorder(ManualTicker.standing()),
                                           new QueuedMessages(request -> { }),
                                           new WorkerRegistry()));
         ShellScrollback scrollback =

@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.agents;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.ai.parsing.AIAction;
 import com.eonmux.cadetcoder.ai.parsing.ActionBlockParser;
 import com.eonmux.cadetcoder.ai.parsing.ParsedResponse;
@@ -21,7 +22,7 @@ public class WorkersActionParsingTest {
                        + "ARGS: " + argsLine + "\n"
                        + "REASON: split the review\n"
                        + "ACTION_END";
-        ParsedResponse response = new ActionBlockParser()
+        ParsedResponse response = new ActionBlockParser(ManualTicker.standing())
                 .parse(block, new ParsingContext.Builder("review this").build());
         assertThat(response.getActions()).isNotEmpty();
         AIAction legacy = response.getActions().get(0).toLegacyAction();

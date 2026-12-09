@@ -38,7 +38,7 @@ public class TheWorkerNumbersOfARunTest {
                                                                  new WorkerRegistry());
     private final WorkerRegistry workers    = background.workers();
     private final WorkerPool     pool       = new WorkerPool(new Configuration().getPerformance(),
-                                                             background::scopeEnded);
+                                                             background::scopeEnded, ManualTicker.standing());
 
     private static List<WorkerTask> tasks(int... numbers) {
         List<WorkerTask> tasks = new ArrayList<>();

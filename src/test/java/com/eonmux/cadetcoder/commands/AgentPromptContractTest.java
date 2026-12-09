@@ -1,5 +1,7 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.ai.parsing.ActionBlockParser;
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Test;
 
@@ -38,7 +40,7 @@ public class AgentPromptContractTest {
 
     /** What the agent would make of one reply. Warnings are not what these tests assert on. */
     private static AgentAction parse(String response) {
-        return AgentActions.from(response);
+        return AgentActions.from(response, new ActionBlockParser(ManualTicker.standing()));
     }
 
     private static String commandOf(AgentAction action) {

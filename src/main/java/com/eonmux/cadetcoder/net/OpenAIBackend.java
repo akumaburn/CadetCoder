@@ -13,6 +13,7 @@ import com.eonmux.cadetcoder.logging.ProtocolCall;
 import com.eonmux.cadetcoder.logging.SessionLogger;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.ui.ThinkingView;
+import com.eonmux.cadetcoder.util.Ticker;
 
 import java.net.URI;
 import java.net.http.HttpRequest;
@@ -22,6 +23,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
@@ -44,16 +46,20 @@ public final class OpenAIBackend extends AbstractLLMBackend {
     private final CadetLogger         logger;
     private final DebugLogger         debugLogger;
     private final ObservabilityLogger observabilityLogger;
+    /** What the time a request took is measured on. */
+    private final Ticker              ticker;
 
     /**
-     * @param modelName   the model every request names
-     * @param apiEndpoint the API's base URL, without {@code /v1}
-     * @param apiKey      the bearer credential
-     * @param link        the client every request is sent on, and the clock the backend reads
+     * @param settings the model every request names; the API's base URL, without {@code /v1}; the
+     *                 bearer credential; and the client every request is sent on, with the clock
+     *                 the backend reads
+     * @param ticker   what the time a request took is measured on
      */
-    public OpenAIBackend(String modelName, String apiEndpoint, String apiKey, BackendLink link) {
-        super(modelName, apiEndpoint, PROVIDER_ID, link);
-        this.apiKey = apiKey;
+    public OpenAIBackend(BackendSettings settings, Ticker ticker) {
+        super(settings.model(), settings.baseUrl(), PROVIDER_ID, settings.link());
+        String apiEndpoint = settings.baseUrl();
+        this.ticker = Objects.requireNonNull(ticker, "ticker");
+        this.apiKey = settings.apiKey();
         this.logger              = CadetLogger.getLogger(OpenAIBackend.class);
         this.debugLogger         = DebugLogger.getInstance();
         this.observabilityLogger = ObservabilityLogger.forComponent(COMPONENT);
@@ -95,7 +101,7 @@ public final class OpenAIBackend extends AbstractLLMBackend {
         String json   = ProviderJson.request(buildBody(promptData, settings.temperature(), settings.maxTokens()));
         String logged = loggedBody(promptData, settings, json);
 
-        long startTime = System.currentTimeMillis();
+        long startTime = ticker.nanos();
         recordRequest(promptData, settings, logged);
 
         HttpRequest request = post(endpoint, json, settings.timeoutSeconds());
@@ -104,7 +110,7 @@ public final class OpenAIBackend extends AbstractLLMBackend {
                 COMPONENT, new LoggedModelRequest(getModelName(), endpoint, logged, parameters));
 
         HttpResponse<String> response = sendWithRetry(request);
-        long duration = System.currentTimeMillis() - startTime;
+        long duration = ticker.since(startTime).toMillis();
         recordResponse(response, endpoint, duration);
         rejectUnlessAnswered(response, endpoint);
         return answerIn(response, endpoint, duration);

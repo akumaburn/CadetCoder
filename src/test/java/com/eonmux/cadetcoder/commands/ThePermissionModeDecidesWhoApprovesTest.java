@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.ai.CommandApproval;
 import com.eonmux.cadetcoder.ai.RecentRequests;
 import com.eonmux.cadetcoder.ai.SafetyCheck;
@@ -87,7 +88,8 @@ public class ThePermissionModeDecidesWhoApprovesTest {
                 new SafetyCheck.Evidence(safeguards.rules(), RecentRequests.NONE));
         try (MockedStatic<OutputRouter> routers = mockStatic(OutputRouter.class)) {
             routers.when(OutputRouter::getInstance).thenReturn(router);
-            return new BashCommand(services.registry(), safeguards, check).execute(command);
+            return new BashCommand(services.registry(), safeguards, check,
+                                   ManualTicker.standing()).execute(command);
         }
     }
 

@@ -8,6 +8,7 @@ import com.eonmux.cadetcoder.commands.IterativeCommand.StepResult;
 import com.eonmux.cadetcoder.net.LLMException;
 import com.eonmux.cadetcoder.ui.InteractivePrompts;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
+import com.eonmux.cadetcoder.util.Ticker;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -61,14 +62,14 @@ final class EditDrafting {
         PromptBuilder promptBuilder = startPrompt(editReq, context);
 
         owner.logStep("Searching for relevant code snippets");
-        long         searchStartTime = System.currentTimeMillis();
+        long         searchStartTime = ticker().nanos();
         List<String> snippets;
         try {
             snippets = owner.prompts().project().index().open().searchRelevantSnippets(editReq);
         } catch (IOException | IllegalStateException e) {
             return StepResult.failure("Error preparing edit: " + e.getMessage(), context);
         }
-        long searchDuration = System.currentTimeMillis() - searchStartTime;
+        long searchDuration = ticker().since(searchStartTime).toMillis();
         owner.logDataProcessing("Context search", "snippets", snippets.size(), searchDuration);
         return withSnippets(args, context, promptBuilder, snippets);
     }
@@ -247,6 +248,11 @@ final class EditDrafting {
         }
     }
 
+    /** @return what the time a search and the model's answer took is measured on */
+    private Ticker ticker() {
+        return owner.settings().conversation().ticker();
+    }
+
     /**
      * Sends the prompt and records the reply in the debug log.
      *
@@ -255,10 +261,10 @@ final class EditDrafting {
      * @return the model's reply
      */
     private String askModel(PromptData promptData, String request) {
-        long   aiStartTime = System.currentTimeMillis();
+        long   aiStartTime = ticker().nanos();
         String aiResponse  = owner.settings().model().completions().complete(promptData,
                                                                              new HashMap<>());
-        long   aiDuration  = System.currentTimeMillis() - aiStartTime;
+        long   aiDuration  = ticker().since(aiStartTime).toMillis();
 
         owner.logDebug("AI Response", String.format("REQUEST: %s", request));
         owner.logDebug("AI Response", "MODEL: edit");

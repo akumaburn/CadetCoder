@@ -7,14 +7,13 @@ import picocli.CommandLine.Command;
 
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.Callable;
 import java.util.function.Supplier;
 
 /**
  * Prints the session's to-do list, grouped by status, with a count of each.
  */
 @Command (name = "todoread", description = "Read the current to-do list for the session")
-public final class TodoReadCommand implements CommandRegistry.Command, Callable<Integer> {
+public final class TodoReadCommand implements CommandRegistry.Command {
 
     /** The shared glyph set, so these marks degrade with the rest of the console. */
     private static final com.eonmux.cadetcoder.ui.Glyphs GLYPHS =
@@ -26,11 +25,6 @@ public final class TodoReadCommand implements CommandRegistry.Command, Callable<
     /** @param sessions the run's session, opened when the list is first read */
     public TodoReadCommand(Supplier<SessionStore> sessions) {
         this.sessions = Objects.requireNonNull(sessions, "sessions");
-    }
-
-    @Override
-    public Integer call() throws Exception {
-        return execute(new String[0]);
     }
 
     @Override

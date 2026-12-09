@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.config.SecurityConfig;
 import org.junit.Test;
 
@@ -12,7 +13,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class JSONSchemaParserFlatTest {
 
-    private final JSONSchemaParser parser = new JSONSchemaParser(gate());
+    private final JSONSchemaParser parser = new JSONSchemaParser(gate(), ManualTicker.standing());
 
     /** A context with no command whitelist, so command validity is not the thing under test here. */
     private ParsingContext ctx(String userRequest) {

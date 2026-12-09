@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.ai.RecentRequests;
 import com.eonmux.cadetcoder.ai.SafetyCheck;
 import com.eonmux.cadetcoder.config.SecurityConfig;
@@ -58,7 +59,7 @@ public class BashOutlivesItsBackgroundChildrenTest {
         Safeguards safeguards = services.services().safeguards();
         bashCommand   = new BashCommand(services.registry(), safeguards, new SafetyCheck(
                 services.completions(),
-                new SafetyCheck.Evidence(safeguards.rules(), RecentRequests.NONE)));
+                new SafetyCheck.Evidence(safeguards.rules(), RecentRequests.NONE)), ManualTicker.standing());
         outputCapture = new TestOutputCapture();
         outputCapture.startCapture();
     }

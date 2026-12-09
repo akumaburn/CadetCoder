@@ -10,7 +10,6 @@ import com.eonmux.cadetcoder.resume.ResumeScope;
 import com.eonmux.cadetcoder.session.ResumePoint;
 import com.eonmux.cadetcoder.util.ExitCode;
 import picocli.CommandLine.Command;
-import picocli.CommandLine.Parameters;
 
 import java.util.*;
 
@@ -26,10 +25,7 @@ import java.util.*;
  * <p>Not thread-safe: one instance drives one conversation at a time.</p>
  */
 @Command (name = "chat", description = "Ask the AI for an explanation or a change")
-public final class ChatCommand extends LoggingCommandSupport implements IterativeCommand, CommandRegistry.InterruptibleCommand, java.util.concurrent.Callable<Integer> {
-
-    @Parameters (index = "0..*", description = "The chat request or question")
-    private String[] requestParts;
+public final class ChatCommand extends LoggingCommandSupport implements IterativeCommand, CommandRegistry.InterruptibleCommand {
 
     private final CommandRegistry commandRegistry;
     private CommandRegistry.InterruptionContext interruptionContext;
@@ -149,12 +145,9 @@ public final class ChatCommand extends LoggingCommandSupport implements Iterativ
         return executeStep(args, context.toMap(), null);
     }
 
-    /** @return the request's words: the arguments when there are any, else the bound parameters */
-    private String[] requestIn(String[] args) {
-        if (args != null && args.length > 0) {
-            return args;
-        }
-        return requestParts != null ? requestParts : new String[0];
+    /** @return the request's words: the arguments, or none */
+    private static String[] requestIn(String[] args) {
+        return args != null ? args : new String[0];
     }
 
     @Override
@@ -275,11 +268,6 @@ public final class ChatCommand extends LoggingCommandSupport implements Iterativ
     /** @return the registry the model's actions are dispatched through */
     CommandRegistry registry() {
         return commandRegistry;
-    }
-
-    @Override
-    public Integer call() throws Exception {
-        return execute(requestParts);
     }
 
     @Override

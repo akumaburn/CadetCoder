@@ -5,8 +5,6 @@ import com.eonmux.cadetcoder.ui.InteractivePrompts;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.ui.UnifiedOutput;
 import picocli.CommandLine.Command;
-import picocli.CommandLine.Option;
-import picocli.CommandLine.Parameters;
 
 import java.io.IOException;
 import java.net.URISyntaxException;
@@ -14,10 +12,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.Callable;
 
 @Command (name = "websearch", description = "Search the web and summarize what comes back")
-public final class WebSearchCommand implements IterativeCommand, Callable<Integer> {
+public final class WebSearchCommand implements IterativeCommand {
 
     private static final String REFINE_QUESTION =
             "Would you like to refine your search or look for something specific in these results? (yes/no)";
@@ -36,18 +33,6 @@ public final class WebSearchCommand implements IterativeCommand, Callable<Intege
         this.conversation = Objects.requireNonNull(conversation, "conversation");
         this.search       = Objects.requireNonNull(search, "search");
     }
-
-    @Parameters (index = "0..*", description = "The search query")
-    private String[] queryParts;
-
-    @Option (names = {"-a", "--allow"}, description = "Only include results from these domains")
-    private String[] allowedDomains;
-
-    @Option (names = {"-b", "--block"}, description = "Exclude results from these domains")
-    private String[] blockedDomains;
-
-    @Option (names = {"-n", "--num-results", "--num"}, description = "Number of results to fetch")
-    private Integer numResults = WebSearchRequest.DEFAULT_RESULTS;
 
     private final Map<String, IterativeStep> steps = Map.of(
             "initial", (args, context, reply) -> initial(args, context),
@@ -227,11 +212,6 @@ public final class WebSearchCommand implements IterativeCommand, Callable<Intege
     public boolean supportsIterativeExecution(String[] args) {
         // Always support iterative execution for better interaction
         return true;
-    }
-
-    @Override
-    public Integer call() {
-        return execute(WebSearchRequest.argv(queryParts, allowedDomains, blockedDomains, numResults));
     }
 
     @Override

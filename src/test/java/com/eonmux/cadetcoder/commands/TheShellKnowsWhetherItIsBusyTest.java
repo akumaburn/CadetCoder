@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.agents.WorkerRegistry;
 import com.eonmux.cadetcoder.ai.metrics.RequestMetricsRecorder;
 import com.eonmux.cadetcoder.ui.Glyphs;
@@ -19,7 +20,7 @@ public class TheShellKnowsWhetherItIsBusyTest {
     private final ShellTranscript transcript = new ShellTranscript(10, 100);
     private final ShellActivity   activity   =
             new ShellActivity(Glyphs.ASCII, transcript, new PromptHandshake(),
-                              new ShellActivity.Pending(new RequestMetricsRecorder(),
+                              new ShellActivity.Pending(new RequestMetricsRecorder(ManualTicker.standing()),
                                                         new QueuedMessages(request -> { }),
                                                         new WorkerRegistry()));
 

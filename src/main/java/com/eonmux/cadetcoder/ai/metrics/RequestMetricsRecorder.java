@@ -1,8 +1,11 @@
 package com.eonmux.cadetcoder.ai.metrics;
 
+import com.eonmux.cadetcoder.util.Ticker;
+
+import java.util.Objects;
 import java.util.OptionalLong;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.LongSupplier;
 
 /**
  * Measures every LLM request: how much of the prompt was reusable, how much was new, how long the
@@ -40,19 +43,12 @@ public final class RequestMetricsRecorder {
      * next to it.</p>
      */
     private final TokenRateMeter inputRateMeter;
-    private final LongSupplier   clock;
 
     /**
-     * Sentinel for "no request in flight".
-     *
-     * <p>Deliberately not {@code 0}: zero is a legitimate clock reading, so using it as the sentinel
-     * made a request that started at time zero indistinguishable from no request at all, and the
-     * elapsed-time counter silently reported nothing.</p>
+     * What a request's duration and the in-flight counter are measured on: a ticker, so a step of
+     * the wall clock during a request neither makes its duration negative nor adds hours to it.
      */
-    private static final long NOT_IN_FLIGHT = Long.MIN_VALUE;
-
-    /** Millisecond timestamp of the in-flight request, or {@link #NOT_IN_FLIGHT} when none is running. */
-    private final AtomicLong inFlightSince = new AtomicLong(NOT_IN_FLIGHT);
+    private final Ticker         ticker;
 
     /**
      * The previous request's full prompt on THIS thread, used to measure the reusable prefix.
@@ -101,33 +97,37 @@ public final class RequestMetricsRecorder {
      */
     private boolean anyEstimated;
 
-    /** A recorder that has measured nothing yet, timing requests by the system clock. */
-    public RequestMetricsRecorder() {
-        this(new TokenRateMeter(), System::currentTimeMillis);
+    /**
+     * A recorder that has measured nothing yet.
+     *
+     * @param ticker what each request's duration and the throughput window are measured on
+     */
+    public RequestMetricsRecorder(Ticker ticker) {
+        this(new TokenRateMeter(ticker), ticker);
     }
 
     /**
-     * Creates a recorder with an explicit meter and clock, so the window and timings are testable
-     * without sleeping.
+     * Creates a recorder with an explicit meter, so the window is testable without sleeping.
      *
      * @param rateMeter the throughput meter to feed
-     * @param clock     the millisecond clock
+     * @param ticker    what each request's duration and the input window are measured on
      */
-    RequestMetricsRecorder(TokenRateMeter rateMeter, LongSupplier clock) {
+    RequestMetricsRecorder(TokenRateMeter rateMeter, Ticker ticker) {
         this.rateMeter      = rateMeter;
-        this.inputRateMeter = new TokenRateMeter(rateMeter.windowMillis(), clock);
-        this.clock          = clock;
+        this.inputRateMeter = new TokenRateMeter(rateMeter.windowMillis(), ticker);
+        this.ticker         = Objects.requireNonNull(ticker, "ticker");
     }
 
     /** A request that has started but not yet completed. */
     public static final class InFlight {
-        private final long   startedAtMillis;
+        /** The ticker's reading when the request started. */
+        private final long   startedNanos;
         private final String prompt;
         private final int    cachedInputTokens;
         private final int    newInputTokens;
 
-        private InFlight(long startedAtMillis, String prompt, int cachedInputTokens, int newInputTokens) {
-            this.startedAtMillis   = startedAtMillis;
+        private InFlight(long startedNanos, String prompt, int cachedInputTokens, int newInputTokens) {
+            this.startedNanos      = startedNanos;
             this.prompt            = prompt;
             this.cachedInputTokens = cachedInputTokens;
             this.newInputTokens    = newInputTokens;
@@ -161,10 +161,8 @@ public final class RequestMetricsRecorder {
         int total       = TokenEstimator.estimate(prompt);
         int fresh       = Math.max(0, total - cached);
 
-        long     now      = clock.getAsLong();
-        InFlight started  = new InFlight(now, prompt, cached, fresh);
+        InFlight started = new InFlight(ticker.nanos(), prompt, cached, fresh);
         inFlight.add(started);
-        inFlightSince.set(oldestStart(now));
         return started;
     }
 
@@ -206,13 +204,11 @@ public final class RequestMetricsRecorder {
         if (handle != null) {
             inFlight.remove(handle);
         }
-        inFlightSince.set(oldestStart(clock.getAsLong()));
     }
 
     private RequestMetrics record(InFlight handle, TokenUsage tokens, TokenSource source) {
-        long duration = Math.max(0, clock.getAsLong() - handle.startedAtMillis);
+        long duration = ticker.since(handle.startedNanos).toMillis();
         inFlight.remove(handle);
-        inFlightSince.set(oldestStart(clock.getAsLong()));
 
         // The prompt just sent becomes the baseline the NEXT request ON THIS THREAD is compared
         // against; another worker's prompt is a different conversation and would not share a prefix.
@@ -237,15 +233,21 @@ public final class RequestMetricsRecorder {
     }
 
     /**
-     * @param now the current clock reading
-     * @return when the oldest in-flight request started, or {@link #NOT_IN_FLIGHT} when none are
+     * How long the oldest request in flight has been running.
+     *
+     * <p>Ticker readings are compared only by their difference, so the oldest is the one that has
+     * run longest, not the one with the smallest reading.</p>
+     *
+     * @return its elapsed milliseconds, or empty when no request is in flight
      */
-    private long oldestStart(long now) {
-        long oldest = Long.MAX_VALUE;
+    private OptionalLong oldestElapsedMillis() {
+        long now     = ticker.nanos();
+        long longest = -1;
         for (InFlight handle : inFlight) {
-            oldest = Math.min(oldest, handle.startedAtMillis);
+            longest = Math.max(longest, now - handle.startedNanos);
         }
-        return oldest == Long.MAX_VALUE ? NOT_IN_FLIGHT : Math.min(oldest, now);
+        return longest < 0 ? OptionalLong.empty()
+                           : OptionalLong.of(TimeUnit.NANOSECONDS.toMillis(longest));
     }
 
     /** A live view of the request currently in flight. */
@@ -339,22 +341,25 @@ public final class RequestMetricsRecorder {
      * @return the status, or empty when no request is in flight
      */
     public java.util.Optional<InFlightStatus> inFlightStatus() {
-        long since = inFlightSince.get();
-        if (since == NOT_IN_FLIGHT || inFlight.isEmpty()) {
-            return java.util.Optional.empty();
-        }
         // Summed across everything outstanding, so a worker run reports what it is really sending
-        // rather than whichever request happened to register last.
-        int cached = 0;
-        int fresh  = 0;
-        int count  = 0;
+        // rather than whichever request happened to register last. The elapsed time is the oldest
+        // request's: the one that has run longest.
+        long now     = ticker.nanos();
+        long longest = -1;
+        int  cached  = 0;
+        int  fresh   = 0;
+        int  count   = 0;
         for (InFlight handle : inFlight) {
+            longest = Math.max(longest, now - handle.startedNanos);
             cached += handle.cachedInputTokens;
             fresh  += handle.newInputTokens;
             count++;
         }
+        if (count == 0) {
+            return java.util.Optional.empty();
+        }
         return java.util.Optional.of(new InFlightStatus(
-                Math.max(0, clock.getAsLong() - since),
+                TimeUnit.NANOSECONDS.toMillis(longest),
                 cached, fresh, totalOutputTokens.get(),
                 anyEstimated ? TokenSource.ESTIMATED : TokenSource.PROVIDER_REPORTED, count));
     }
@@ -368,10 +373,7 @@ public final class RequestMetricsRecorder {
      * @return the elapsed milliseconds, or empty when no request is in flight
      */
     public OptionalLong inFlightElapsedMillis() {
-        long since = inFlightSince.get();
-        return since == NOT_IN_FLIGHT
-                ? OptionalLong.empty()
-                : OptionalLong.of(Math.max(0, clock.getAsLong() - since));
+        return oldestElapsedMillis();
     }
 
     /** @return output throughput over the meter's trailing window, in tokens per second */
@@ -412,7 +414,6 @@ public final class RequestMetricsRecorder {
         totalDurationMillis    = 0;
         requestCount           = 0;
         anyEstimated           = false;
-        inFlightSince.set(NOT_IN_FLIGHT);
         rateMeter.reset();
         inputRateMeter.reset();
     }
@@ -440,7 +441,7 @@ public final class RequestMetricsRecorder {
     }
 
     /**
-     * @return the wall-clock time of every completed request, summed
+     * @return the time every completed request took, summed
      *
      * <p>The same figure {@link #sessionSummary()} renders, offered as a number so a caller that
      * has to reason about it does not have to parse the sentence it appears in.</p>

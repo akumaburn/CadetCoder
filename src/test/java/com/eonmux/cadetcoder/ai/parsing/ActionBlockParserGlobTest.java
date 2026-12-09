@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import org.junit.Test;
 
 import java.lang.reflect.Field;
@@ -27,7 +28,7 @@ public class ActionBlockParserGlobTest {
                        "REASON: find the source files\n" +
                        "ACTION_END";
 
-        ParsedResponse response = new ActionBlockParser()
+        ParsedResponse response = new ActionBlockParser(ManualTicker.standing())
                 .parse(block, new ParsingContext.Builder("review the code").build());
 
         assertThat(response.getActions()).isNotEmpty();
@@ -115,7 +116,7 @@ public class ActionBlockParserGlobTest {
                        + "REASON: list the sources\n"
                        + "ACTION_END";
 
-        ParsedResponse response = new ActionBlockParser()
+        ParsedResponse response = new ActionBlockParser(ManualTicker.standing())
                 .parse(block, new ParsingContext.Builder("look around").build());
         AIAction legacy = response.getActions().get(0).toLegacyAction();
 

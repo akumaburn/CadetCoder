@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.git.GitIntegration;
 import com.eonmux.cadetcoder.git.PushOptions;
 import com.eonmux.cadetcoder.testing.TestServices;
@@ -30,7 +31,7 @@ public class PushCommandTest {
         mockGitIntegration = mock(GitIntegration.class);
         repository         = Optional.of(mockGitIntegration);
         command            = new PushCommand(TestServices.create().services().safeguards().readOnly(),
-                                             () -> repository);
+                                             () -> repository, ManualTicker.standing());
         System.setOut(new PrintStream(outputStream));
         System.setErr(new PrintStream(errorStream));
     }

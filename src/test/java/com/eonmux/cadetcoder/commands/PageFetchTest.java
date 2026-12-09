@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -67,7 +68,8 @@ class PageFetchTest {
     }
 
     private static PageFetch aFetch(boolean takenBack) {
-        return new PageFetch(new LoggingCommandSupport() { }, () -> takenBack, TIMEOUT_MILLIS);
+        return new PageFetch(new LoggingCommandSupport() { }, () -> takenBack, TIMEOUT_MILLIS,
+                             ManualTicker.standing());
     }
 
     @Test

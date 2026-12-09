@@ -9,6 +9,7 @@ import com.eonmux.cadetcoder.net.BackendLink;
 import com.eonmux.cadetcoder.net.BoundedHttp;
 import com.eonmux.cadetcoder.net.HttpRequests;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
+import com.eonmux.cadetcoder.util.Ticker;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -57,21 +58,27 @@ public final class LocalAIClient implements AIClient {
     private final ImageChannel           images;
     /** What the server is probed and asked on, and the time the backend reads. */
     private final BackendLink            link;
+    /** What the time a request took is measured on. */
+    private final Ticker                 ticker;
 
     /**
-     * @param ai        the AI settings: the local endpoint and model, and the temperature
-     * @param ui        the interface settings, whose verbosity says whether requests are traced
-     *                  in full
-     * @param shaping   the chat templates a traced request is shown formatted in, and which
-     *                  images the local server can be sent
-     * @param link      what the server is probed and asked on, and the time the backend reads
+     * @param settings the run's settings: the AI section's local endpoint, model and temperature,
+     *                 and the interface section, whose verbosity says whether requests are traced
+     *                 in full
+     * @param shaping  the chat templates a traced request is shown formatted in, and which images
+     *                 the local server can be sent
+     * @param link     what the server is probed and asked on, and the time the backend reads
+     * @param ticker   what the time a request took is measured on
      */
-    public LocalAIClient(AiConfig ai, UiConfig ui, RequestShaping shaping, BackendLink link) {
+    public LocalAIClient(ClientSettings settings, RequestShaping shaping, BackendLink link,
+                         Ticker ticker) {
+        AiConfig ai    = settings.ai();
         this.ai        = ai;
-        this.ui        = ui;
+        this.ui        = settings.ui();
         this.templates = shaping.templates();
         this.images    = shaping.images();
         this.link      = Objects.requireNonNull(link, "link");
+        this.ticker    = Objects.requireNonNull(ticker, "ticker");
         this.modelName = ai.getModel();
         initializeModel(ai);
     }
@@ -83,7 +90,7 @@ public final class LocalAIClient implements AIClient {
         }
         this.apiEndpoint = modelPath;
         this.modelName   = aiConfig.getLocalModel() != null ? aiConfig.getLocalModel() : aiConfig.getModel();
-        backend = new com.eonmux.cadetcoder.net.LlamaServerBackend(modelName, apiEndpoint, link);
+        backend = new com.eonmux.cadetcoder.net.LlamaServerBackend(modelName, apiEndpoint, link, ticker);
 
         boolean reachable = checkLlamaServerAvailability();
         if (reachable) {
@@ -151,7 +158,7 @@ public final class LocalAIClient implements AIClient {
             throw new IllegalStateException("Local AI model is not available");
         }
 
-        long startTime = System.currentTimeMillis();
+        long startTime = ticker.nanos();
         traceRequest(promptData, parameters);
 
         // llama-server carries an image; whether the loaded model reads one is the server's
@@ -159,7 +166,7 @@ public final class LocalAIClient implements AIClient {
         // ImageChannel.
         String response = backend.complete(fit(promptData), parameters);
 
-        traceResponse(response, System.currentTimeMillis() - startTime);
+        traceResponse(response, ticker.since(startTime).toMillis());
         return response;
     }
 

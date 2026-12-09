@@ -33,7 +33,7 @@ class LiveWorkerOutputTest {
                                                                  new JobRegistry(ManualTicker.standing()),
                                                                  new WorkerRegistry());
     private final WorkerPool     pool       = new WorkerPool(new Configuration().getPerformance(),
-                                                             background::scopeEnded);
+                                                             background::scopeEnded, ManualTicker.standing());
 
     private static List<WorkerTask> tasks(int count) {
         return java.util.stream.IntStream.rangeClosed(1, count)
@@ -106,7 +106,8 @@ class LiveWorkerOutputTest {
     void anUnknownWorkerNumberIsEmpty() {
         WorkerRun run = WorkerRun.finished(List.of(
                 new WorkerResult(new WorkerTask(1, "only", ""),
-                                 WorkerResult.Status.COMPLETED, List.of("x"), 10, null)));
+                                 WorkerResult.Status.COMPLETED, List.of("x"), 10, null)),
+                ManualTicker.standing());
 
         assertThat(run.outputSoFar(9)).isEmpty();
         assertThat(run.taskFor(9)).isEmpty();

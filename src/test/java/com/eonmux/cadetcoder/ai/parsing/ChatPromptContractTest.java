@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.agents.WorkerPool;
 import com.eonmux.cadetcoder.commands.CommandCatalog;
 import com.eonmux.cadetcoder.commands.CommandRegistry;
@@ -70,7 +71,7 @@ public class ChatPromptContractTest {
             // shape rather than a concrete call, so only its structure can be checked.
             boolean isSkeleton = block.contains("COMMAND: command_name");
 
-            ParsedResponse response = new ActionBlockParser().parse(block, context);
+            ParsedResponse response = new ActionBlockParser(ManualTicker.standing()).parse(block, context);
 
             if (isSkeleton) {
                 assertThat(response.isSuccessful()).as("parse of format skeleton:\n%s", block).isTrue();
@@ -128,7 +129,7 @@ public class ChatPromptContractTest {
         String verb  = space < 0 ? example : example.substring(0, space);
         String args  = space < 0 ? "" : example.substring(space + 1);
 
-        ParsedResponse response = new ActionBlockParser().parse(
+        ParsedResponse response = new ActionBlockParser(ManualTicker.standing()).parse(
                 "ACTION_START\n"
                 + "COMMAND: " + verb + "\n"
                 + "ARGS: " + args + "\n"

@@ -5,6 +5,7 @@ import com.eonmux.cadetcoder.commands.IterativeCommand.StepResult;
 import com.eonmux.cadetcoder.ui.CollapsedOutput;
 import com.eonmux.cadetcoder.ui.CommandOutputVisibility;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
+import com.eonmux.cadetcoder.util.Ticker;
 
 /**
  * The chat step that runs the action the model proposed, and tells the model what came of it.
@@ -91,9 +92,10 @@ final class ChatActionStep {
         chat.logStep("Executing action", ChatActions.describe(proposed));
         ChatActions.announce(proposed);
 
-        long          started  = System.currentTimeMillis();
+        Ticker        ticker   = chat.settings().ticker();
+        long          started  = ticker.nanos();
         ActionOutcome outcome  = execute(proposed, context);
-        long          duration = System.currentTimeMillis() - started;
+        long          duration = ticker.since(started).toMillis();
         chat.logPerformance("Action execution: " + proposed.command(), duration);
 
         AIAction action = outcome.action();

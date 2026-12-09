@@ -9,7 +9,6 @@ import com.eonmux.cadetcoder.ui.InteractivePrompts;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.util.TextFiles;
 import picocli.CommandLine.Command;
-import picocli.CommandLine.Parameters;
 
 import java.io.IOException;
 import java.nio.file.InvalidPathException;
@@ -20,12 +19,6 @@ import java.util.Objects;
 
 @Command (name = "refactor", description = "Refactor code with AI assistance")
 public class RefactorCommand implements IterativeCommand, CommandRegistry.InterruptibleCommand {
-
-    @Parameters (index = "0", description = "The file path to refactor")
-    private String filePath;
-
-    @Parameters (index = "1..*", description = "Optional refactoring instructions")
-    private String[] refactorInstructions;
 
     private CommandRegistry.InterruptionContext interruptionContext;
 

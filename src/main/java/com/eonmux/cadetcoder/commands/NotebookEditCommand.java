@@ -9,52 +9,34 @@ import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import picocli.CommandLine.*;
+import picocli.CommandLine.Command;
 
 import com.eonmux.cadetcoder.context.FilePathResolver;
 import com.eonmux.cadetcoder.security.WritePathPolicy;
 import com.eonmux.cadetcoder.ui.OutputRouter;
 import com.eonmux.cadetcoder.util.ProjectTreeWalk;
+import com.eonmux.cadetcoder.util.Ticker;
 import java.io.IOException;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.Callable;
 import java.util.function.Supplier;
-import java.util.stream.Stream;
 
 /**
  * Replaces, inserts or deletes one cell of a Jupyter notebook.
  *
- * <p>Keeps no state of its own between invocations beyond the picocli bindings, which only
- * {@link #call()} reads.</p>
+ * <p>Keeps no state of its own between invocations.</p>
  */
 @Command (name = "notebookedit", description = "Edit Jupyter notebook cells")
 public final class NotebookEditCommand extends LoggingCommandSupport
-        implements CommandRegistry.Command, Callable<Integer> {
+        implements CommandRegistry.Command {
 
     /** Options that take a value, so {@code --flag=value} and {@code --flag value} both work. */
     private static final Set<String> VALUED = Set.of("-t", "--type", "-m", "--mode");
-
-    @Parameters (index = "0", description = "Path to the Jupyter notebook file")
-    private String notebookPath;
-    @Parameters (index = "1", description = "Cell ID to edit")
-    private String cellId;
-    @Parameters (index = "2..*", description = "New source content for the cell")
-    private String[] newSourceParts;
-    @Option (names = {"-t", "--type"}, description = "Cell type (code or markdown)")
-    private       String  cellType;
-    @Option (names = {"-m", "--mode"}, description = "Edit mode (replace, insert, delete)")
-    private String  editMode = "replace";
-    @Option (names = {"-i", "--interactive"}, description = "Enter content interactively")
-    private       boolean interactive;
 
     /** The run's safety policy: read-only mode and the write rules. */
     private final Safeguards             safeguards;
@@ -64,21 +46,24 @@ public final class NotebookEditCommand extends LoggingCommandSupport
     private final Supplier<SessionStore> sessions;
     /** The files the session has seen, which a notebook edited must be among. */
     private final ReadBeforeEdit         reads;
+    /** What the time a read or a write of the notebook took is measured on. */
+    private final Ticker                 ticker;
 
     /**
      * @param safeguards the run's safety policy: read-only mode and the write rules
      * @param treeWalk   what a search for a notebook of a similar name skips
-     * @param sessions   the run's session, saved before the notebook is written so the edit can be
-     *                   undone
-     * @param reads      the files the session has seen, which a notebook edited must be among and
-     *                   a notebook written joins
+     * @param files      the run's session, saved before the notebook is written so the edit can be
+     *                   undone, and the files it has seen, which a notebook edited must be among
+     *                   and a notebook written joins
+     * @param ticker     what the time a read or a write of the notebook took is measured on
      */
-    public NotebookEditCommand(Safeguards safeguards, ProjectTreeWalk treeWalk,
-                               Supplier<SessionStore> sessions, ReadBeforeEdit reads) {
+    public NotebookEditCommand(Safeguards safeguards, ProjectTreeWalk treeWalk, SessionFiles files,
+                               Ticker ticker) {
         this.safeguards = Objects.requireNonNull(safeguards, "safeguards");
         this.resolver   = new FilePathResolver(Objects.requireNonNull(treeWalk, "treeWalk"));
-        this.sessions   = Objects.requireNonNull(sessions, "sessions");
-        this.reads      = Objects.requireNonNull(reads, "reads");
+        this.sessions   = files.sessions();
+        this.reads      = files.reads();
+        this.ticker     = Objects.requireNonNull(ticker, "ticker");
     }
 
     @Override
@@ -218,10 +203,10 @@ public final class NotebookEditCommand extends LoggingCommandSupport
     /** The notebook read from disk, or {@code null} having said it holds no cells to edit. */
     private Opened opened(Path path) throws IOException {
         logStep("Reading notebook file", String.format("File: %s", path.getFileName()));
-        long     readStartTime = System.currentTimeMillis();
+        long     readStartTime = ticker.nanos();
         JsonNode root          = NotebookFile.read(path);
         logFileOperation("read", path.toString(), OperationOutcome.SUCCEEDED);
-        logPerformance("Notebook file read", System.currentTimeMillis() - readStartTime);
+        logPerformance("Notebook file read", ticker.since(readStartTime).toMillis());
 
         ArrayNode cells = NotebookCells.cellsOf(root);
         if (cells == null) {
@@ -315,12 +300,12 @@ public final class NotebookEditCommand extends LoggingCommandSupport
 
     private void save(Opened notebook, String step) throws IOException {
         logStep(step);
-        long writeStartTime = System.currentTimeMillis();
+        long writeStartTime = ticker.nanos();
         NotebookFile.write(notebook.path(), notebook.root());
         // Having written it, the run knows what is in it; see ReadBeforeEdit.
         reads.sawContents(notebook.path());
         logFileOperation("write", notebook.path().toString(), OperationOutcome.SUCCEEDED);
-        logPerformance("Notebook file write", System.currentTimeMillis() - writeStartTime);
+        logPerformance("Notebook file write", ticker.since(writeStartTime).toMillis());
     }
 
     /** A notebook read from disk and being changed: the file, its JSON, and that JSON's cells. */
@@ -335,35 +320,5 @@ public final class NotebookEditCommand extends LoggingCommandSupport
                "  -t, --type <code|markdown>          Cell type (required for insert)\n" +
                "  -m, --mode <replace|insert|delete>  What to do (default: replace)\n" +
                "  -i, --interactive                   Read the new source interactively";
-    }
-
-    @Override
-    public Integer call() {
-        // Route the picocli path through execute() with reconstructed args so both entry points
-        // share the command-logging lifecycle and argument validation (e.g. the insufficient-args
-        // check), rather than diverging.
-        List<String> argList = new ArrayList<>();
-        Stream.of(notebookPath, cellId).filter(Objects::nonNull).forEach(argList::add);
-        if (newSourceParts != null) {
-            Collections.addAll(argList, newSourceParts);
-        }
-        addOption(argList, "--type", cellType);
-        // Only a non-default mode is forwarded, so the reconstructed args do not inflate the
-        // positional count that execute()'s insufficient-args check relies on.
-        if (!"replace".equalsIgnoreCase(editMode)) {
-            addOption(argList, "--mode", editMode);
-        }
-        if (interactive) {
-            argList.add("--interactive");
-        }
-        return execute(argList.toArray(new String[0]));
-    }
-
-    /** Adds an option and its value to an argument list, when it has a value. */
-    private static void addOption(List<String> args, String flag, String value) {
-        if (value != null) {
-            args.add(flag);
-            args.add(value);
-        }
     }
 }

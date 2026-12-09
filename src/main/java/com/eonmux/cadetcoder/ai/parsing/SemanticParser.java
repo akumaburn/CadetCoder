@@ -1,7 +1,10 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
+import com.eonmux.cadetcoder.util.Ticker;
+
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Parsing strategy that uses semantic analysis to infer commands from natural language.
@@ -18,12 +21,20 @@ public final class SemanticParser implements ParsingStrategy {
     private static final List<String> ONE_PARAMETER_COMMANDS =
         List.of("read", "write", "edit", "analyze", "explain", "grep", "bash");
 
+    /** What the time a parse took is measured on. */
+    private final Ticker ticker;
+
+    /** @param ticker what the time a parse took is measured on */
+    public SemanticParser(Ticker ticker) {
+        this.ticker = Objects.requireNonNull(ticker, "ticker");
+    }
+
     @Override
     public ParsedResponse parse(String response, ParsingContext context) {
-        long startTime = System.currentTimeMillis();
+        long startTime = ticker.nanos();
         if (response == null || response.trim().isEmpty()) {
             return ParsedResponse.emptyResponse(ParsedResponse.ParsingStrategy.SEMANTIC_PARSING,
-                                                response, startTime);
+                                                response, ticker.since(startTime).toMillis());
         }
         ParsedAction action = extractSemanticAction(cleanResponse(response), context);
         if (action == null) {
@@ -31,7 +42,7 @@ public final class SemanticParser implements ParsingStrategy {
                                             ParsedResponse.ParsingStrategy.SEMANTIC_PARSING, response)
                 .addError("Could not infer valid command from natural language")
                 .addWarning("Try using more specific command words like 'read', 'write', 'search', etc.")
-                .setProcessingTime(System.currentTimeMillis() - startTime)
+                .setProcessingTime(ticker.since(startTime).toMillis())
                 .build();
         }
         return new ParsedResponse.Builder(ParsedResponse.ParseResult.PARTIAL_SUCCESS,
@@ -39,7 +50,7 @@ public final class SemanticParser implements ParsingStrategy {
             .addAction(action)
             .setConfidence(action.getConfidence())
             .addWarning("Command inferred from natural language - please verify parameters")
-            .setProcessingTime(System.currentTimeMillis() - startTime)
+            .setProcessingTime(ticker.since(startTime).toMillis())
             .build();
     }
 

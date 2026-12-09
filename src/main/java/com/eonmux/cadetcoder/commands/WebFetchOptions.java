@@ -1,15 +1,10 @@
 package com.eonmux.cadetcoder.commands;
 
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
-
 /**
  * What a {@code webfetch} invocation asked for after its URL.
  *
- * <p>The single source of truth for trailing-argument semantics, shared by the picocli entry point,
- * which funnels its bound values back through {@link #argv}, and the step machine, which reads them
- * with {@link #parse}. Keeping one parser avoids the divergence two would drift into.</p>
+ * <p>The single source of truth for trailing-argument semantics: the step machine reads them with
+ * {@link #parse}.</p>
  *
  * @param prompt     what to do with the page; empty when none was given
  * @param force      whether the confirmation was answered in advance
@@ -60,28 +55,5 @@ record WebFetchOptions(String prompt, boolean force, int timeoutSec, String erro
         } catch (NumberFormatException e) {
             return "Invalid timeout value: " + raw;
         }
-    }
-
-    /**
-     * The argument vector picocli's bound URL, prompt and timeout stand for.
-     *
-     * @param url         the URL, or {@code null}
-     * @param promptParts the prompt words, or {@code null}
-     * @param timeout     the timeout in seconds, or {@code null}
-     * @return a new list of the arguments, with the timeout left out when it is the default
-     */
-    static List<String> argv(String url, String[] promptParts, Integer timeout) {
-        List<String> args = new ArrayList<>();
-        if (url != null) {
-            args.add(url);
-        }
-        if (promptParts != null) {
-            Collections.addAll(args, promptParts);
-        }
-        if (timeout != null && timeout != DEFAULT_TIMEOUT) {
-            args.add("-t");
-            args.add(timeout.toString());
-        }
-        return args;
     }
 }

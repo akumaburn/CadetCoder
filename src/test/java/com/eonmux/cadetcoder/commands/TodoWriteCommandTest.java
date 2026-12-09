@@ -292,12 +292,4 @@ public class TodoWriteCommandTest {
         assertThat(result).isEqualTo(1);
         assertThat(outputCapture.getStderr()).contains("Invalid status or priority value");
     }
-
-    @Test
-    public void testCall() throws Exception {
-        Integer result = command.call();
-
-        assertThat(result).isEqualTo(1); // No args provided
-        assertThat(outputCapture.getStderr()).contains("No action provided");
-    }
 }

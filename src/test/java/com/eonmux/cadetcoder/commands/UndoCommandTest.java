@@ -165,34 +165,6 @@ public class UndoCommandTest {
         assertTrue(output.contains("Failed to undo: Git error"));
     }
 
-    @Test
-    public void testCallMethodWithForce() throws Exception {
-        // Arrange - picocli sets the force field before call(); call() must forward it through args
-        new picocli.CommandLine(command).parseArgs("--force");
-
-        // Act
-        Integer result = command.call();
-
-        // Assert
-        assertEquals(0, (int) result);
-        verify(mockGitIntegration).undo("HEAD");
-    }
-
-    @Test
-    public void testCallMethodForwardsCommitField() throws Exception {
-        // Arrange - picocli sets the fields before call(); call() must forward them through args
-        when(mockGitIntegration.getLatestCommitHash()).thenReturn("abc123");
-        new picocli.CommandLine(command).parseArgs("--commit", "--force");
-
-        // Act
-        Integer result = command.call();
-
-        // Assert
-        assertEquals(0, (int) result);
-        verify(mockGitIntegration).undo("HEAD~1");
-        verify(mockGitIntegration, never()).undo("HEAD");
-    }
-
     /**
      * Regression for the destructive flag-leak: after 'undo --commit' on the reused singleton,
      * a later plain 'undo' must NOT carry over undoCommit and hard-reset HEAD~1; it must only

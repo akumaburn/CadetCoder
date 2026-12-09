@@ -122,7 +122,7 @@ public final class Services {
     private final ProviderRegistry                     providers  = new ProviderRegistry();
     private final ChatTemplateRegistry                 templates  = new ChatTemplateRegistry();
     private final ProviderModelListing                 listings;
-    private final RequestMetricsRecorder               metrics    = new RequestMetricsRecorder();
+    private final RequestMetricsRecorder               metrics;
     /** Who answers the model's requests, or {@code null} for the provider the settings name. */
     private final ModelChoice                          answering;
     private final OnFirstUse<ModelServices>            model;
@@ -146,6 +146,7 @@ public final class Services {
         this.repositoryContext = new RepositoryContext(settings.getGit());
         this.index             = indexOver(settings, safeguards.rules(), surroundings.ticker());
         this.listings          = new ProviderModelListing(surroundings.ticker());
+        this.metrics           = new RequestMetricsRecorder(surroundings.ticker());
         this.answering         = answering;
         this.model             = new OnFirstUse<>(this::modelServices);
     }
@@ -222,7 +223,7 @@ public final class Services {
                                                      this::baseDir, this::sessionId);
         return new ClientSelection(settings.getAi(),
                                    new ConnectorClients(clients, providers, shaping, clock()),
-                                   new DefaultAIClientFactory(clients, shaping, clock()));
+                                   new DefaultAIClientFactory(clients, shaping, clock(), ticker()));
     }
 
     /** @return the id of the run's session, which opens it if nothing has yet */

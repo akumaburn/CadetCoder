@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.ai.parsing.ActionBlockParser;
 import com.eonmux.cadetcoder.ai.request.PromptData;
 import com.eonmux.cadetcoder.test.StubbedProvider;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
@@ -26,6 +27,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * loop inside one step; and that its history keeps the message in its place among the actions.</p>
  */
 public class AqueuedMessageReachesTheNextTurnTest {
+
+    /** Reads an action block in a reply, as the classic loop does. */
+    private static final ActionBlockParser BLOCKS = new ActionBlockParser(ManualTicker.standing());
 
     private static final String LIST_FILES = "ACTION_START\nCOMMAND: ls\nARGS: .\n"
                                              + "REASON: see what is there\nACTION_END";
@@ -142,9 +146,9 @@ public class AqueuedMessageReachesTheNextTurnTest {
     @Test
     public void theAgentsHistoryKeepsAMessageInItsPlaceAmongTheActions() throws Exception {
         AgentState state = new AgentState("tidy the notes", 0, ManualTicker.standing());
-        state.addExecutedAction(AgentActions.from(LIST_FILES), 0, "notes.md");
+        state.addExecutedAction(AgentActions.from(LIST_FILES, BLOCKS), 0, "notes.md");
         state.addMessage("only touch the notes");
-        state.addExecutedAction(AgentActions.from(LIST_FILES), 0, "notes.md");
+        state.addExecutedAction(AgentActions.from(LIST_FILES, BLOCKS), 0, "notes.md");
         Map<String, Object> context = new HashMap<>();
         TestServices        around  = TestServices.create();
 
@@ -162,9 +166,9 @@ public class AqueuedMessageReachesTheNextTurnTest {
     @Test
     public void aResumedClassicRunKeepsTheMessagesInTheirPlace() {
         AgentState state = new AgentState("tidy the notes", 0, ManualTicker.standing());
-        state.addExecutedAction(AgentActions.from(LIST_FILES), 0, "notes.md");
+        state.addExecutedAction(AgentActions.from(LIST_FILES, BLOCKS), 0, "notes.md");
         state.addMessage("only touch the notes");
-        state.addExecutedAction(AgentActions.from(LIST_FILES), 0, "notes.md");
+        state.addExecutedAction(AgentActions.from(LIST_FILES, BLOCKS), 0, "notes.md");
 
         List<String> kept = AgentResumeNote.actionsOf(state);
 

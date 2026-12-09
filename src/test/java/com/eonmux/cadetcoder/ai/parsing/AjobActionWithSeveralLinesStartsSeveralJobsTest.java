@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
@@ -19,7 +20,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class AjobActionWithSeveralLinesStartsSeveralJobsTest {
 
-    private final ActionBlockParser parser = new ActionBlockParser();
+    private final ActionBlockParser parser = new ActionBlockParser(ManualTicker.standing());
 
     private List<String> argv(String block) throws Exception {
         ParsedResponse response = parser.parse(block, new ParsingContext.Builder("run both").build());

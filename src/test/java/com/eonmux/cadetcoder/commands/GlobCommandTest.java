@@ -211,19 +211,6 @@ public class GlobCommandTest {
     }
 
     @Test
-    public void testGlob_CallableDispatchDoesNotThrow() throws Exception {
-        tempFolder.newFile("dispatch.txt");
-
-        // Exercise the picocli Callable path (parses args, then invokes call()).
-        // Previously call() did execute(null) which threw NPE in parseArgs(null) -> exit 1.
-        int exitCode = new picocli.CommandLine(globCommand)
-                .execute("*.txt", "-p", tempFolder.getRoot().getAbsolutePath());
-
-        assertThat(exitCode).isEqualTo(0);
-        assertThat(outputCapture.getAllOutput()).contains("dispatch.txt");
-    }
-
-    @Test
     public void testGlob_MatchesInsideExplicitlyProvidedHiddenStartDirectory() throws Exception {
         // A hidden directory passed explicitly as the search root must be descended into.
         java.nio.file.Path hiddenDir = tempFolder.newFolder(".github").toPath();

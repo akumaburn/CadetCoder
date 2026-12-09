@@ -4,9 +4,11 @@ import com.eonmux.cadetcoder.ai.request.PromptData;
 import com.eonmux.cadetcoder.config.AiConfig;
 import com.eonmux.cadetcoder.config.UiConfig;
 import com.eonmux.cadetcoder.net.BackendLink;
+import com.eonmux.cadetcoder.net.BackendSettings;
 import com.eonmux.cadetcoder.net.BoundedHttp;
 import com.eonmux.cadetcoder.net.HttpRequests;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
+import com.eonmux.cadetcoder.util.Ticker;
 
 import java.io.IOException;
 import java.net.URI;
@@ -27,6 +29,8 @@ public final class APIClient implements AIClient {
     private final String                               apiKey;
     /** What the endpoints are probed and asked on, and the time the backend reads. */
     private final BackendLink                          link;
+    /** What the time a request took is measured on. */
+    private final Ticker                               ticker;
     private       String                               apiEndpoint;
     private       String                               modelName;
     private       com.eonmux.cadetcoder.net.LLMBackend backend;
@@ -57,17 +61,20 @@ public final class APIClient implements AIClient {
     private final ImageChannel           images;
 
     /**
-     * @param aiConfig  the AI settings: the endpoints, the key, the model and its defaults
-     * @param ui        the interface settings, whose verbosity says whether requests are traced
-     * @param images    which images the endpoint's model can be sent
-     * @param link      what the endpoints are probed and asked on, and the time the backend reads
+     * @param settings the run's settings: the AI section's endpoints, key, model and defaults, and
+     *                 the interface section, whose verbosity says whether requests are traced
+     * @param images   which images the endpoint's model can be sent
+     * @param link     what the endpoints are probed and asked on, and the time the backend reads
+     * @param ticker   what the time a request took is measured on
      */
-    public APIClient(AiConfig aiConfig, UiConfig ui, ImageChannel images, BackendLink link) {
+    public APIClient(ClientSettings settings, ImageChannel images, BackendLink link, Ticker ticker) {
+        AiConfig aiConfig = settings.ai();
         this.ai         = aiConfig;
-        this.ui         = ui;
+        this.ui         = settings.ui();
         this.images     = Objects.requireNonNull(images, "images");
         this.apiKey     = aiConfig.getApiKey();
         this.link       = Objects.requireNonNull(link, "link");
+        this.ticker     = Objects.requireNonNull(ticker, "ticker");
 
         // Try the local endpoint first, then the configured API endpoint. A model loaded by a
         // local server is in no catalogue, so there is no provider to name for it.
@@ -92,8 +99,10 @@ public final class APIClient implements AIClient {
         this.apiEndpoint         = endpoint;
         this.modelName           = model;
         this.catalogueProviderId = providerId;
-        this.backend             = new com.eonmux.cadetcoder.net.OpenAIBackend(modelName, apiEndpoint, apiKey,
-                                                                               link);
+        this.backend             = new com.eonmux.cadetcoder.net.OpenAIBackend(
+                BackendSettings.builder(model).baseUrl(endpoint).apiKey(apiKey)
+                               .transport(link.client()).clock(link.clock()).build(),
+                ticker);
         checkAvailability();
     }
 

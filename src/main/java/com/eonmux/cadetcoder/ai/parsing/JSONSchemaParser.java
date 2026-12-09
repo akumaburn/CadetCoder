@@ -1,11 +1,13 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
+import com.eonmux.cadetcoder.util.Ticker;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.util.Iterator;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Parsing strategy that handles JSON-formatted AI responses.
@@ -33,17 +35,24 @@ public final class JSONSchemaParser implements ParsingStrategy {
     /** The gate {@code bash} consults before it starts a process. */
     private final com.eonmux.cadetcoder.security.SecurityValidator gate;
 
-    /** @param gate the gate {@code bash} consults before it starts a process */
-    public JSONSchemaParser(com.eonmux.cadetcoder.security.SecurityValidator gate) {
-        this.gate = gate;
+    /** What the time a parse took is measured on. */
+    private final Ticker ticker;
+
+    /**
+     * @param gate   the gate {@code bash} consults before it starts a process
+     * @param ticker what the time a parse took is measured on
+     */
+    public JSONSchemaParser(com.eonmux.cadetcoder.security.SecurityValidator gate, Ticker ticker) {
+        this.gate   = gate;
+        this.ticker = Objects.requireNonNull(ticker, "ticker");
     }
 
     @Override
     public ParsedResponse parse(String response, ParsingContext context) {
-        long startTime = System.currentTimeMillis();
+        long startTime = ticker.nanos();
         if (response == null || response.trim().isEmpty()) {
             return ParsedResponse.emptyResponse(ParsedResponse.ParsingStrategy.JSON_SCHEMA, response,
-                                                startTime);
+                                                ticker.since(startTime).toMillis());
         }
         for (String jsonText : JsonCandidates.in(response)) {
             ParsedResponse result = parseCandidate(jsonText, response, context, startTime);
@@ -55,7 +64,7 @@ public final class JSONSchemaParser implements ParsingStrategy {
                                         ParsedResponse.ParsingStrategy.JSON_SCHEMA, response)
             .addError("No valid JSON structure found in response")
             .addError("Expected format: {\"action\": \"command\", \"parameters\": {...}, \"reasoning\": \"...\", \"confidence\": 0.95}")
-            .setProcessingTime(System.currentTimeMillis() - startTime)
+            .setProcessingTime(ticker.since(startTime).toMillis())
             .build();
     }
 
@@ -101,7 +110,7 @@ public final class JSONSchemaParser implements ParsingStrategy {
                                           ParsedResponse.ParsingStrategy.JSON_SCHEMA, originalResponse)
             .addAction(actionFor(rootNode, command, parameters, validation))
             .setConfidence(calculateOverallConfidence(declaredConfidence(rootNode), validation, rootNode))
-            .setProcessingTime(System.currentTimeMillis() - startTime)
+            .setProcessingTime(ticker.since(startTime).toMillis())
             .build();
     }
 
@@ -123,11 +132,11 @@ public final class JSONSchemaParser implements ParsingStrategy {
         return rootNode.has("confidence") ? rootNode.get("confidence").asDouble(1.0) : 1.0;
     }
 
-    private static ParsedResponse validationError(String originalResponse, String error, long startTime) {
+    private ParsedResponse validationError(String originalResponse, String error, long startTime) {
         return new ParsedResponse.Builder(ParsedResponse.ParseResult.VALIDATION_ERROR,
                                           ParsedResponse.ParsingStrategy.JSON_SCHEMA, originalResponse)
             .addError(error)
-            .setProcessingTime(System.currentTimeMillis() - startTime)
+            .setProcessingTime(ticker.since(startTime).toMillis())
             .build();
     }
 

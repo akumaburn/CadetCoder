@@ -1,9 +1,12 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
+import com.eonmux.cadetcoder.util.Ticker;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -63,12 +66,20 @@ public final class XMLActionParser implements ParsingStrategy {
     /** Confidence for an action inferred from a tag's plain text. */
     private static final double SIMPLE_CONFIDENCE = 0.5;
 
+    /** What the time a parse took is measured on. */
+    private final Ticker ticker;
+
+    /** @param ticker what the time a parse took is measured on */
+    public XMLActionParser(Ticker ticker) {
+        this.ticker = Objects.requireNonNull(ticker, "ticker");
+    }
+
     @Override
     public ParsedResponse parse(String response, ParsingContext context) {
-        long startTime = System.currentTimeMillis();
+        long startTime = ticker.nanos();
         if (response == null || response.trim().isEmpty()) {
             return ParsedResponse.emptyResponse(ParsedResponse.ParsingStrategy.XML_ACTION, response,
-                                                startTime);
+                                                ticker.since(startTime).toMillis());
         }
         List<ParsedAction> actions = actionsIn(response, context);
         if (actions.isEmpty()) {
@@ -76,14 +87,14 @@ public final class XMLActionParser implements ParsingStrategy {
                                             ParsedResponse.ParsingStrategy.XML_ACTION, response)
                 .addError("No valid XML action tags found")
                 .addError("Expected format: <action>command arg1 arg2</action> or <action command=\"cmd\">reasoning</action>")
-                .setProcessingTime(System.currentTimeMillis() - startTime)
+                .setProcessingTime(ticker.since(startTime).toMillis())
                 .build();
         }
         return new ParsedResponse.Builder(ParsedResponse.ParseResult.SUCCESS,
                                           ParsedResponse.ParsingStrategy.XML_ACTION, response)
             .addActions(actions)
             .setConfidence(ActionValidation.averageConfidence(actions))
-            .setProcessingTime(System.currentTimeMillis() - startTime)
+            .setProcessingTime(ticker.since(startTime).toMillis())
             .build();
     }
 

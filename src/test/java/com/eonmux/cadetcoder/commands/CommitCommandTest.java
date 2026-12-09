@@ -6,7 +6,6 @@ import com.eonmux.cadetcoder.git.PreCommitLint;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import org.eclipse.jgit.api.errors.JGitInternalException;
 import org.junit.*;
-import picocli.CommandLine;
 
 import java.util.Optional;
 
@@ -79,9 +78,7 @@ public class CommitCommandTest {
         when(git.commit(anyString(), any(PreCommitLint.class))).thenReturn(true);
         when(git.getLatestCommitHash()).thenReturn("abcdef1234567890");
 
-        // Set stageAll flag
-        new CommandLine(commitCommand).parseArgs("-a");
-        int exitCode = commitCommand.execute(new String[] {"Test commit with -a"});
+        int exitCode = commitCommand.execute(new String[] {"-a", "Test commit with -a"});
 
         assertThat(exitCode).isEqualTo(0);
         verify(git).stageAllChanges();
@@ -167,21 +164,6 @@ public class CommitCommandTest {
         assertThat(outputCapture.getAllOutput()).contains("--no-verify");
     }
 
-    // commit-1: --no-verify field is propagated through call() into the argument stream.
-    @Test
-    public void testCommit_NoVerifyField_IsSurfaced() throws Exception {
-        // A commit happens when something is staged; these tests are about what is reported
-        // afterwards, so say that something was.
-        when(git.commit(anyString(), any(PreCommitLint.class))).thenReturn(true);
-
-        new CommandLine(commitCommand).parseArgs("--no-verify", "Bypass via field");
-        int exitCode = commitCommand.call();
-
-        assertThat(exitCode).isEqualTo(0);
-        verify(git).commit("Bypass via field", PreCommitLint.SKIP);
-        assertThat(outputCapture.getAllOutput()).contains("--no-verify");
-    }
-
     // commit-1: a pre-commit gate failure without --no-verify yields a friendly hint, not a raw leak.
     @Test
     public void testCommit_PreCommitGate_SuggestsNoVerify() throws Exception {
@@ -206,8 +188,7 @@ public class CommitCommandTest {
         // afterwards, so say that something was.
         when(git.commit(anyString(), any(PreCommitLint.class))).thenReturn(true);
 
-        new CommandLine(commitCommand).parseArgs("-a");
-        int exitCode = commitCommand.execute(new String[] {"Stage all check"});
+        int exitCode = commitCommand.execute(new String[] {"-a", "Stage all check"});
 
         assertThat(exitCode).isEqualTo(0);
         verify(git).stageAllChanges();

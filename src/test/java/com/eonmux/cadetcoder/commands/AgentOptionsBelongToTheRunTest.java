@@ -11,11 +11,8 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import picocli.CommandLine;
 
-import java.lang.reflect.Field;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -148,34 +145,5 @@ public class AgentOptionsBelongToTheRunTest {
         assertThat(run.get("preconfirmed"))
                 .as("consent given for one task is not consent for the next")
                 .isEqualTo(false);
-    }
-
-    /**
-     * The general form: a run is given its options, it does not take them.
-     *
-     * <p>The {@code @Option} fields are picocli's binding for {@link AgentCommand#call()} and nothing
-     * else. A run that writes them is a run whose settings outlive it, which is the whole of the
-     * defect above however many options there come to be.</p>
-     */
-    @Test
-    public void aRunLeavesTheCommandsOptionFieldsAsItFoundThem() throws Exception {
-        AgentCommand agent = agentWhoseRunsAllFinish();
-        Map<String, Object> before = optionFields(agent);
-
-        agent.execute(new String[] {"-m", "5", "-t", "30", "-v", "-y", "tidy", "the", "imports"});
-
-        assertThat(optionFields(agent)).isEqualTo(before);
-    }
-
-    private static Map<String, Object> optionFields(AgentCommand agent) throws Exception {
-        Map<String, Object> values = new LinkedHashMap<>();
-        for (Field field : AgentCommand.class.getDeclaredFields()) {
-            if (field.isAnnotationPresent(CommandLine.Option.class)) {
-                field.setAccessible(true);
-                values.put(field.getName(), field.get(agent));
-            }
-        }
-        assertThat(values).as("the options this test is about").isNotEmpty();
-        return values;
     }
 }

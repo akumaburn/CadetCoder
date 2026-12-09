@@ -4,10 +4,9 @@ import com.eonmux.cadetcoder.session.SessionStore;
 import com.eonmux.cadetcoder.session.TodoItem;
 import com.eonmux.cadetcoder.ui.CommandUsage;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
-import picocli.CommandLine.*;
+import picocli.CommandLine.Command;
 
 import java.util.*;
-import java.util.concurrent.Callable;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -18,7 +17,7 @@ import java.util.stream.Collectors;
  * run's {@link SessionStore}, so two changes made at once cannot lose each other.</p>
  */
 @Command (name = "todowrite", description = "Create and manage a structured task list")
-public final class TodoWriteCommand implements CommandRegistry.Command, Callable<Integer> {
+public final class TodoWriteCommand implements CommandRegistry.Command {
 
     /** Longest task text accepted. */
     private static final int MAX_CONTENT_LENGTH = 1000;
@@ -26,48 +25,9 @@ public final class TodoWriteCommand implements CommandRegistry.Command, Callable
     /** The run's session, which holds the list. */
     private final Supplier<SessionStore> sessions;
 
-    @Parameters (index = "0", description = "Action: add, update, remove, clear")
-    private String action;
-
-    @Parameters (index = "1..*", description = "Task content or ID (for update/remove)")
-    private String[] taskParts;
-
-    @Option (names = {"-s", "--status"}, description = "Status: pending, in_progress, completed")
-    private String status = null;
-
-    @Option (names = {"-p", "--priority"}, description = "Priority: high, medium, low")
-    private String priority = "medium";
-
-    @Option (names = {"-i", "--id"}, description = "Task ID for update operations")
-    private String taskId;
-
     /** @param sessions the run's session, opened when the list is first changed */
     public TodoWriteCommand(Supplier<SessionStore> sessions) {
         this.sessions = Objects.requireNonNull(sessions, "sessions");
-    }
-
-    @Override
-    public Integer call() throws Exception {
-        List<String> args = new ArrayList<>();
-        if (action != null) {
-            args.add(action);
-        }
-        if (taskParts != null) {
-            Collections.addAll(args, taskParts);
-        }
-        if (status != null) {
-            args.add("--status");
-            args.add(status);
-        }
-        if (priority != null && !priority.equals("medium")) {
-            args.add("--priority");
-            args.add(priority);
-        }
-        if (taskId != null) {
-            args.add("--id");
-            args.add(taskId);
-        }
-        return execute(args.toArray(new String[0]));
     }
 
     @Override

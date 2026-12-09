@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.agents;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.commands.WorkersCommand;
 import org.junit.After;
@@ -90,7 +91,8 @@ public class WorkersCommandTest {
                 new WorkerResult(new WorkerTask(1, "review retries", ""),
                                  WorkerResult.Status.COMPLETED, List.of("found three"), 1200, null),
                 new WorkerResult(new WorkerTask(2, "review the UI", ""),
-                                 WorkerResult.Status.FAILED, List.of(), 800, "ran out of steps"))));
+                                 WorkerResult.Status.FAILED, List.of(), 800, "ran out of steps")),
+                ManualTicker.standing()));
 
         assertThat(command.execute(new String[]{"list"})).isZero();
         assertThat(output()).contains("Worker 1").contains("Worker 2").contains("review retries");
@@ -105,7 +107,8 @@ public class WorkersCommandTest {
     public void askingForAWorkerTheRunDidNotHaveIsAnError() {
         workers.setActive(WorkerRun.finished(List.of(
                 new WorkerResult(new WorkerTask(1, "only task", ""),
-                                 WorkerResult.Status.COMPLETED, List.of(), 100, null))));
+                                 WorkerResult.Status.COMPLETED, List.of(), 100, null)),
+                ManualTicker.standing()));
 
         assertThat(command.execute(new String[]{"show", "2"})).isEqualTo(1);
         assertThat(output()).contains("No worker 2");
@@ -120,7 +123,8 @@ public class WorkersCommandTest {
                 new WorkerResult(new WorkerTask(1, "review retries", ""),
                                  WorkerResult.Status.COMPLETED, List.of("first said this"), 100, null),
                 new WorkerResult(new WorkerTask(3, "review the UI", ""),
-                                 WorkerResult.Status.COMPLETED, List.of("third said this"), 300, null))));
+                                 WorkerResult.Status.COMPLETED, List.of("third said this"), 300, null)),
+                ManualTicker.standing()));
 
         assertThat(command.execute(new String[]{"show", "3"})).isZero();
         assertThat(output()).contains("third said this").doesNotContain("first said this");

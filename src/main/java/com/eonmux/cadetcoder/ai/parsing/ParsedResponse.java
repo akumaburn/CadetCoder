@@ -61,15 +61,16 @@ public final class ParsedResponse {
     /**
      * What every strategy reports for a reply with nothing in it.
      *
-     * @param strategy  the strategy that was asked
-     * @param response  the reply, null or blank
-     * @param startTime when the parse began, in epoch milliseconds
+     * @param strategy         the strategy that was asked
+     * @param response         the reply, null or blank
+     * @param processingTimeMs how long the strategy took to find it empty
      * @return an {@link ParseResult#EMPTY_RESPONSE} result
      */
-    static ParsedResponse emptyResponse(ParsingStrategy strategy, String response, long startTime) {
+    static ParsedResponse emptyResponse(ParsingStrategy strategy, String response,
+                                        long processingTimeMs) {
         return new Builder(ParseResult.EMPTY_RESPONSE, strategy, response)
             .addError("Empty or null response")
-            .setProcessingTime(System.currentTimeMillis() - startTime)
+            .setProcessingTime(processingTimeMs)
             .build();
     }
 

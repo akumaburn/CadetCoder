@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.security;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.ai.SafetyCheck;
 import com.eonmux.cadetcoder.ai.parsing.ParsedAction;
 import com.eonmux.cadetcoder.ai.parsing.ParsingContext;
@@ -56,8 +57,8 @@ public class OneNetworkCommandListTest {
         SafetyCheck check = new SafetyCheck(services.completions(), new SafetyCheck.Evidence(
                 safeguards.rules(), services.services().requests()));
         shell      = new BashCommand(new CommandRegistry(services.services().failures(),
-                                                     services.services().queued()),
-                                 safeguards, check);
+                                                     services.services().queued(), ManualTicker.standing()),
+                                 safeguards, check, ManualTicker.standing());
         output     = new TestOutputCapture();
         output.startCapture();
     }

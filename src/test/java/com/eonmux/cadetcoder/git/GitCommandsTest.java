@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.git;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.commands.PushCommand;
 import com.eonmux.cadetcoder.commands.UndoCommand;
 import com.eonmux.cadetcoder.config.SecurityConfig;
@@ -56,7 +57,7 @@ public class GitCommandsTest {
 
     @Test
     public void testPushCommand_Execute() throws Exception {
-        PushCommand command = new PushCommand(readOnly, aRepository());
+        PushCommand command = new PushCommand(readOnly, aRepository(), ManualTicker.standing());
         int         result  = command.execute(new String[0]);
 
         assertThat(result).isEqualTo(0);
@@ -65,7 +66,7 @@ public class GitCommandsTest {
 
     @Test
     public void testPushCommand_GitNotAvailable() throws Exception {
-        PushCommand command = new PushCommand(readOnly, noRepository());
+        PushCommand command = new PushCommand(readOnly, noRepository(), ManualTicker.standing());
         int         result  = command.execute(new String[0]);
 
         assertThat(result).isEqualTo(1);
@@ -77,7 +78,7 @@ public class GitCommandsTest {
         doThrow(new GitAPIException("Push failed") {
         }).when(mockGitIntegration).push(PushOptions.ORDINARY);
 
-        PushCommand command = new PushCommand(readOnly, aRepository());
+        PushCommand command = new PushCommand(readOnly, aRepository(), ManualTicker.standing());
         int         result  = command.execute(new String[0]);
 
         assertThat(result).isEqualTo(1);
@@ -86,13 +87,13 @@ public class GitCommandsTest {
 
     @Test
     public void testPushCommand_Description() {
-        PushCommand command = new PushCommand(readOnly, noRepository());
+        PushCommand command = new PushCommand(readOnly, noRepository(), ManualTicker.standing());
         assertThat(command.getDescription()).isEqualTo("Push commits to the remote");
     }
 
     @Test
     public void testPushCommand_Usage() {
-        PushCommand command = new PushCommand(readOnly, noRepository());
+        PushCommand command = new PushCommand(readOnly, noRepository(), ManualTicker.standing());
         assertThat(command.getUsage()).contains("push");
     }
 
@@ -132,9 +133,8 @@ public class GitCommandsTest {
     public void testUndoCommand_UndoCommit() throws Exception {
         when(mockGitIntegration.getLatestCommitHash()).thenReturn("abc123");
 
-        // Create a picocli CommandLine to parse the command with options
-        picocli.CommandLine cmd    = new picocli.CommandLine(new UndoCommand(readOnly, aRepository()));
-        int                 result = cmd.execute("-c", "-f");
+        UndoCommand command = new UndoCommand(readOnly, aRepository());
+        int         result  = command.execute(new String[] {"-c", "-f"});
 
         assertThat(result).isZero();
         verify(mockGitIntegration).undo("HEAD~1");

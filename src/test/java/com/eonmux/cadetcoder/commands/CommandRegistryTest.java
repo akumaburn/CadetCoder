@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.error.FailureReporter;
 import com.eonmux.cadetcoder.logging.DebugLogger;
 import com.eonmux.cadetcoder.test.StubbedProvider;
@@ -143,7 +144,8 @@ public class CommandRegistryTest {
 
         FailureReporter mockErrorHandler = mock(FailureReporter.class);
         CommandRegistry reporting        = new CommandRegistry(mockErrorHandler,
-                                                               new QueuedMessages(request -> { }));
+                                                               new QueuedMessages(request -> { }),
+                                                               ManualTicker.standing());
         reporting.register("bad", badCommand);
 
         try (MockedStatic<DebugLogger> debugMock = mockStatic(DebugLogger.class)) {
@@ -207,7 +209,8 @@ public class CommandRegistryTest {
     @Test
     public void aKeyGivenToLoginIsMaskedInTheLogAndOtherArgumentsAreNot() {
         CommandRegistry quiet = new CommandRegistry(mock(FailureReporter.class),
-                                                    new QueuedMessages(request -> { }));
+                                                    new QueuedMessages(request -> { }),
+                                                    ManualTicker.standing());
         quiet.register("login", new Quiet());
         quiet.register("read", new Quiet());
 

@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.config.SecurityConfig;
 import org.junit.Test;
 
@@ -60,17 +61,17 @@ public class OneRuleDecidesWhetherAnActionNamesAFileTest {
     }
 
     private static ParsedResponse asXml(String command, String elements) {
-        return new XMLActionParser().parse(
+        return new XMLActionParser(ManualTicker.standing()).parse(
                 "<action><command>" + command + "</command>" + elements
                 + "<reasoning>because</reasoning></action>", context());
     }
 
     private static ParsedResponse asJson(String body) {
-        return new JSONSchemaParser(gate()).parse(body, context());
+        return new JSONSchemaParser(gate(), ManualTicker.standing()).parse(body, context());
     }
 
     private static ParsedResponse asBlock(String command, String args) {
-        return new ActionBlockParser().parse(
+        return new ActionBlockParser(ManualTicker.standing()).parse(
                 "ACTION_START\nCOMMAND: " + command + "\nARGS: " + args + "\nREASON: because\nACTION_END",
                 context());
     }

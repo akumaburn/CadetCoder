@@ -79,7 +79,7 @@ final class ChatFirstTurn {
         if (chat.shouldInterrupt()) {
             return interrupted(context, "AI request preparation");
         }
-        long   started = System.currentTimeMillis();
+        long   started = chat.settings().ticker().nanos();
         String reply;
         try {
             reply = ask(systemPrompt, userPrompt, userRequest);
@@ -186,10 +186,10 @@ final class ChatFirstTurn {
         parameters.put(RequestSettings.TEMPERATURE, TEMPERATURE);
         chat.logAIStart("chat-analysis", userPrompt, parameters);
 
-        long   started  = System.currentTimeMillis();
+        long   started  = chat.settings().ticker().nanos();
         String reply    = chat.settings().model().completions()
                               .complete(new PromptData(systemPrompt, userPrompt), parameters);
-        long   duration = System.currentTimeMillis() - started;
+        long   duration = chat.settings().ticker().since(started).toMillis();
 
         chat.logAIComplete("chat-analysis", reply, duration);
         chat.logDebug("AI Response", String.format("REQUEST: %s", userRequest));
@@ -208,6 +208,9 @@ final class ChatFirstTurn {
      *
      * <p>The marker is read before the reply is parsed. The prompt forbids an action in a
      * {@code SUCCESS:} reply, so action-like text in one is a quotation, and nothing in it runs.</p>
+     */
+    /**
+     * @param started the ticker's reading when the request was put to the model
      */
     private StepResult actOn(String[] args, ChatContext context, String reply, long started) {
         if (chat.shouldInterrupt()) {
@@ -241,7 +244,7 @@ final class ChatFirstTurn {
     private List<AIAction> actionsIn(ParsedResponse parsed, long started) {
         List<AIAction> actions = ChatActions.requestedBy(parsed, chat);
         chat.logDataProcessing("Parse actions", "AIAction", actions.size(),
-                               System.currentTimeMillis() - started);
+                               chat.settings().ticker().since(started).toMillis());
         return actions;
     }
 

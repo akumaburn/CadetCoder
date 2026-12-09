@@ -68,7 +68,13 @@ public final class SessionLogger {
     private Thread loggerThread;
     private SessionLogFiles files;
     private String currentSessionId;
+    /** When the session log started, as a date: epoch milliseconds, recorded in the log. */
     private long sessionStartTime;
+    /**
+     * When the session log started, as a reading of {@link System#nanoTime}: what the session's
+     * total duration is measured from, so no change of the wall clock moves it.
+     */
+    private long sessionStartNanos;
     private volatile boolean sessionLoggingEnabled;
 
     private SessionLogger() {
@@ -140,7 +146,8 @@ public final class SessionLogger {
         if (currentSessionId == null) {
             currentSessionId = "session-" + System.currentTimeMillis();
         }
-        sessionStartTime = System.currentTimeMillis();
+        sessionStartTime  = System.currentTimeMillis();
+        sessionStartNanos = System.nanoTime();
         String timestamp = LocalDateTime.now().format(FILE_DATE_FORMAT);
         files = SessionLogFiles.open(sessionLogsDir.resolve(currentSessionId + "_" + timestamp),
                                      new SessionLogFiles.SessionStart(currentSessionId, sessionStartTime),
@@ -450,7 +457,7 @@ public final class SessionLogger {
 
     private void logSessionEnd() {
         long endTime = System.currentTimeMillis();
-        long duration = endTime - sessionStartTime;
+        long duration = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - sessionStartNanos);
 
         Map<String, String> metadata = new HashMap<>();
         metadata.put("sessionId", currentSessionId);

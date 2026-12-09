@@ -42,9 +42,10 @@ final class AgentActions {
      * The action the model's reply proposes.
      *
      * @param response the model's reply
+     * @param blocks   the shared parser a delimited block is read by
      * @return the action, or {@code null} when the reply proposes none
      */
-    static AgentAction from(String response) {
+    static AgentAction from(String response, ActionBlockParser blocks) {
         if (response == null) {
             return null;
         }
@@ -54,7 +55,7 @@ final class AgentActions {
             // A delimited block goes to the shared parser, the only one that reads ARGS_BEGIN/ARGS_END
             // and the per-command argument mapping: the line scan below reads a single ARGS: line, so
             // a write payload or a multiedit's EDIT blocks would arrive empty.
-            found = fromDelimitedBlock(response);
+            found = fromDelimitedBlock(response, blocks);
         }
         if (found == null) {
             found = fromCommandLine(lines, response);
@@ -162,14 +163,15 @@ final class AgentActions {
      * fails on a reply, the failure is logged and the line scan reads the reply instead.</p>
      *
      * @param response the model's reply
+     * @param blocks   the shared block parser
      * @return the first action in the block, or {@code null} if there is none to take
      */
-    private static AgentAction fromDelimitedBlock(String response) {
+    private static AgentAction fromDelimitedBlock(String response, ActionBlockParser blocks) {
         if (!response.toUpperCase().contains("ACTION_START")) {
             return null;
         }
         try {
-            return firstBlockAction(response);
+            return firstBlockAction(response, blocks);
         } catch (RuntimeException e) {
             DebugLogger.getInstance().warn("AgentActions",
                     "The action block could not be read; the reply is scanned line by line", e);
@@ -178,9 +180,8 @@ final class AgentActions {
     }
 
     /** The first action the shared block parser reads in the reply, or {@code null}. */
-    private static AgentAction firstBlockAction(String response) {
-        ParsedResponse parsed = new ActionBlockParser()
-                .parse(response, new ParsingContext.Builder(response).build());
+    private static AgentAction firstBlockAction(String response, ActionBlockParser blocks) {
+        ParsedResponse parsed = blocks.parse(response, new ParsingContext.Builder(response).build());
         if (parsed == null || parsed.getActions() == null || parsed.getActions().isEmpty()) {
             return null;
         }

@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.net;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.ai.request.PromptData;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import com.eonmux.cadetcoder.testing.TestClock;
@@ -47,7 +48,8 @@ public class LlamaServerBackendTest {
 
         // Create backend with mocked HttpClient
         llamaServerBackend = new LlamaServerBackend(MODEL_NAME, API_ENDPOINT,
-                                                    new BackendLink(mockHttpClient, TestClock.standing()));
+                                                    new BackendLink(mockHttpClient, TestClock.standing()),
+                                                    ManualTicker.standing());
     }
 
     @After
@@ -65,7 +67,8 @@ public class LlamaServerBackendTest {
 
         // When
         LlamaServerBackend backend = new LlamaServerBackend(modelName, apiEndpoint,
-                                                            BackendLink.shared(TestClock.standing()));
+                                                            BackendLink.shared(TestClock.standing()),
+                                                            ManualTicker.standing());
 
         // Then
         assertThat(backend.getModelName()).isEqualTo(modelName);
@@ -76,7 +79,8 @@ public class LlamaServerBackendTest {
     public void constructor_WithNullEndpoint_NotAvailable() {
         // When
         LlamaServerBackend backend = new LlamaServerBackend(MODEL_NAME, null,
-                                                            BackendLink.shared(TestClock.standing()));
+                                                            BackendLink.shared(TestClock.standing()),
+                                                            ManualTicker.standing());
 
         // Then
         assertThat(backend.isAvailable()).isFalse();
@@ -86,7 +90,8 @@ public class LlamaServerBackendTest {
     public void constructor_WithEmptyEndpoint_NotAvailable() {
         // When
         LlamaServerBackend backend = new LlamaServerBackend(MODEL_NAME, "",
-                                                            BackendLink.shared(TestClock.standing()));
+                                                            BackendLink.shared(TestClock.standing()),
+                                                            ManualTicker.standing());
 
         // Then
         assertThat(backend.isAvailable()).isFalse();

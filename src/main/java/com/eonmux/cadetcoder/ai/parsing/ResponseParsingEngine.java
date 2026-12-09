@@ -68,6 +68,8 @@ public final class ResponseParsingEngine {
     private final DebugLogger debugLogger;
     private final StrategyRun strategyRun;
     private final ActionScreen actionScreen;
+    /** What the time a parse took is measured on. */
+    private final Ticker ticker;
 
     /** Reads a reply recovered after the circuit breaker opened, without the other strategies. */
     private final JSONSchemaParser jsonParser;
@@ -89,7 +91,8 @@ public final class ResponseParsingEngine {
      * @param commandNames the names of the commands an action may run, read at every parse, so a
      *                     live view of a registry's names sees the commands registered after this
      * @param safeguards   the run's safety policy, which every parsed action is screened against
-     * @param ticker       what the circuit breaker's wait after repeated failures is measured on
+     * @param ticker       what the circuit breaker's wait after repeated failures, and the time
+     *                     each parse took, are measured on
      */
     public ResponseParsingEngine(Set<String> commandNames, Safeguards safeguards, Ticker ticker) {
         this.commandNames = Objects.requireNonNull(commandNames, "commandNames");
@@ -97,8 +100,9 @@ public final class ResponseParsingEngine {
         this.securityValidator = new SecurityValidator(safeguards);
         this.circuitBreaker = CircuitBreaker.defaultInstance(ticker);
         this.replyRecovery = new ReplyRecovery();
-        this.jsonParser = new JSONSchemaParser(safeguards.rules());
-        this.strategies = initializeStrategies(jsonParser);
+        this.ticker = ticker;
+        this.jsonParser = new JSONSchemaParser(safeguards.rules(), ticker);
+        this.strategies = initializeStrategies(jsonParser, ticker);
         this.strategyRun = new StrategyRun(strategies, CONFIDENCE_THRESHOLD, debugLogger);
         this.actionScreen = new ActionScreen(securityValidator, debugLogger);
 
@@ -107,15 +111,16 @@ public final class ResponseParsingEngine {
                          strategies.size(), CONFIDENCE_THRESHOLD));
     }
 
-    /** Every strategy, in priority order. */
-    private static List<ParsingStrategy> initializeStrategies(JSONSchemaParser jsonParser) {
+    /** Every strategy, in priority order, each timing its parse on {@code ticker}. */
+    private static List<ParsingStrategy> initializeStrategies(JSONSchemaParser jsonParser,
+                                                              Ticker ticker) {
         return Stream.<ParsingStrategy>of(
-                new ActionBlockParser(),
+                new ActionBlockParser(ticker),
                 jsonParser,
-                new ToolCallParser(),
-                new XMLActionParser(),
-                new SemanticParser(),
-                new FuzzyParser())
+                new ToolCallParser(ticker),
+                new XMLActionParser(ticker),
+                new SemanticParser(ticker),
+                new FuzzyParser(ticker))
             .sorted(Comparator.comparingInt(ParsingStrategy::getPriority))
             .toList();
     }
@@ -137,7 +142,7 @@ public final class ResponseParsingEngine {
      */
     public ParsedResponse parseResponse(String aiResponse, String userRequest) {
         totalParses++;
-        long startTime = System.currentTimeMillis();
+        long startTime = ticker.nanos();
         debugLogger.debug("ResponseParsingEngine",
             "Starting parse attempt " + totalParses + " for response: " +
             (aiResponse != null ? aiResponse.substring(0, Math.min(100, aiResponse.length())) + "..." : "null"));
@@ -147,7 +152,7 @@ public final class ResponseParsingEngine {
                                             ParsedResponse.ParsingStrategy.JSON_SCHEMA, aiResponse)
                 .addError("Response failed security validation")
                 .addError("Potential security threat detected in AI response")
-                .setProcessingTime(System.currentTimeMillis() - startTime)
+                .setProcessingTime(elapsedMs(startTime))
                 .build());
         }
         ParsingContext context = buildParsingContext(userRequest);
@@ -155,7 +160,7 @@ public final class ResponseParsingEngine {
             return recorded(parseThroughBreaker(aiResponse, context, startTime));
         } catch (RuntimeException e) {
             debugLogger.error("ResponseParsingEngine", "Unexpected failure while parsing AI response", e);
-            return recorded(UnparseableReply.failedUnexpectedly(aiResponse, startTime, e));
+            return recorded(UnparseableReply.failedUnexpectedly(aiResponse, elapsedMs(startTime), e));
         }
     }
 
@@ -232,10 +237,18 @@ public final class ResponseParsingEngine {
         }
         debugLogger.debug("ResponseParsingEngine",
             String.format("Parse completed in %dms. Success rate: %.2f%% (%d/%d), Fallback usage: %.2f%%",
-                         System.currentTimeMillis() - startTime,
+                         elapsedMs(startTime),
                          (double) successfulParses / totalParses * 100,
                          successfulParses, totalParses,
                          (double) fallbackUses / totalParses * 100));
+    }
+
+    /**
+     * @param startTime the ticker's reading when the parse began
+     * @return how many milliseconds the parse has taken since
+     */
+    private long elapsedMs(long startTime) {
+        return ticker.since(startTime).toMillis();
     }
 
     /**
@@ -263,7 +276,7 @@ public final class ResponseParsingEngine {
         ReplyRecovery.RecoveryResult recovery = replyRecovery.attemptRecovery(
             aiResponse, context, originalError);
         if (!recovery.isSuccess()) {
-            return UnparseableReply.report(aiResponse, context, startTime, strategies);
+            return UnparseableReply.report(aiResponse, context, elapsedMs(startTime), strategies);
         }
         debugLogger.info("ReplyRecovery", "Recovery successful: " + recovery.getStrategy());
         try {
@@ -277,7 +290,7 @@ public final class ResponseParsingEngine {
             // The recovered reply is a repair of untrusted text, such as a path the file system
             // cannot represent: when it cannot be read, the original failure stands.
             debugLogger.warn("ReplyRecovery", "Failed to parse recovered response", e);
-            return UnparseableReply.report(aiResponse, context, startTime, strategies);
+            return UnparseableReply.report(aiResponse, context, elapsedMs(startTime), strategies);
         }
     }
 
@@ -329,7 +342,7 @@ public final class ResponseParsingEngine {
             .addError("Parsing service temporarily unavailable (circuit breaker open)")
             .addError("Too many consecutive parsing failures detected")
             .addWarning("Service will retry automatically after cooldown period")
-            .setProcessingTime(System.currentTimeMillis() - startTime)
+            .setProcessingTime(elapsedMs(startTime))
             .build();
     }
 

@@ -4,13 +4,13 @@ import com.eonmux.cadetcoder.ai.SafetyCheck;
 import com.eonmux.cadetcoder.security.Safeguards;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.util.ExitCode;
-import picocli.CommandLine.*;
+import com.eonmux.cadetcoder.util.Ticker;
+import picocli.CommandLine.Command;
 
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.OptionalInt;
-import java.util.concurrent.Callable;
 
 /**
  * Runs one shell command and waits for it.
@@ -19,19 +19,10 @@ import java.util.concurrent.Callable;
  * {@link ShellProcessRun}.</p>
  */
 @Command (name = "bash", description = "Run one shell command")
-public final class BashCommand extends LoggingCommandSupport implements CommandRegistry.Command, CommandRegistry.InterruptibleCommand, Callable<Integer> {
+public final class BashCommand extends LoggingCommandSupport implements CommandRegistry.Command, CommandRegistry.InterruptibleCommand {
 
     private static final int DEFAULT_TIMEOUT  = 120_000; // 2 minutes
     private static final int MAX_TIMEOUT      = 600_000;     // 10 minutes
-
-    @Parameters (index = "0..*", description = "The bash command to execute")
-    private String[] commandParts;
-    @Option (names = {"-t", "--timeout"}, description = "Timeout in milliseconds (max 600000)")
-    private Integer timeout;
-    @Option (names = {"-d", "--description"}, description = "Description of what this command does")
-    private String description;
-    @Option (names = {"-f", "--force"}, description = "Force execution without confirmation")
-    private boolean force;
 
     private CommandRegistry.InterruptionContext interruptionContext;
 
@@ -39,16 +30,21 @@ public final class BashCommand extends LoggingCommandSupport implements CommandR
     private final CommandRegistry registry;
     /** Screens and confirms each command line before it runs. */
     private final CommandGate     gate;
+    /** What the time a process ran for is measured on. */
+    private final Ticker          ticker;
 
     /**
      * @param registry   the commands of this tool, to recognise one given to the shell as a program
      * @param safeguards the run's safety policy, which each command line is screened against
      * @param check      the model, asked whether a command line may run when the permission mode
      *                   is auto
+     * @param ticker     what the time a process ran for is measured on
      */
-    public BashCommand(CommandRegistry registry, Safeguards safeguards, SafetyCheck check) {
+    public BashCommand(CommandRegistry registry, Safeguards safeguards, SafetyCheck check,
+                       Ticker ticker) {
         this.registry = Objects.requireNonNull(registry, "registry");
         this.gate     = new CommandGate(safeguards, check);
+        this.ticker   = Objects.requireNonNull(ticker, "ticker");
     }
 
     @Override
@@ -306,7 +302,8 @@ public final class BashCommand extends LoggingCommandSupport implements CommandR
             return ExitCode.INTERRUPTED;
         }
         try {
-            return new ShellProcessRun(this, this::shouldInterrupt, registry).run(command, timeoutMs);
+            return new ShellProcessRun(this, this::shouldInterrupt, registry, ticker)
+                    .run(command, timeoutMs);
         } catch (IOException e) {
             logErrorQuietly("Process creation", "Failed to execute command", e);
             OutputFormatter.printError("Failed to execute command: " + e.getMessage());
@@ -326,17 +323,5 @@ public final class BashCommand extends LoggingCommandSupport implements CommandR
     @Override
     public void setInterruptionContext(CommandRegistry.InterruptionContext context) {
         this.interruptionContext = context;
-    }
-
-    @Override
-    public Integer call() {
-        if (commandParts == null || commandParts.length == 0) {
-            logErrorQuietly("call", "No command provided");
-            OutputFormatter.printError("No command provided");
-            return 1;
-        }
-        String command = String.join(" ", commandParts);
-        return run(new Invocation(command, description,
-                                  timeout != null ? timeout : DEFAULT_TIMEOUT, force, null));
     }
 }

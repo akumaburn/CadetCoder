@@ -64,10 +64,11 @@ class AcommandsLogIsClosedHoweverItEndsTest {
             SecurityConfig security = config.getSecurity();
             Safeguards safeguards = new Safeguards(new SecurityValidator(security), security,
                                                    new PermissionModes(security), new ConsoleNotices());
+            SessionFiles files = new SessionFiles(() -> {
+                throw new IllegalStateException("the session cannot be opened");
+            }, new ReadBeforeEdit());
             WriteCommand write = new WriteCommand(safeguards, new ProjectTreeWalk(config.getIndexing()),
-                    () -> {
-                        throw new IllegalStateException("the session cannot be opened");
-                    }, new ReadBeforeEdit());
+                                                  files);
 
             assertThatThrownBy(() -> write.execute(new String[] {"notes.txt", "hello", "-f"}))
                     .hasMessage("the session cannot be opened");

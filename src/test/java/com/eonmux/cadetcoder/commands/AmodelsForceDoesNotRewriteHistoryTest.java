@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.git.GitIntegration;
 import com.eonmux.cadetcoder.git.PushOptions;
@@ -56,7 +57,7 @@ public class AmodelsForceDoesNotRewriteHistoryTest {
         System.setProperty("cadet.interactive", "false");
         git = mock(GitIntegration.class);
         ReadOnlyGuard readOnly = TestServices.create().services().safeguards().readOnly();
-        push = new PushCommand(readOnly, () -> Optional.of(git));
+        push = new PushCommand(readOnly, () -> Optional.of(git), ManualTicker.standing());
         undo = new UndoCommand(readOnly, () -> Optional.of(git));
     }
 

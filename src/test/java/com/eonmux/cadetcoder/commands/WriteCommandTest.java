@@ -261,37 +261,6 @@ public class WriteCommandTest {
         }
     }
 
-    // --- write-8 (data loss): the same guarantee must hold for the picocli entry point
-    //     (Callable.call()), which bypasses execute()'s argument parsing. ---
-    @Test
-    public void testWriteFile_PicocliCall_UsesPathVerbatim() throws Exception {
-        writeCommand = writing(createTestConfig(false, false));
-
-        Path subDir   = tempFolder.newFolder("sub").toPath();
-        Path existing = subDir.resolve("result.json");
-        Files.writeString(existing, "{\"keep\": true}");
-
-        // picocli populates these fields directly instead of going through execute().
-        setField("filePath", "result.json");
-        setField("contentParts", new String[] {"{}"});
-        setField("force", true);
-
-        String originalDir = System.getProperty("user.dir");
-        try {
-            System.setProperty("user.dir", tempFolder.getRoot().getAbsolutePath());
-
-            Integer exitCode = writeCommand.call();
-
-            assertThat(exitCode).isEqualTo(0);
-            assertThat(Files.readString(existing)).isEqualTo("{\"keep\": true}");
-            Path target = tempFolder.getRoot().toPath().resolve("result.json");
-            assertThat(Files.exists(target)).isTrue();
-            assertThat(Files.readString(target)).isEqualTo("{}");
-        } finally {
-            System.setProperty("user.dir", originalDir);
-        }
-    }
-
     // --- write-8 (data loss): a missing PARENT directory must not make the command fall
     //     back to a similarly named file found elsewhere (the FilePathResolver search path);
     //     the parents are created and the named file is written. ---
@@ -317,13 +286,6 @@ public class WriteCommandTest {
         } finally {
             System.setProperty("user.dir", originalDir);
         }
-    }
-
-    /** Sets a private field on the command under test (as picocli does when binding options). */
-    private void setField(String name, Object value) throws Exception {
-        java.lang.reflect.Field field = WriteCommand.class.getDeclaredField(name);
-        field.setAccessible(true);
-        field.set(writeCommand, value);
     }
 
     @Test
@@ -506,6 +468,6 @@ public class WriteCommandTest {
         Safeguards safeguards = new Safeguards(new SecurityValidator(security), security,
                                                new PermissionModes(security), new ConsoleNotices());
         return new WriteCommand(safeguards, new ProjectTreeWalk(config.getIndexing()),
-                                () -> session, new ReadBeforeEdit());
+                                new SessionFiles(() -> session, new ReadBeforeEdit()));
     }
 }

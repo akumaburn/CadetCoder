@@ -309,40 +309,6 @@ public class ContextCommandTest {
     }
 
     @Test
-    public void testCallMethodDefaultAction() throws Exception {
-        // Arrange
-        when(mockProjectContext.hasProjectContext()).thenReturn(true);
-        when(mockProjectContext.getContextFiles()).thenReturn(Collections.singletonList("CADET.md"));
-        when(mockProjectContext.getProjectContext()).thenReturn("Test content");
-
-        // Act
-        Integer result = command.call();
-
-        // Assert
-        assertEquals(0, (int) result);
-        String output = outputStream.toString();
-        assertTrue(output.contains("Project Context"));
-    }
-
-    @Test
-    public void testCallMethodWithAction() throws Exception {
-        // Arrange
-        ContextCommand cmdWithParams = new ContextCommand(() -> mockProjectContext);
-        var            actionField   = ContextCommand.class.getDeclaredField("action");
-        actionField.setAccessible(true);
-        actionField.set(cmdWithParams, "reload");
-
-        when(mockProjectContext.hasProjectContext()).thenReturn(true);
-
-        // Act
-        Integer result = cmdWithParams.call();
-
-        // Assert
-        assertEquals(0, (int) result);
-        verify(mockProjectContext).reload();
-    }
-
-    @Test
     public void testEmptyContextContent() {
         // Arrange
         when(mockProjectContext.hasProjectContext()).thenReturn(true);

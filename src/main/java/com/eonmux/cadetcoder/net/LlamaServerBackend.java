@@ -13,6 +13,7 @@ import com.eonmux.cadetcoder.logging.ProtocolCall;
 import com.eonmux.cadetcoder.logging.SessionLogger;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.ui.ThinkingView;
+import com.eonmux.cadetcoder.util.Ticker;
 
 import java.net.URI;
 import java.net.http.HttpRequest;
@@ -22,6 +23,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -45,14 +47,18 @@ public final class LlamaServerBackend extends AbstractLLMBackend {
     private final CadetLogger         logger;
     private final DebugLogger         debugLogger;
     private final ObservabilityLogger observabilityLogger;
+    /** What the time a request took is measured on. */
+    private final Ticker              ticker;
 
     /**
      * @param modelName   the model every request names
      * @param apiEndpoint the server's base URL, without {@code /v1}
      * @param link        the client every request is sent on, and the clock the backend reads
+     * @param ticker      what the time a request took is measured on
      */
-    public LlamaServerBackend(String modelName, String apiEndpoint, BackendLink link) {
+    public LlamaServerBackend(String modelName, String apiEndpoint, BackendLink link, Ticker ticker) {
         super(modelName, apiEndpoint, PROVIDER_ID, link);
+        this.ticker              = Objects.requireNonNull(ticker, "ticker");
         this.logger              = CadetLogger.getLogger(LlamaServerBackend.class);
         this.debugLogger         = DebugLogger.getInstance();
         this.observabilityLogger = ObservabilityLogger.forComponent(COMPONENT);
@@ -102,7 +108,7 @@ public final class LlamaServerBackend extends AbstractLLMBackend {
                 buildBody(promptData, settings.temperature(), settings.maxTokens()));
         String loggedBody  = loggedBody(promptData, settings, requestBody);
 
-        long startTime = System.currentTimeMillis();
+        long startTime = ticker.nanos();
         recordRequest(promptData, settings, loggedBody);
 
         HttpRequest request = HttpRequests.to(URI.create(endpoint))
@@ -115,7 +121,7 @@ public final class LlamaServerBackend extends AbstractLLMBackend {
                 COMPONENT, new LoggedModelRequest(getModelName(), endpoint, loggedBody, parameters));
 
         HttpResponse<String> response = sendWithRetry(request);
-        long duration = System.currentTimeMillis() - startTime;
+        long duration = ticker.since(startTime).toMillis();
         recordResponse(response, endpoint, duration);
         rejectUnlessAnswered(response, endpoint);
         return answerIn(response, endpoint, duration);

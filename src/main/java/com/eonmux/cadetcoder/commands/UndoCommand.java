@@ -12,14 +12,12 @@ import com.eonmux.cadetcoder.util.ExitCode;
 import org.eclipse.jgit.api.errors.GitAPIException;
 import org.eclipse.jgit.api.errors.JGitInternalException;
 import picocli.CommandLine.Command;
-import picocli.CommandLine.Option;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.Callable;
 import java.util.function.Supplier;
 
 /**
@@ -30,22 +28,19 @@ import java.util.function.Supplier;
  * thread that runs an {@code undo} may share it.</p>
  */
 @Command (name = "undo", description = "Undo the last commit or discard all uncommitted changes")
-public final class UndoCommand implements CommandRegistry.Command, Callable<Integer> {
+public final class UndoCommand implements CommandRegistry.Command {
 
     private static final Set<String> COMMIT_FLAGS = Set.of("-c", "--commit");
     private static final Set<String> EDIT_FLAGS   = Set.of("-e", "--edit");
     private static final Set<String> FORCE_FLAGS  = Set.of("-f", "--force");
 
-    @Option (names = {"-c", "--commit"},
-             description = "Undo the last commit (hard reset to the previous commit)")
+    /** Whether the last commit is dropped; set from this invocation's arguments. */
     private boolean undoCommit;
 
-    @Option (names = {"-e", "--edit"},
-             description = "Discard ALL uncommitted changes (hard reset to HEAD)")
+    /** Whether every uncommitted change is discarded; set from this invocation's arguments. */
     private boolean undoEdit;
 
-    @Option (names = {"-f", "--force"},
-             description = "Skip the confirmation prompt; required in non-interactive contexts")
+    /** Whether the confirmation is skipped; set from this invocation's arguments. */
     private boolean force;
 
     /** What {@code read-only} forbids, which includes a undo. */
@@ -61,23 +56,6 @@ public final class UndoCommand implements CommandRegistry.Command, Callable<Inte
     public UndoCommand(ReadOnlyGuard readOnly, Supplier<Optional<GitIntegration>> repository) {
         this.readOnly   = Objects.requireNonNull(readOnly, "readOnly");
         this.repository = Objects.requireNonNull(repository, "repository");
-    }
-
-    @Override
-    public Integer call() {
-        // The fields picocli filled in are forwarded as arguments, so execute() runs them on an
-        // instance of its own like every other invocation.
-        List<String> forwarded = new ArrayList<>();
-        if (undoCommit) {
-            forwarded.add("--commit");
-        }
-        if (undoEdit) {
-            forwarded.add("--edit");
-        }
-        if (force) {
-            forwarded.add("--force");
-        }
-        return execute(forwarded.toArray(new String[0]));
     }
 
     /**

@@ -112,13 +112,4 @@ public class TodoReadCommandTest {
         assertThat(outputCapture.getStderr()).contains("Todo data corrupted: missing required field");
         assertThat(outputCapture.getOutput()).doesNotContain("Write the report");
     }
-
-    @Test
-    public void testCall() throws Exception {
-        when(session.getTodoList()).thenReturn(Collections.emptyList());
-
-        Integer result = command.call();
-
-        assertThat(result).isEqualTo(0);
-    }
 }

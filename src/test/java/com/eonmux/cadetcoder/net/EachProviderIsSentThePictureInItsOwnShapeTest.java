@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.net;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.ai.request.PromptData;
 import com.eonmux.cadetcoder.ai.request.PromptImage;
 import com.eonmux.cadetcoder.testing.TestClock;
@@ -214,7 +215,9 @@ public class EachProviderIsSentThePictureInItsOwnShapeTest {
     @SuppressWarnings("unchecked")
     void thelegacyOpenAiBodyCarriesThePictureInTheSameShape() {
         // This body used to be concatenated as a string, so it could carry text and nothing else.
-        OpenAIBackend backend = new OpenAIBackend("gpt-x", "https://example.invalid", "key", sharedLink());
+        OpenAIBackend backend = new OpenAIBackend(
+                OpenAiBackendSettings.of("gpt-x", "https://example.invalid", "key", sharedLink()),
+                ManualTicker.standing());
 
         Map<String, Object> body = backend.buildBody(
                 new PromptData("sys", "what is this", "plain").withImages(List.of(picture)),
@@ -232,7 +235,8 @@ public class EachProviderIsSentThePictureInItsOwnShapeTest {
     @SuppressWarnings("unchecked")
     void thelocalServerBodyCarriesThePictureInTheSameShape() {
         // llama-server implements the same endpoint and serves image parts to a multimodal model.
-        LlamaServerBackend backend = new LlamaServerBackend("local-x", "http://127.0.0.1:8080", sharedLink());
+        LlamaServerBackend backend = new LlamaServerBackend("local-x", "http://127.0.0.1:8080", sharedLink(),
+                                                            ManualTicker.standing());
 
         Map<String, Object> body = backend.buildBody(
                 new PromptData("sys", "what is this", "plain").withImages(List.of(picture)),
@@ -250,7 +254,9 @@ public class EachProviderIsSentThePictureInItsOwnShapeTest {
         // A quote, a backslash, a newline and a control character in one prompt: the body has to
         // parse, and the text has to come back out exactly as it went in.
         String awkward = "say \"hi\"\\ \n\u0007 done";
-        OpenAIBackend backend = new OpenAIBackend("gpt-x", "https://example.invalid", "key", sharedLink());
+        OpenAIBackend backend = new OpenAIBackend(
+                OpenAiBackendSettings.of("gpt-x", "https://example.invalid", "key", sharedLink()),
+                ManualTicker.standing());
 
         String json = new ObjectMapper()
                 .writeValueAsString(
@@ -296,10 +302,13 @@ public class EachProviderIsSentThePictureInItsOwnShapeTest {
                 settings("model-x").region("us-east-1").apiKey("bearer").build())
                            .imageMediaTypes())
                 .containsExactlyInAnyOrder("image/png", "image/jpeg", "image/gif", "image/webp");
-        assertThat(new OpenAIBackend("gpt-x", "https://example.invalid", "key", sharedLink())
+        assertThat(new OpenAIBackend(
+                OpenAiBackendSettings.of("gpt-x", "https://example.invalid", "key", sharedLink()),
+                ManualTicker.standing())
                            .imageMediaTypes())
                 .containsExactlyInAnyOrder("image/png", "image/jpeg", "image/gif", "image/webp");
-        assertThat(new LlamaServerBackend("local-x", "http://127.0.0.1:8080", sharedLink())
+        assertThat(new LlamaServerBackend("local-x", "http://127.0.0.1:8080", sharedLink(),
+                                          ManualTicker.standing())
                            .imageMediaTypes())
                 .containsExactlyInAnyOrder("image/png", "image/jpeg", "image/gif", "image/webp");
     }

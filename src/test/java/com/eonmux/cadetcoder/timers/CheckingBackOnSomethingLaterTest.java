@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.timers;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.agents.WorkerPool;
 import com.eonmux.cadetcoder.agents.WorkerTask;
 import com.eonmux.cadetcoder.config.Configuration;
@@ -172,7 +173,7 @@ public class CheckingBackOnSomethingLaterTest {
     public void thepoolGivesEachWorkerAScopeOfItsOwn() {
         List<String> scopes = Collections.synchronizedList(new ArrayList<>());
 
-        new WorkerPool(new Configuration().getPerformance(), timers::forget)
+        new WorkerPool(new Configuration().getPerformance(), timers::forget, ManualTicker.standing())
                 .run(List.of(new WorkerTask(1, "read the log", "briefing"),
                              new WorkerTask(2, "read the other log", "briefing")),
                      0, null,

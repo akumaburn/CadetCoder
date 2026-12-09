@@ -11,12 +11,11 @@ import com.eonmux.cadetcoder.resume.ResumeScope;
 import com.eonmux.cadetcoder.session.ResumePoint;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.util.ExitCode;
-import picocli.CommandLine.*;
+import picocli.CommandLine.Command;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.*;
-import java.util.concurrent.Callable;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -30,29 +29,7 @@ import java.util.function.Supplier;
  * nesting guard is per thread so that workers on other threads each run their own.</p>
  */
 @Command (name = "agent", description = "Launch an AI agent for complex multi-step tasks")
-public final class AgentCommand extends LoggingCommandSupport implements IterativeCommand, CommandRegistry.InterruptibleCommand, Callable<Integer> {
-
-    @Parameters (index = "0..*", description = "The task description for the agent")
-    private String[] taskParts;
-
-    @Option (names = {"-t", "--timeout"},
-            description = "Stop after this many seconds (default: no time limit)")
-    private Integer timeout = AgentOptions.UNLIMITED;
-
-    @Option (names = {"-m", "--max-steps"},
-            description = "Stop after this many steps (default: no step limit)")
-    private Integer maxSteps = AgentOptions.UNLIMITED;
-
-    @Option (names = {"-v", "--verbose"}, description = "Show detailed agent reasoning")
-    private boolean verbose;
-
-    @Option (names = {"-c", "--check"},
-            description = "A command that leaves with 0 when the task is done")
-    private String check;
-
-    @Option (names = {"--classic"},
-            description = "Run under the classic loop instead of the harness")
-    private boolean classic;
+public final class AgentCommand extends LoggingCommandSupport implements IterativeCommand, CommandRegistry.InterruptibleCommand {
 
     private final CommandRegistry commandRegistry;
 
@@ -191,40 +168,6 @@ public final class AgentCommand extends LoggingCommandSupport implements Iterati
     @Override
     public boolean supportsIterativeExecution(String[] args) {
         return true;
-    }
-
-    @Override
-    public Integer call() {
-        return execute(invocation().toArray(new String[0]));
-    }
-
-    /** The options picocli bound, as the argument vector {@link AgentOptions} reads. */
-    private List<String> invocation() {
-        List<String> args = new ArrayList<>();
-        if (taskParts != null) {
-            Collections.addAll(args, taskParts);
-        }
-        addIfLimited(args, "-t", timeout);
-        addIfLimited(args, "-m", maxSteps);
-        if (verbose) {
-            args.add("-v");
-        }
-        if (check != null && !check.isBlank()) {
-            args.add("-c");
-            args.add(check);
-        }
-        if (classic) {
-            args.add("--classic");
-        }
-        return args;
-    }
-
-    /** Adds a budget option, unless the budget is the unlimited default. */
-    private static void addIfLimited(List<String> args, String option, Integer limit) {
-        if (limit != null && limit > AgentOptions.UNLIMITED) {
-            args.add(option);
-            args.add(limit.toString());
-        }
     }
 
     /**

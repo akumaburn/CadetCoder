@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import org.junit.Test;
 
 import java.lang.reflect.Field;
@@ -27,7 +28,7 @@ public class ActionBlockParserGrepTest {
                        "REASON: locate something in the source\n" +
                        "ACTION_END";
 
-        ParsedResponse response = new ActionBlockParser()
+        ParsedResponse response = new ActionBlockParser(ManualTicker.standing())
                 .parse(block, new ParsingContext.Builder("find the entry point").build());
 
         assertThat(response.getActions()).isNotEmpty();

@@ -83,11 +83,11 @@ public final class SearchCommand extends LoggingCommandSupport implements Iterat
     }
 
     private void searchAndShow(String searchQuery) throws IndexSearchException {
-        long               searchStartTime = System.currentTimeMillis();
+        long               searchStartTime = conversation.ticker().nanos();
         List<ContextMatch> matches         = runSearch(searchQuery);
         // Stopped where the search stops, so the figure logged as "Context search" does not also
         // carry the config read and directory listing of the freshness report.
-        long searchDuration = System.currentTimeMillis() - searchStartTime;
+        long searchDuration = conversation.ticker().since(searchStartTime).toMillis();
         // Reported after the search, which brings the index up to date: asked beforehand, it said
         // "results may be incomplete" and then returned complete results.
         printIndexFreshness();
@@ -172,7 +172,7 @@ public final class SearchCommand extends LoggingCommandSupport implements Iterat
 
     private StepResult performSearch(String query, Map<String, Object> context) {
         logStep("Performing iterative search", String.format("Query: '%s'", query));
-        long               searchStartTime = System.currentTimeMillis();
+        long               searchStartTime = conversation.ticker().nanos();
         List<ContextMatch> matches;
         try {
             matches = runSearch(query);
@@ -180,7 +180,7 @@ public final class SearchCommand extends LoggingCommandSupport implements Iterat
             logError("performSearch", "Iterative search failed", e.failure());
             return StepResult.failure("Search error: " + e.failure().getMessage(), context);
         }
-        long searchDuration = System.currentTimeMillis() - searchStartTime;
+        long searchDuration = conversation.ticker().since(searchStartTime).toMillis();
         logPerformance("Iterative context search", searchDuration);
         logDataProcessing("iterative_search", "results", matches.size(), searchDuration);
         return matches.isEmpty() ? noResultsStep(query, context) : resultsStep(query, matches, context);

@@ -7,6 +7,7 @@ import com.eonmux.cadetcoder.net.LLMException;
 import com.eonmux.cadetcoder.prompts.TemplatePromptBuilder;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.ui.UnifiedOutput;
+import com.eonmux.cadetcoder.util.Ticker;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -24,14 +25,18 @@ final class PageAnalysis {
 
     /** The model the page is put to, and the template the question is written from. */
     private final ModelAccess           model;
+    /** What the time the model took to answer is measured on. */
+    private final Ticker                ticker;
 
     /**
-     * @param log   where the analysis is recorded, prompt and answer in full, for the debug log
-     * @param model the model the page is put to, and the template the question is written from
+     * @param log    where the analysis is recorded, prompt and answer in full, for the debug log
+     * @param model  the model the page is put to, and the template the question is written from
+     * @param ticker what the time the model took to answer is measured on
      */
-    PageAnalysis(LoggingCommandSupport log, ModelAccess model) {
-        this.log   = log;
-        this.model = model;
+    PageAnalysis(LoggingCommandSupport log, ModelAccess model, Ticker ticker) {
+        this.log    = log;
+        this.model  = model;
+        this.ticker = ticker;
     }
 
     /**
@@ -85,10 +90,10 @@ final class PageAnalysis {
                                                  .with("web_content", fetchedContent)
                                                  .build();
         log.logAIStart("webfetch-analysis", fullPrompt, Map.of("temperature", 0.7));
-        long   aiStartTime = System.currentTimeMillis();
+        long   aiStartTime = ticker.nanos();
         String aiResponse  = model.completions().complete(new PromptData("", fullPrompt),
                                                           new HashMap<>());
-        long   aiDuration  = System.currentTimeMillis() - aiStartTime;
+        long   aiDuration  = ticker.since(aiStartTime).toMillis();
         log.logAIComplete("webfetch-analysis", aiResponse, aiDuration);
         record(fetchedUrl, userPrompt, aiResponse, aiDuration);
         return aiResponse;

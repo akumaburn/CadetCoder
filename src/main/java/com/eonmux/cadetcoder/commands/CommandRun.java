@@ -6,6 +6,7 @@ import com.eonmux.cadetcoder.error.FailureReporter;
 import com.eonmux.cadetcoder.logging.DebugLogger;
 import com.eonmux.cadetcoder.logging.SessionLogger;
 import com.eonmux.cadetcoder.security.SecretRedactor;
+import com.eonmux.cadetcoder.util.Ticker;
 
 import java.util.Objects;
 
@@ -26,15 +27,19 @@ final class CommandRun {
 
     private final FailureReporter failures;
     private final QueuedMessages  queued;
+    /** What the time a command ran for is measured on. */
+    private final Ticker          ticker;
 
     /**
      * @param failures tells the person about a failure that escaped a command
      * @param queued   the lines the person queues in the shell; a command handed to a thread of its
      *                 own takes them over there
+     * @param ticker   what the time a command ran for is measured on
      */
-    CommandRun(FailureReporter failures, QueuedMessages queued) {
+    CommandRun(FailureReporter failures, QueuedMessages queued, Ticker ticker) {
         this.failures = Objects.requireNonNull(failures, "failures");
         this.queued   = Objects.requireNonNull(queued, "queued");
+        this.ticker   = Objects.requireNonNull(ticker, "ticker");
     }
 
     /**
@@ -51,15 +56,15 @@ final class CommandRun {
         DebugLogger.getInstance().logCommand(name, loggableArgs);
         SessionLogger.getInstance().logCommandStart(name, loggableArgs);
 
-        long startTime = System.currentTimeMillis();
+        long startTime = ticker.nanos();
         try {
             int exitCode = command instanceof InterruptibleCommand interruptible
                            ? InterruptibleRun.execute(interruptible, args, queued)
                            : command.execute(args);
-            recordEnd(name, exitCode, System.currentTimeMillis() - startTime);
+            recordEnd(name, exitCode, ticker.since(startTime).toMillis());
             return exitCode;
         } catch (RuntimeException e) {
-            return reportFailure(name, e, System.currentTimeMillis() - startTime);
+            return reportFailure(name, e, ticker.since(startTime).toMillis());
         }
     }
 

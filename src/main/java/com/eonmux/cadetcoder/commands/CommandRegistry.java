@@ -6,6 +6,7 @@ import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.ui.OutputRouter;
 
 import com.eonmux.cadetcoder.util.InterruptSignal;
+import com.eonmux.cadetcoder.util.Ticker;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -29,9 +30,10 @@ public class CommandRegistry {
      * @param failures records a failure that escaped a command
      * @param queued   the lines the person queues in the shell; a command handed to a thread of its
      *                 own takes them over there
+     * @param ticker   what the time each command ran for is measured on
      */
-    public CommandRegistry(FailureReporter failures, QueuedMessages queued) {
-        this.runs = new CommandRun(failures, queued);
+    public CommandRegistry(FailureReporter failures, QueuedMessages queued, Ticker ticker) {
+        this.runs = new CommandRun(failures, queued, ticker);
     }
 
     /**

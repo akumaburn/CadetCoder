@@ -330,7 +330,8 @@ public final class TestServices {
 
     /** @return a pool of workers whose ended scopes are disposed of in these services' registers */
     public WorkerPool workerPool() {
-        return new WorkerPool(settings().getPerformance(), services.background()::scopeEnded);
+        return new WorkerPool(settings().getPerformance(), services.background()::scopeEnded,
+                              services.ticker());
     }
 
     /** @return the settings an agent run is held to, as the commands are given them */

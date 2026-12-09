@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.ai.parsing.ActionBlockParser;
 import com.eonmux.cadetcoder.ai.ModelAccess;
 import com.eonmux.cadetcoder.ai.PromptBudget;
 import com.eonmux.cadetcoder.ai.PromptSize;
@@ -48,6 +49,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * leaves outputs out on the provider's count and asks again.</p>
  */
 public class AclassicAgentRunFitsTheContextWindowTest {
+
+    /** Reads an action block in a reply, as the classic loop does. */
+    private static final ActionBlockParser BLOCKS = new ActionBlockParser(ManualTicker.standing());
 
     private static final String LIST_FILES = "ACTION_START\nCOMMAND: ls\nARGS: .\n"
                                              + "REASON: see what is there\nACTION_END";
@@ -119,7 +123,7 @@ public class AclassicAgentRunFitsTheContextWindowTest {
     private static AgentState runWith(int actions, int chars) {
         AgentState state = new AgentState("tidy the notes", 0, ManualTicker.standing());
         for (int i = 0; i < actions; i++) {
-            state.addExecutedAction(AgentActions.from(LIST_FILES), 0,
+            state.addExecutedAction(AgentActions.from(LIST_FILES, BLOCKS), 0,
                                     "listing " + i + "\n" + "notes.md\n".repeat(chars / 9));
         }
         return state;

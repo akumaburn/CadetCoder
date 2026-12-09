@@ -32,11 +32,11 @@ public class TheFallbackParsersGuessAndSaySoTest {
     }
 
     private static ParsedResponse semantic(String reply, String request) {
-        return new SemanticParser().parse(reply, context(request));
+        return new SemanticParser(ManualTicker.standing()).parse(reply, context(request));
     }
 
     private static ParsedResponse fuzzy(String reply, String request) {
-        return new FuzzyParser().parse(reply, context(request));
+        return new FuzzyParser(ManualTicker.standing()).parse(reply, context(request));
     }
 
     // ---------------------------------------------------------------- both are fallbacks
@@ -45,22 +45,22 @@ public class TheFallbackParsersGuessAndSaySoTest {
     public void bothDeclareThemselvesFallbacks() {
         // The engine reads this to decide whether an action may be dispatched or has to be shown to
         // the user as a guess first. A strategy that lied here would have its guesses executed.
-        assertThat(new SemanticParser().isFallbackStrategy()).isTrue();
-        assertThat(new FuzzyParser().isFallbackStrategy()).isTrue();
+        assertThat(new SemanticParser(ManualTicker.standing()).isFallbackStrategy()).isTrue();
+        assertThat(new FuzzyParser(ManualTicker.standing()).isFallbackStrategy()).isTrue();
     }
 
     @Test
     public void bothRankBelowTheStructuredStrategies() {
-        assertThat(new SemanticParser().getExpectedConfidence())
-                .isLessThan(new JSONSchemaParser(gate()).getExpectedConfidence());
-        assertThat(new FuzzyParser().getExpectedConfidence())
-                .isLessThan(new JSONSchemaParser(gate()).getExpectedConfidence());
+        assertThat(new SemanticParser(ManualTicker.standing()).getExpectedConfidence())
+                .isLessThan(new JSONSchemaParser(gate(), ManualTicker.standing()).getExpectedConfidence());
+        assertThat(new FuzzyParser(ManualTicker.standing()).getExpectedConfidence())
+                .isLessThan(new JSONSchemaParser(gate(), ManualTicker.standing()).getExpectedConfidence());
     }
 
     @Test
     public void theFuzzyParserIsTheLastResortOfTheTwo() {
-        assertThat(new FuzzyParser().getExpectedConfidence())
-                .isLessThanOrEqualTo(new SemanticParser().getExpectedConfidence());
+        assertThat(new FuzzyParser(ManualTicker.standing()).getExpectedConfidence())
+                .isLessThanOrEqualTo(new SemanticParser(ManualTicker.standing()).getExpectedConfidence());
     }
 
     // ---------------------------------------------------------------- nothing to parse
@@ -93,10 +93,10 @@ public class TheFallbackParsersGuessAndSaySoTest {
     public void neitherWillDeclareItCannotHandleAReplyItWasGiven() {
         // Both are reached only after everything structured has declined, so declining here would
         // leave the engine with nothing at all to say about the reply.
-        assertThat(new SemanticParser().canHandle("anything at all")).isTrue();
-        assertThat(new FuzzyParser().canHandle("anything at all")).isTrue();
-        assertThat(new SemanticParser().canHandle("")).isFalse();
-        assertThat(new FuzzyParser().canHandle("")).isFalse();
+        assertThat(new SemanticParser(ManualTicker.standing()).canHandle("anything at all")).isTrue();
+        assertThat(new FuzzyParser(ManualTicker.standing()).canHandle("anything at all")).isTrue();
+        assertThat(new SemanticParser(ManualTicker.standing()).canHandle("")).isFalse();
+        assertThat(new FuzzyParser(ManualTicker.standing()).canHandle("")).isFalse();
     }
 
     // ---------------------------------------------------------------- guessing from prose
@@ -188,9 +188,10 @@ public class TheFallbackParsersGuessAndSaySoTest {
     public void bothDescribeWhatTheyCouldNotDo() {
         // The text reaches the user when nothing in the chain succeeded, so an empty explanation is
         // a dead end for whoever has to work out what the model said wrong.
-        assertThat(new SemanticParser().getParsingErrorDetails("some unreadable reply"))
+        SemanticParser semantic = new SemanticParser(ManualTicker.standing());
+        assertThat(semantic.getParsingErrorDetails("some unreadable reply"))
                 .isNotEmpty();
-        assertThat(new FuzzyParser().getParsingErrorDetails("some unreadable reply"))
+        assertThat(new FuzzyParser(ManualTicker.standing()).getParsingErrorDetails("some unreadable reply"))
                 .isNotEmpty();
     }
 
@@ -198,7 +199,7 @@ public class TheFallbackParsersGuessAndSaySoTest {
     public void alongReplyIsSummarisedRatherThanQuotedWholeInTheError() {
         String reply = "x".repeat(500);
 
-        assertThat(new SemanticParser().getParsingErrorDetails(reply).length())
+        assertThat(new SemanticParser(ManualTicker.standing()).getParsingErrorDetails(reply).length())
                 .isLessThan(reply.length());
     }
 

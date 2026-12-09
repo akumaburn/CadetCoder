@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.config.Configuration;
 import com.eonmux.cadetcoder.util.ProjectTreeWalk;
 import org.junit.*;
@@ -28,7 +29,7 @@ public class NotebookReadCommandTest {
 
     @Before
     public void setUp() {
-        command = new NotebookReadCommand(TREE_WALK, new ReadBeforeEdit());
+        command = new NotebookReadCommand(TREE_WALK, new ReadBeforeEdit(), ManualTicker.standing());
         System.setOut(new PrintStream(outputStream));
         System.setErr(new PrintStream(errorStream));
 
@@ -297,42 +298,6 @@ public class NotebookReadCommandTest {
         // Assert
         String output = outputStream.toString();
         assertTrue(output.contains("File does not appear to be a Jupyter notebook"));
-    }
-
-    @Test
-    public void testCallMethodWithParameters() throws Exception {
-        // This tests the picocli integration
-        Path notebookPath = tempDir.resolve("test.ipynb");
-        String notebookContent = """
-                                 {
-                                     "cells": [
-                                         {
-                                             "cell_type": "code",
-                                             "id": "test-cell",
-                                             "source": ["test code\\n"]
-                                         }
-                                     ]
-                                 }
-                                 """;
-        Files.writeString(notebookPath, notebookContent);
-
-        // Create new instance with parameters set
-        NotebookReadCommand cmdWithParams =
-                new NotebookReadCommand(TREE_WALK, new ReadBeforeEdit());
-        // Use reflection to set private fields (in real scenario, picocli would do this)
-        var pathField = NotebookReadCommand.class.getDeclaredField("notebookPath");
-        pathField.setAccessible(true);
-        pathField.set(cmdWithParams, notebookPath.toString());
-
-        var cellField = NotebookReadCommand.class.getDeclaredField("cellId");
-        cellField.setAccessible(true);
-        cellField.set(cmdWithParams, "test-cell");
-
-        // Act
-        Integer result = cmdWithParams.call();
-
-        // Assert
-        assertEquals(0, (int) result);
     }
 
     @Test

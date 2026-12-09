@@ -1,33 +1,28 @@
 package com.eonmux.cadetcoder.commands;
 
 import com.eonmux.cadetcoder.config.UiConfig;
-import com.eonmux.cadetcoder.security.SecurityValidator;
 import com.eonmux.cadetcoder.ui.ActiveThemes;
 import com.eonmux.cadetcoder.ui.CommandUsage;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.util.PlaceholderPath;
-import com.eonmux.cadetcoder.util.ProjectTreeWalk;
+import com.eonmux.cadetcoder.util.Ticker;
 import picocli.CommandLine;
 
 import java.io.IOException;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 
 @CommandLine.Command (
         name = "grep",
         description = "Search file contents with a regular expression"
 )
-public final class GrepCommand extends LoggingCommandSupport implements CommandRegistry.Command, CommandRegistry.InterruptibleCommand, java.util.concurrent.Callable<Integer> {
+public final class GrepCommand extends LoggingCommandSupport implements CommandRegistry.Command, CommandRegistry.InterruptibleCommand {
 
     private CommandRegistry.InterruptionContext interruptionContext;
 
@@ -42,22 +37,21 @@ public final class GrepCommand extends LoggingCommandSupport implements CommandR
     private final UiConfig ui;
     /** The themes in force in the run; a match is highlighted in the console's. */
     private final ActiveThemes           themes;
+    /** What the time the compile, the walk and each file took is measured on. */
+    private final Ticker                 ticker;
 
     /**
-     * @param rules    the run's file rules, which every file is put to
-     * @param treeWalk what the walk skips, and what a placeholder path is resolved past
-     * @param ui       the interface settings, which say whether a match is highlighted
-     * @param themes   the themes in force in the run; a match is highlighted in the console's
+     * @param access the run's file rules, which every file is put to, and what the walk skips and
+     *               a placeholder path is resolved past
+     * @param ui     the interface settings, which say whether a match is highlighted
+     * @param themes the themes in force in the run; a match is highlighted in the console's
+     * @param ticker what the time the compile, the walk and each file took is measured on
      */
-    public GrepCommand(SecurityValidator rules, ProjectTreeWalk treeWalk,
-                       UiConfig ui, ActiveThemes themes) {
-        this(new FileAccess(rules, treeWalk), ui, themes);
-    }
-
-    private GrepCommand(FileAccess access, UiConfig ui, ActiveThemes themes) {
-        this.access = access;
+    public GrepCommand(FileAccess access, UiConfig ui, ActiveThemes themes, Ticker ticker) {
+        this.access = Objects.requireNonNull(access, "access");
         this.ui     = Objects.requireNonNull(ui, "ui");
         this.themes = Objects.requireNonNull(themes, "themes");
+        this.ticker = Objects.requireNonNull(ticker, "ticker");
     }
 
     @CommandLine.Parameters (index = "0..*", description = "Regular expression pattern to search for (multiple words will be joined)")
@@ -154,63 +148,6 @@ public final class GrepCommand extends LoggingCommandSupport implements CommandR
     }
 
     /**
-     * Runs the search picocli has already bound into this instance.
-     *
-     * <p>The argument vector is rebuilt from the bound fields and handed to {@link #execute}, so
-     * this path shares the same command-logging lifecycle, checks and per-exception messages as the
-     * registry's. Options come first, then a {@code --}, so a pattern beginning with '-' stays a
-     * pattern.</p>
-     */
-    @Override
-    public Integer call() {
-        List<String> argv = new ArrayList<>();
-        appendOption(argv, "--path", ".".equals(searchPath) ? null : searchPath);
-        appendOption(argv, "--include", includePattern);
-        appendOption(argv, "--exclude", excludePattern);
-        argv.addAll(flagsGiven());
-        appendOption(argv, "--after-context", positive(afterContext));
-        appendOption(argv, "--before-context", positive(beforeContext));
-        appendOption(argv, "--context", positive(aroundContext));
-        appendOption(argv, "--max-depth",
-                     maxDepth == Integer.MAX_VALUE ? null : Integer.toString(maxDepth));
-        argv.add("--");
-        if (patternParts != null) {
-            Collections.addAll(argv, patternParts);
-        }
-        return execute(argv.toArray(new String[0]));
-    }
-
-    /** The on/off options this run differs from the defaults by, in the order they are written. */
-    private List<String> flagsGiven() {
-        Map<String, Boolean> flags = new LinkedHashMap<>();
-        flags.put("--count", countOnly);
-        flags.put("--files-with-matches", filesOnly);
-        flags.put("--no-line-number", !showLineNumbers);
-        flags.put("--invert-match", invertMatch);
-        flags.put("--word", wholeWord);
-        flags.put("--line", wholeLine);
-        flags.put("--ignore-case", ignoreCase);
-        flags.put("--column", showColumns);
-        return flags.entrySet().stream()
-                    .filter(Map.Entry::getValue)
-                    .map(Map.Entry::getKey)
-                    .collect(Collectors.toList());
-    }
-
-    /** Appends an option and its value to an argument vector, when there is a value. */
-    private static void appendOption(List<String> argv, String option, String value) {
-        if (value != null) {
-            argv.add(option);
-            argv.add(value);
-        }
-    }
-
-    /** A count as an option value, or {@code null} when it asks for nothing. */
-    private static String positive(int count) {
-        return count > 0 ? Integer.toString(count) : null;
-    }
-
-    /**
      * Runs one search, on an instance that has never run one before.
      *
      * <p>The registry builds a single {@code GrepCommand} and hands it every {@code grep} for the
@@ -227,7 +164,7 @@ public final class GrepCommand extends LoggingCommandSupport implements CommandR
      */
     @Override
     public int execute(String[] args) {
-        GrepCommand invocation = new GrepCommand(access, ui, themes);
+        GrepCommand invocation = new GrepCommand(access, ui, themes, ticker);
         invocation.interruptionContext = interruptionContext;
         return invocation.executeOnce(args);
     }
@@ -359,7 +296,7 @@ public final class GrepCommand extends LoggingCommandSupport implements CommandR
         }
         logStep("Beginning file search", String.format("Max depth: %d", scope.get().maxDepth()));
         return searched(new GrepSearch(scope.get(), matching, access,
-                                       new GrepSearch.Caller(this::shouldInterrupt, this)),
+                                       new GrepSearch.Caller(this::shouldInterrupt, this, ticker)),
                         matching, pattern, regexPattern);
     }
 
@@ -370,9 +307,9 @@ public final class GrepCommand extends LoggingCommandSupport implements CommandR
      * plain text instead. See {@link GrepExpression}.</p>
      */
     private Pattern timedCompile(GrepExpression expression, String pattern) {
-        long    compileStartTime = System.currentTimeMillis();
+        long    compileStartTime = ticker.nanos();
         Pattern regexPattern     = expression.compile(pattern);
-        logPerformance("Pattern compilation", System.currentTimeMillis() - compileStartTime);
+        logPerformance("Pattern compilation", ticker.since(compileStartTime).toMillis());
         return regexPattern;
     }
 
@@ -434,9 +371,9 @@ public final class GrepCommand extends LoggingCommandSupport implements CommandR
     /** Runs the walk, and records how long it took and how many files it found something in. */
     private Map<Path, List<GrepMatch>> timedWalk(GrepSearch search, Pattern regexPattern)
             throws IOException {
-        long                       searchStartTime = System.currentTimeMillis();
+        long                       searchStartTime = ticker.nanos();
         Map<Path, List<GrepMatch>> results         = search.matches(regexPattern);
-        long                       searchDuration  = System.currentTimeMillis() - searchStartTime;
+        long                       searchDuration  = ticker.since(searchStartTime).toMillis();
         logPerformance("File search", searchDuration);
         logDataProcessing("search", "files with matches", results.size(), searchDuration);
         return results;

@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -18,7 +19,7 @@ class AgrepPatternWithEscapedQuotesSurvivesTest {
 
     @Test
     void theEscapedQuotesAreQuotesInThePattern() {
-        ParsedResponse response = new ActionBlockParser().parse(
+        ParsedResponse response = new ActionBlockParser(ManualTicker.standing()).parse(
                 "ACTION_START\n"
                 + "COMMAND: grep\n"
                 + "ARGS: \"case \\\"kernel\\\"|kernel\\(\" --path=src/Cli.java\n"

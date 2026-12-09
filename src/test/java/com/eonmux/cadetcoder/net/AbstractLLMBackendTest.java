@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.net;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.ai.request.PromptData;
 import com.eonmux.cadetcoder.testing.TestClock;
 import org.junit.Before;
@@ -88,7 +89,8 @@ public class AbstractLLMBackendTest {
 
     @Test
     public void httpClient_IsTheSharedOneWhenNoneIsGiven() {
-        assertThat(new LlamaServerBackend(MODEL_NAME, API_ENDPOINT, sharedLink()).transport())
+        assertThat(new LlamaServerBackend(MODEL_NAME, API_ENDPOINT, sharedLink(),
+                                          ManualTicker.standing()).transport())
                 .isSameAs(AbstractLLMBackend.sharedTransport());
         assertThat(new OpenAICompatibleBackend(BackendSettings.builder(MODEL_NAME)
                                                               .baseUrl(API_ENDPOINT)
@@ -114,7 +116,8 @@ public class AbstractLLMBackendTest {
     public void httpClient_HasAConnectTimeout() {
         // Without one, a black-holed endpoint hangs the CLI forever: the per-request timeout only
         // covers the exchange once the connection is established.
-        HttpClient shared = new LlamaServerBackend(MODEL_NAME, API_ENDPOINT, sharedLink()).transport();
+        HttpClient shared = new LlamaServerBackend(MODEL_NAME, API_ENDPOINT, sharedLink(),
+                                                   ManualTicker.standing()).transport();
 
         assertThat(shared.connectTimeout()).isPresent();
         assertThat(shared.connectTimeout().get())
@@ -125,8 +128,11 @@ public class AbstractLLMBackendTest {
     public void httpClient_IsSharedAcrossBackends() {
         // One pooled client per process instead of one per backend instance: reuses connections and
         // stops each backend from leaking its own selector thread.
-        LlamaServerBackend   local  = new LlamaServerBackend(MODEL_NAME, API_ENDPOINT, sharedLink());
-        OpenAIBackend        hosted = new OpenAIBackend("other-model", "http://other", "key", sharedLink());
+        LlamaServerBackend   local  = new LlamaServerBackend(MODEL_NAME, API_ENDPOINT, sharedLink(),
+                                                             ManualTicker.standing());
+        OpenAIBackend        hosted = new OpenAIBackend(
+                OpenAiBackendSettings.of("other-model", "http://other", "key", sharedLink()),
+                ManualTicker.standing());
         AmazonBedrockBackend aws    = new AmazonBedrockBackend(
                 BackendSettings.builder("third-model").baseUrl("http://third")
                                .clock(TestClock.standing()).build());
@@ -182,7 +188,9 @@ public class AbstractLLMBackendTest {
     public void httpClient_IsTheOneTheBackendIsGiven() {
         // When
         LlamaServerBackend local = new LlamaServerBackend(MODEL_NAME, API_ENDPOINT,
-                                                          new BackendLink(mockHttpClient, TestClock.standing()));
+                                                          new BackendLink(mockHttpClient,
+                                                                          TestClock.standing()),
+                                                                          ManualTicker.standing());
         AnthropicBackend   built = new AnthropicBackend(BackendSettings.builder(MODEL_NAME)
                                                                        .transport(mockHttpClient)
                                                                        .clock(TestClock.standing())
@@ -197,10 +205,12 @@ public class AbstractLLMBackendTest {
     public void httpClient_GivenToOneBackendIsNotGivenToAnother() {
         // Given
         new LlamaServerBackend(MODEL_NAME, API_ENDPOINT,
-                               new BackendLink(mockHttpClient, TestClock.standing()));
+                               new BackendLink(mockHttpClient, TestClock.standing()),
+                               ManualTicker.standing());
 
         // When
-        LlamaServerBackend other = new LlamaServerBackend("other-model", "http://other", sharedLink());
+        LlamaServerBackend other = new LlamaServerBackend("other-model", "http://other", sharedLink(),
+                                                          ManualTicker.standing());
 
         // Then
         assertThat(other.transport()).isNotSameAs(mockHttpClient);

@@ -28,6 +28,7 @@ import com.eonmux.cadetcoder.commands.DiffCommand;
 import com.eonmux.cadetcoder.commands.EditCommand;
 import com.eonmux.cadetcoder.commands.ExecuteCommand;
 import com.eonmux.cadetcoder.commands.ExplainCommand;
+import com.eonmux.cadetcoder.commands.FileAccess;
 import com.eonmux.cadetcoder.commands.GlobCommand;
 import com.eonmux.cadetcoder.commands.GrepCommand;
 import com.eonmux.cadetcoder.commands.HarnessSettings;
@@ -59,6 +60,7 @@ import com.eonmux.cadetcoder.commands.ResumeCommand;
 import com.eonmux.cadetcoder.commands.RunsCommand;
 import com.eonmux.cadetcoder.commands.SearchCommand;
 import com.eonmux.cadetcoder.commands.SessionCommand;
+import com.eonmux.cadetcoder.commands.SessionFiles;
 import com.eonmux.cadetcoder.commands.ShellCommand;
 import com.eonmux.cadetcoder.commands.ShellSettings;
 import com.eonmux.cadetcoder.commands.StatCommand;
@@ -124,10 +126,7 @@ public final class CommandFactory implements CommandRegistryFactory {
         this.conversation = new ConversationSettings(model, settings.getCompaction(),
                                                      services.permissions(), session,
                                                      services.clock(), services.ticker());
-        this.rules        = new ActionRules(services.safeguards(), services.treeWalk(),
-                                            new WorkerPool(settings.getPerformance(),
-                                                           services.background()::scopeEnded),
-                                            services.foundFiles());
+        this.rules        = actionRules(services);
         ProjectKnowledge project = new ProjectKnowledge(services.projectContext(),
                                                         services.repositoryContext(), services.index());
         this.harness      = new HarnessSettings(conversation, rules, project);
@@ -144,6 +143,19 @@ public final class CommandFactory implements CommandRegistryFactory {
     }
 
     /**
+     * What every action a model asks for is checked against and carried out with.
+     *
+     * @param services the services of this run of the program
+     * @return the file rules, the tree walk, a worker pool of the run's own and the files found
+     */
+    private static ActionRules actionRules(Services services) {
+        WorkerPool workers = new WorkerPool(services.settings().getPerformance(),
+                                            services.background()::scopeEnded, services.ticker());
+        return new ActionRules(services.safeguards(), services.treeWalk(), workers,
+                               services.foundFiles());
+    }
+
+    /**
      * Makes a registry and registers a new instance of every command in it, each under the name it
      * declares.
      *
@@ -153,7 +165,8 @@ public final class CommandFactory implements CommandRegistryFactory {
      */
     @Override
     public CommandRegistry newRegistry() {
-        CommandRegistry registry = new CommandRegistry(services.failures(), services.queued());
+        CommandRegistry registry = new CommandRegistry(services.failures(), services.queued(),
+                                                       services.ticker());
         for (Command command : commandsFor(registry)) {
             Command replaced = registry.register(command);
             if (replaced != null) {
@@ -233,26 +246,28 @@ public final class CommandFactory implements CommandRegistryFactory {
 
     private List<Command> readingAndWritingFiles() {
         ReadBeforeEdit reads = services.reads();
+        SessionFiles   files = new SessionFiles(services.session(), reads);
         return List.of(new ReadCommand(services.safeguards().rules(), services.treeWalk(), reads),
                        new MultiReadCommand(services.safeguards().rules(), services.treeWalk(),
                                             reads),
-                       new WriteCommand(services.safeguards(), services.treeWalk(), services.session(),
-                                        reads),
+                       new WriteCommand(services.safeguards(), services.treeWalk(), files),
                        new MultiEditCommand(tasks, prompts, autoCommit, reads),
                        new LSCommand(services.safeguards().rules(), services.treeWalk(),
                                      services.clock()),
                        new StatCommand(services.safeguards(), services.clock()),
                        new DiffCommand(services.safeguards()),
                        new PatchCommand(services.safeguards(), reads),
-                       new NotebookReadCommand(services.treeWalk(), reads),
-                       new NotebookEditCommand(services.safeguards(), services.treeWalk(),
-                                               services.session(), reads));
+                       new NotebookReadCommand(services.treeWalk(), reads, services.ticker()),
+                       new NotebookEditCommand(services.safeguards(), services.treeWalk(), files,
+                                               services.ticker()));
     }
 
     private List<Command> findingThings() {
-        return List.of(new GrepCommand(services.safeguards().rules(), services.treeWalk(),
-                                       settings.getUi(), services.themes()),
-                       new GlobCommand(services.treeWalk(), services.failures(), services.clock()),
+        return List.of(new GrepCommand(new FileAccess(services.safeguards().rules(),
+                                                      services.treeWalk()),
+                                       settings.getUi(), services.themes(), services.ticker()),
+                       new GlobCommand(services.treeWalk(), services.failures(), services.clock(),
+                                       services.ticker()),
                        new SearchCommand(conversation, settings.getIndexing(), services.failures(),
                                          services.index()),
                        new IndexCommand(services.failures(), services.index()));
@@ -264,7 +279,8 @@ public final class CommandFactory implements CommandRegistryFactory {
     }
 
     private List<Command> runningThings(CommandRegistry registry) {
-        return List.of(new BashCommand(registry, services.safeguards(), safetyCheck),
+        return List.of(new BashCommand(registry, services.safeguards(), safetyCheck,
+                                       services.ticker()),
                        new JobCommand(services.safeguards(), safetyCheck,
                                       services.background().jobs(), services.ticker()),
                        new ExecuteCommand(this, services.treeWalk(), services.failures()),
@@ -274,7 +290,8 @@ public final class CommandFactory implements CommandRegistryFactory {
     private List<Command> git() {
         return List.of(new CommitCommand(conversation, services.safeguards().readOnly(),
                                          services.repository()),
-                       new PushCommand(services.safeguards().readOnly(), services.repository()),
+                       new PushCommand(services.safeguards().readOnly(), services.repository(),
+                                       services.ticker()),
                        new UndoCommand(services.safeguards().readOnly(), services.repository()));
     }
 

@@ -48,7 +48,8 @@ public class AlineIsRunQueuedOrRefusedTest {
     private final QueuedMessages      queued     = new QueuedMessages(request -> { });
     private final ShellActivity       activity   =
             new ShellActivity(Glyphs.ASCII, transcript, prompt,
-                              new ShellActivity.Pending(new RequestMetricsRecorder(), queued,
+                              new ShellActivity.Pending(new RequestMetricsRecorder(ManualTicker.standing()),
+                                                        queued,
                                                         new WorkerRegistry()));
     private final List<String>        ran        = new CopyOnWriteArrayList<>();
     private final CountDownLatch      started    = new CountDownLatch(1);

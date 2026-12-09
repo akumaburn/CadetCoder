@@ -388,22 +388,4 @@ public class WebSearchCommandTest {
         String prompt = webSearchCommand.getInitialPrompt(new String[] {"test"});
         assertThat(prompt).isNull();
     }
-
-    @Test
-    public void testCall_WithFields() throws Exception {
-        // Use reflection to set fields
-        java.lang.reflect.Field queryPartsField = WebSearchCommand.class.getDeclaredField("queryParts");
-        queryPartsField.setAccessible(true);
-        queryPartsField.set(webSearchCommand, new String[] {"test"});
-
-        java.lang.reflect.Field numResultsField = WebSearchCommand.class.getDeclaredField("numResults");
-        numResultsField.setAccessible(true);
-        numResultsField.set(webSearchCommand, 3);
-
-        Integer result = webSearchCommand.call();
-
-        assertThat(result).isZero();
-        assertThat(searched).containsExactly("test");
-        assertThat(outputCapture.getAllOutput()).contains(SUMMARY);
-    }
 }

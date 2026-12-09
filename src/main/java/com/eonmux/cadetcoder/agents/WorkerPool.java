@@ -4,6 +4,7 @@ import com.eonmux.cadetcoder.config.PerformanceConfig;
 import com.eonmux.cadetcoder.logging.DebugLogger;
 import com.eonmux.cadetcoder.timers.TimerScope;
 import com.eonmux.cadetcoder.ui.OutputCapture;
+import com.eonmux.cadetcoder.util.Ticker;
 
 import java.util.List;
 import java.util.Objects;
@@ -84,14 +85,19 @@ public final class WorkerPool {
     /** Told when a worker's timer scope ends, so what the worker left behind is disposed of. */
     private final TimerScope.Ending               ending;
 
+    /** What a run's and each worker's time is measured on. */
+    private final Ticker                          ticker;
+
     /**
      * @param performance the performance settings, which set how many workers run at once
      * @param ending      told when a worker's timer scope ends, so the timers it set are forgotten
      *                    and the jobs it left running are handed to the session
+     * @param ticker      what a run's and each worker's time is measured on
      */
-    public WorkerPool(PerformanceConfig performance, TimerScope.Ending ending) {
+    public WorkerPool(PerformanceConfig performance, TimerScope.Ending ending, Ticker ticker) {
         this.performance = Objects.requireNonNull(performance, "performance");
         this.ending      = Objects.requireNonNull(ending, "ending");
+        this.ticker      = Objects.requireNonNull(ticker, "ticker");
     }
 
     /** @return whether the calling thread is itself a worker */
@@ -176,11 +182,21 @@ public final class WorkerPool {
         requireStartable(tasks);
         ExecutorService pool = Executors.newFixedThreadPool(
                 Math.min(concurrency(), tasks.size()) + 1, namedThreads());
-        WorkerRun run = new WorkerRun(tasks, pool, System.currentTimeMillis());
+        WorkerRun run = new WorkerRun(tasks, pool, ticker);
 
         run.bind(pool.submit(new WorkerCoordinator(run, pool, progress,
                                                    task -> worker(task, maxSteps, runner, run))));
         return run;
+    }
+
+    /**
+     * A run that is already over, described by its results; see {@link WorkerRun#finished}.
+     *
+     * @param results what the workers produced, in any order
+     * @return a finished run over those results, timed on this pool's ticker
+     */
+    public WorkerRun finished(List<WorkerResult> results) {
+        return WorkerRun.finished(results, ticker);
     }
 
     /** Refuses a run that cannot be started: none, too many, or from inside a worker. */
@@ -224,17 +240,17 @@ public final class WorkerPool {
      */
     private WorkerResult runWorker(WorkerTask task, int maxSteps, WorkerRunner runner,
                                    WorkerRun run) {
-        long start = System.currentTimeMillis();
+        long start = ticker.nanos();
         INSIDE_WORKER.set(true);
         try {
             int exit = runCollected(task, maxSteps, runner, run);
             return ended(task, exit, run.outputSoFar(task.index()),
-                         System.currentTimeMillis() - start);
+                         ticker.since(start).toMillis());
         } catch (RuntimeException e) {
             DebugLogger.getInstance().error("WorkerPool", "Worker " + task.index() + " failed", e);
             return new WorkerResult(task, WorkerResult.Status.FAILED,
                                     run.outputSoFar(task.index()),
-                                    System.currentTimeMillis() - start, describe(e));
+                                    ticker.since(start).toMillis(), describe(e));
         } finally {
             INSIDE_WORKER.remove();
         }

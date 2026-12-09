@@ -2,11 +2,9 @@ package com.eonmux.cadetcoder.commands;
 
 import org.junit.Test;
 
-import java.util.List;
-
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** How a {@code webfetch} reads what follows its URL, and how picocli's values become arguments. */
+/** How a {@code webfetch} reads what follows its URL. */
 public class WebFetchOptionsTest {
 
     @Test
@@ -49,18 +47,5 @@ public class WebFetchOptionsTest {
         WebFetchOptions options = WebFetchOptions.parse(new String[] {"u", "-t", "0"});
 
         assertThat(options.error()).isEqualTo("Timeout must be a positive integer");
-    }
-
-    @Test
-    public void picocliValuesBecomeTheArgumentsTheyStandFor() {
-        List<String> args = WebFetchOptions.argv("https://example.com", new String[] {"sum", "up"}, 9);
-
-        assertThat(args).containsExactly("https://example.com", "sum", "up", "-t", "9");
-    }
-
-    @Test
-    public void absentValuesAndTheDefaultTimeoutAreLeftOut() {
-        assertThat(WebFetchOptions.argv(null, null, WebFetchOptions.DEFAULT_TIMEOUT)).isEmpty();
-        assertThat(WebFetchOptions.argv(null, null, null)).isEmpty();
     }
 }

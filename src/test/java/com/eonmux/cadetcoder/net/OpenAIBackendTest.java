@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.net;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.ai.request.PromptData;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import com.eonmux.cadetcoder.testing.TestClock;
@@ -47,8 +48,9 @@ public class OpenAIBackendTest {
         System.setProperty(RetryPolicy.MAX_DELAY_MS_PROPERTY, "5");
 
         // Create backend with mocked HttpClient
-        openAIBackend = new OpenAIBackend(MODEL_NAME, API_ENDPOINT, API_KEY,
-                                          new BackendLink(mockHttpClient, TestClock.standing()));
+        BackendLink link = new BackendLink(mockHttpClient, TestClock.standing());
+        openAIBackend = new OpenAIBackend(OpenAiBackendSettings.of(MODEL_NAME, API_ENDPOINT, API_KEY, link),
+                                          ManualTicker.standing());
     }
 
     @After
@@ -66,8 +68,10 @@ public class OpenAIBackendTest {
         String apiKey      = "custom-key";
 
         // When
-        OpenAIBackend backend = new OpenAIBackend(modelName, apiEndpoint, apiKey,
-                                                  BackendLink.shared(TestClock.standing()));
+        OpenAIBackend backend = new OpenAIBackend(
+                OpenAiBackendSettings.of(modelName, apiEndpoint, apiKey,
+                                         BackendLink.shared(TestClock.standing())),
+                ManualTicker.standing());
 
         // Then
         assertThat(backend.getModelName()).isEqualTo(modelName);
@@ -77,8 +81,10 @@ public class OpenAIBackendTest {
     @Test
     public void constructor_WithNullApiKey_NotAvailable() {
         // When
-        OpenAIBackend backend = new OpenAIBackend(MODEL_NAME, API_ENDPOINT, null,
-                                                  BackendLink.shared(TestClock.standing()));
+        OpenAIBackend backend = new OpenAIBackend(
+                OpenAiBackendSettings.of(MODEL_NAME, API_ENDPOINT, null,
+                                         BackendLink.shared(TestClock.standing())),
+                ManualTicker.standing());
 
         // Then
         assertThat(backend.isAvailable()).isFalse();
@@ -87,8 +93,9 @@ public class OpenAIBackendTest {
     @Test
     public void constructor_WithEmptyApiEndpoint_NotAvailable() {
         // When
-        OpenAIBackend backend = new OpenAIBackend(MODEL_NAME, "", API_KEY,
-                                                  BackendLink.shared(TestClock.standing()));
+        OpenAIBackend backend = new OpenAIBackend(
+                OpenAiBackendSettings.of(MODEL_NAME, "", API_KEY, BackendLink.shared(TestClock.standing())),
+                ManualTicker.standing());
 
         // Then
         assertThat(backend.isAvailable()).isFalse();

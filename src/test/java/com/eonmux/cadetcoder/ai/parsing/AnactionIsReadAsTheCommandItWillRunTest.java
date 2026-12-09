@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Test;
 
@@ -36,7 +37,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class AnactionIsReadAsTheCommandItWillRunTest {
 
-    private final ActionBlockParser parser = new ActionBlockParser();
+    private final ActionBlockParser parser = new ActionBlockParser(ManualTicker.standing());
 
     /** No command list, so availability is not what is under test here. */
     private ParsingContext ctx() {

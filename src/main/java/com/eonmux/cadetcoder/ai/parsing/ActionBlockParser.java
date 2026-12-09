@@ -1,8 +1,11 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
+import com.eonmux.cadetcoder.util.Ticker;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -102,12 +105,20 @@ public final class ActionBlockParser implements ParsingStrategy {
      */
     private static final double MISSING_REASON_MULTIPLIER = 0.95;
 
+    /** What the time a parse took is measured on. */
+    private final Ticker ticker;
+
+    /** @param ticker what the time a parse took is measured on */
+    public ActionBlockParser(Ticker ticker) {
+        this.ticker = Objects.requireNonNull(ticker, "ticker");
+    }
+
     @Override
     public ParsedResponse parse(String response, ParsingContext context) {
-        long startTime = System.currentTimeMillis();
+        long startTime = ticker.nanos();
         if (response == null || response.trim().isEmpty()) {
             return ParsedResponse.emptyResponse(ParsedResponse.ParsingStrategy.ACTION_BLOCK, response,
-                                                startTime);
+                                                ticker.since(startTime).toMillis());
         }
         List<ParsedAction> actions = parseStrictActionBlocks(response, context);
         if (actions.isEmpty()) {
@@ -118,14 +129,14 @@ public final class ActionBlockParser implements ParsingStrategy {
                                             ParsedResponse.ParsingStrategy.ACTION_BLOCK, response)
                 .addError("No valid ACTION_START/ACTION_END blocks found")
                 .addError("Expected format: ACTION_START\\nCOMMAND: command\\nARGS: args\\nREASON: reason\\nACTION_END")
-                .setProcessingTime(System.currentTimeMillis() - startTime)
+                .setProcessingTime(ticker.since(startTime).toMillis())
                 .build();
         }
         return new ParsedResponse.Builder(ParsedResponse.ParseResult.SUCCESS,
                                           ParsedResponse.ParsingStrategy.ACTION_BLOCK, response)
             .addActions(actions)
             .setConfidence(ActionValidation.averageConfidence(actions))
-            .setProcessingTime(System.currentTimeMillis() - startTime)
+            .setProcessingTime(ticker.since(startTime).toMillis())
             .build();
     }
 

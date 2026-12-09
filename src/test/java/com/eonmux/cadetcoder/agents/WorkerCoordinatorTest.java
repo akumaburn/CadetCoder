@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.agents;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -29,7 +30,7 @@ class WorkerCoordinatorTest {
     @Test
     void everyWorkerIsRecordedAndReportedAsItFinishes() throws InterruptedException {
         ExecutorService    pool     = Executors.newFixedThreadPool(2);
-        WorkerRun          run      = new WorkerRun(TASKS, pool, System.currentTimeMillis());
+        WorkerRun          run      = new WorkerRun(TASKS, pool, ManualTicker.standing());
         List<WorkerResult> reported = Collections.synchronizedList(new ArrayList<>());
         Function<WorkerTask, Callable<WorkerResult>> workers = task -> () -> {
             if (task.index() == 2) {
@@ -54,7 +55,7 @@ class WorkerCoordinatorTest {
     void aRunWhoseWorkersCannotBeSubmittedStillGivesEachAResult() {
         ExecutorService pool = Executors.newSingleThreadExecutor();
         pool.shutdown();
-        WorkerRun run = new WorkerRun(TASKS, pool, System.currentTimeMillis());
+        WorkerRun run = new WorkerRun(TASKS, pool, ManualTicker.standing());
 
         new WorkerCoordinator(run, pool, null, task -> () -> {
             throw new AssertionError("never submitted");
@@ -74,7 +75,7 @@ class WorkerCoordinatorTest {
     @Test
     void anErrorWhileStartingTheWorkersIsRecordedForThoseThatNeverRanAndRethrown() {
         ExecutorService pool = Executors.newFixedThreadPool(2);
-        WorkerRun       run  = new WorkerRun(TASKS, pool, System.currentTimeMillis());
+        WorkerRun       run  = new WorkerRun(TASKS, pool, ManualTicker.standing());
         Function<WorkerTask, Callable<WorkerResult>> workers = task -> {
             if (task.index() == 2) {
                 throw new OutOfMemoryError("unable to create native thread");

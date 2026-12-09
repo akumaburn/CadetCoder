@@ -5,15 +5,11 @@ import com.eonmux.cadetcoder.ui.CommandUsage;
 import com.eonmux.cadetcoder.ui.InteractivePrompts;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
 import picocli.CommandLine.Command;
-import picocli.CommandLine.Option;
-import picocli.CommandLine.Parameters;
 
 import java.io.IOException;
 import java.net.URISyntaxException;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.Callable;
 
 /**
  * Fetches a web page and has the AI answer a prompt about it, as a sequence of steps.
@@ -24,19 +20,11 @@ import java.util.concurrent.Callable;
  * {@link IterativeExecutor} can stop for an answer between any two of them.</p>
  */
 @Command (name = "webfetch", description = "Fetch a web page and answer a question about it")
-public final class WebFetchCommand extends LoggingCommandSupport implements IterativeCommand, CommandRegistry.InterruptibleCommand, Callable<Integer> {
+public final class WebFetchCommand extends LoggingCommandSupport implements IterativeCommand, CommandRegistry.InterruptibleCommand {
 
     // Default analysis prompt used when the caller supplies only a URL ("webfetch <url>"), so the
     // command succeeds non-interactively instead of dead-ending while waiting for a prompt.
     private static final String DEFAULT_PROMPT = "Summarize this page";
-    @Parameters (index = "0", description = "The URL to fetch content from")
-    private String url;
-    @Parameters (index = "1..*", description = "The prompt to run on the fetched content")
-    private       String[] promptParts;
-    @Option (names = {"-t", "--timeout"}, description = "Timeout in seconds")
-    private Integer  timeout = WebFetchOptions.DEFAULT_TIMEOUT;
-    @Option (names = {"-f", "--force"}, description = "Force fetch without confirmation")
-    private       boolean  force;
 
     private CommandRegistry.InterruptionContext interruptionContext;
 
@@ -52,7 +40,7 @@ public final class WebFetchCommand extends LoggingCommandSupport implements Iter
     public WebFetchCommand(ConversationSettings conversation, SecurityConfig security) {
         this.conversation = Objects.requireNonNull(conversation, "conversation");
         this.security     = Objects.requireNonNull(security, "security");
-        this.analysis     = new PageAnalysis(this, conversation.model());
+        this.analysis     = new PageAnalysis(this, conversation.model(), conversation.ticker());
     }
 
     private final FetchAddress address  = new FetchAddress(this);
@@ -214,7 +202,8 @@ public final class WebFetchCommand extends LoggingCommandSupport implements Iter
         OutputFormatter.printInfo("Fetching content from: " + fetchUrl);
         PageFetch.Outcome outcome;
         try {
-            outcome = new PageFetch(this, this::shouldInterrupt, timeoutMillis).fetch(fetchUrl);
+            outcome = new PageFetch(this, this::shouldInterrupt, timeoutMillis, conversation.ticker())
+                    .fetch(fetchUrl);
         } catch (IOException | URISyntaxException | IllegalArgumentException e) {
             // A friendly, bounded message rather than the raw exception text; the full detail is
             // kept in the debug log.
@@ -282,30 +271,6 @@ public final class WebFetchCommand extends LoggingCommandSupport implements Iter
     public boolean supportsIterativeExecution(String[] args) {
         // Always support iterative execution for better interaction
         return true;
-    }
-
-    /**
-     * The picocli entry point.
-     *
-     * <p>The bound fields are turned back into an argument vector and run through {@link #execute}
-     * and the one argument parser, {@link WebFetchOptions#parse}, so the two entry points cannot
-     * diverge. {@link IterativeExecutor} reports anything a step throws, so nothing is caught
-     * here; the command's log is completed either way.</p>
-     */
-    @Override
-    public Integer call() {
-        startCommandLogging("webfetch", new String[]{url != null ? url : "", promptParts != null ? String.join(" ", promptParts) : ""});
-        int result = 1;
-        try {
-            List<String> args = WebFetchOptions.argv(url, promptParts, timeout);
-            if (force) {
-                args.add("-f");
-            }
-            result = execute(args.toArray(new String[0]));
-            return result;
-        } finally {
-            completeCommandLogging(result);
-        }
     }
 
     @Override

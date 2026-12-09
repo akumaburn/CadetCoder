@@ -7,6 +7,7 @@ import com.eonmux.cadetcoder.ui.CollapsedOutput;
 import com.eonmux.cadetcoder.ui.CommandOutputVisibility;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.ui.ProgramOutput;
+import com.eonmux.cadetcoder.util.Ticker;
 
 import java.util.Map;
 import java.util.Objects;
@@ -33,14 +34,18 @@ final class ClassicAgentAction {
 
     private final LoggingCommandSupport log;
     private final CommandRegistry       registry;
+    /** What the time an action took is measured on. */
+    private final Ticker                ticker;
 
     /**
      * @param log      where what ran, and what the guard refused, is recorded
      * @param registry the commands the run acts through
+     * @param ticker   what the time an action took is measured on
      */
-    ClassicAgentAction(LoggingCommandSupport log, CommandRegistry registry) {
+    ClassicAgentAction(LoggingCommandSupport log, CommandRegistry registry, Ticker ticker) {
         this.log      = log;
         this.registry = Objects.requireNonNull(registry, "registry");
+        this.ticker   = Objects.requireNonNull(ticker, "ticker");
     }
 
     /**
@@ -108,9 +113,9 @@ final class ClassicAgentAction {
         log.logStep("Executing agent command", String.format("%s %s", dispatchCommand, arguments));
         OutputFormatter.printSubheader(CommandOutputVisibility.describe(dispatchCommand, arguments));
 
-        long               started = System.currentTimeMillis();
+        long               started = ticker.nanos();
         CapturedRun.Result ran     = executeCommand(dispatchCommand, action.args());
-        long               took    = System.currentTimeMillis() - started;
+        long               took    = ticker.since(started).toMillis();
         log.logPerformance("Agent command execution", took);
 
         String captured = ran.output();

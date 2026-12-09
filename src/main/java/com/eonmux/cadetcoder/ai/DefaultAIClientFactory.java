@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.ai;
 
 import com.eonmux.cadetcoder.net.BackendLink;
+import com.eonmux.cadetcoder.util.Ticker;
 
 import java.time.Clock;
 
@@ -13,18 +14,19 @@ import java.time.Clock;
  * @param settings the run's settings the clients connect with and trace by
  * @param shaping  what each request is shaped with before it goes out
  * @param clock    what the wait an endpoint asks for until a stated date is measured from
+ * @param ticker   what the time a request took is measured on
  */
-public record DefaultAIClientFactory(ClientSettings settings, RequestShaping shaping, Clock clock)
+public record DefaultAIClientFactory(ClientSettings settings, RequestShaping shaping, Clock clock,
+                                     Ticker ticker)
         implements AIClientFactory {
 
     @Override
     public AIClient createLocalAIClient() {
-        return new LocalAIClient(settings.ai(), settings.ui(), shaping, BackendLink.shared(clock));
+        return new LocalAIClient(settings, shaping, BackendLink.shared(clock), ticker);
     }
 
     @Override
     public AIClient createAPIClient() {
-        return new APIClient(settings.ai(), settings.ui(), shaping.images(),
-                             BackendLink.shared(clock));
+        return new APIClient(settings, shaping.images(), BackendLink.shared(clock), ticker);
     }
 }

@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.ai;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.ai.catalog.ModelCatalog;
 import com.eonmux.cadetcoder.ai.providers.ProviderRegistry;
 import com.eonmux.cadetcoder.ai.request.PromptData;
@@ -107,7 +108,9 @@ public class APIClientTest {
     }
 
     private APIClient clientOver(AiConfig ai) {
-        return new APIClient(ai, new UiConfig(), images(), BackendLink.shared(TestClock.standing()));
+        ClientSettings settings = new ClientSettings(ai, new UiConfig(), () -> baseDir, () -> "session");
+        return new APIClient(settings, images(), BackendLink.shared(TestClock.standing()),
+                             ManualTicker.standing());
     }
 
     /**

@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import org.junit.Test;
 
 import java.lang.reflect.Field;
@@ -22,7 +23,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class XMLActionParserTest {
 
     private static ParsedResponse parse(String response) {
-        return new XMLActionParser().parse(
+        return new XMLActionParser(ManualTicker.standing()).parse(
                 response, new ParsingContext.Builder("fix the bug").build());
     }
 
@@ -53,7 +54,7 @@ public class XMLActionParserTest {
 
     @Test
     public void theFilePathComesFromTheXmlAndNotFromTheUserRequest() throws Exception {
-        ParsedResponse response = new XMLActionParser().parse(
+        ParsedResponse response = new XMLActionParser(ManualTicker.standing()).parse(
                 "<action><command>read</command><file_path>src/Chosen.java</file_path>"
                 + "<reasoning>inspect it</reasoning></action>",
                 // A request naming a DIFFERENT file: the action must not pick this one up.
@@ -100,7 +101,7 @@ public class XMLActionParserTest {
      */
     @Test
     public void aSimpleActionUsesItsOwnPathNotTheOneInTheRequest() throws Exception {
-        ParsedResponse response = new XMLActionParser().parse(
+        ParsedResponse response = new XMLActionParser(ManualTicker.standing()).parse(
                 "<action>read src/Chosen.java</action>",
                 new ParsingContext.Builder("there is a bug in src/FromTheRequest.java").build());
 
@@ -113,7 +114,7 @@ public class XMLActionParserTest {
 
     @Test
     public void aSimpleActionFallsBackToTheRequestWhenItNamesNoPath() throws Exception {
-        ParsedResponse response = new XMLActionParser().parse(
+        ParsedResponse response = new XMLActionParser(ManualTicker.standing()).parse(
                 "<action>read the file</action>",
                 new ParsingContext.Builder("please look at src/FromTheRequest.java").build());
 

@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.agents.WorkerPool;
 import com.eonmux.cadetcoder.config.PerformanceConfig;
 
@@ -23,7 +24,8 @@ public class TheCatalogQuotesTheLimitsThatActuallyApplyTest {
         performance.setThreads(threads);
         performance.setParallelProcessing(parallel);
         // The catalog only reads the pool's limits; nothing is run, so no scope ever ends.
-        return CommandCatalog.forThisAgent(new WorkerPool(performance, scope -> { }));
+        return CommandCatalog.forThisAgent(new WorkerPool(performance, scope -> { },
+                                                          ManualTicker.standing()));
     }
 
     @Test

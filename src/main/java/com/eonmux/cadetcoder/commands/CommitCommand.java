@@ -6,18 +6,14 @@ import com.eonmux.cadetcoder.logging.DebugLogger;
 import com.eonmux.cadetcoder.security.ReadOnlyGuard;
 import com.eonmux.cadetcoder.ui.InteractivePrompts;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
-import picocli.CommandLine.*;
+import picocli.CommandLine.Command;
 
 import java.util.*;
 import java.util.Objects;
-import java.util.concurrent.Callable;
 import java.util.function.Supplier;
 
 @Command (name = "commit", description = "Commit changes to git")
-public class CommitCommand implements IterativeCommand, CommandRegistry.InterruptibleCommand, Callable<Integer> {
-
-    @Parameters (index = "0..*", description = "Commit message")
-    private String[] messageParts;
+public class CommitCommand implements IterativeCommand, CommandRegistry.InterruptibleCommand {
 
     private CommandRegistry.InterruptionContext interruptionContext;
 
@@ -25,13 +21,6 @@ public class CommitCommand implements IterativeCommand, CommandRegistry.Interrup
     public void setInterruptionContext(CommandRegistry.InterruptionContext context) {
         this.interruptionContext = context;
     }
-
-    @Option (names = {"-a", "--all"}, description = "Automatically stage all modified files")
-    private boolean stageAll;
-
-    @Option (names = {"-n", "--no-verify"},
-             description = "Request bypassing the soft pre-commit lint gate (e.g. TODO scan)")
-    private boolean noVerify;
 
     /** One step of the commit dialogue, named by the context's {@code step} entry. */
     @FunctionalInterface
@@ -114,10 +103,9 @@ public class CommitCommand implements IterativeCommand, CommandRegistry.Interrup
     private StepResult initial(String[] args, Map<String, Object> context) {
         context.put("status", "Ready to commit");
 
-        // The fields are set when picocli parsed the invocation; the tokens when the shell passed it.
         CommitArguments parsed = CommitArguments.parse(args);
-        context.put("stageAll", stageAll || parsed.stageAll());
-        context.put("noVerify", noVerify || parsed.noVerify());
+        context.put("stageAll", parsed.stageAll());
+        context.put("noVerify", parsed.noVerify());
 
         if (parsed.messageParts().isEmpty()) {
             if (!InteractivePrompts.isOn()) {
@@ -219,21 +207,6 @@ public class CommitCommand implements IterativeCommand, CommandRegistry.Interrup
     public boolean supportsIterativeExecution(String[] args) {
         // Always support iterative execution for better interaction
         return true;
-    }
-
-    @Override
-    public Integer call() {
-        List<String> args = new ArrayList<>();
-        if (messageParts != null) {
-            Collections.addAll(args, messageParts);
-        }
-        if (noVerify) {
-            args.add(0, "--no-verify");
-        }
-        if (stageAll) {
-            args.add(0, "-a");
-        }
-        return execute(args.toArray(new String[0]));
     }
 
     @Override

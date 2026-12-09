@@ -189,7 +189,6 @@ public final class IterativeExecutor {
         Map<String, Object> context = new HashMap<>();
         context.put("command", command.getClass().getSimpleName());
         context.put("args", args != null ? Arrays.asList(args) : new ArrayList<>());
-        context.put("startTime", System.currentTimeMillis());
         List<String> session = ResumedContext.forSession(settings.session().sessions(),
                                                          settings.ai(), settings.model().budget());
         context.put(SESSION_TRANSCRIPT, List.copyOf(session));

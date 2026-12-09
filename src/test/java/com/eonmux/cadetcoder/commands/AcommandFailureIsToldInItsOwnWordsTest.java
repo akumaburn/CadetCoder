@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.config.LoggingConfig;
 import com.eonmux.cadetcoder.error.FailureReporter;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
@@ -62,7 +63,8 @@ public class AcommandFailureIsToldInItsOwnWordsTest {
     @Test(timeout = 10_000)
     public void theReasonIsShownWithoutJavaNames() {
         CommandRegistry registry = new CommandRegistry(new FailureReporter(new LoggingConfig()),
-                                                       new QueuedMessages(request -> { }));
+                                                       new QueuedMessages(request -> { }),
+                                                       ManualTicker.standing());
         registry.register("failing", new Failing());
 
         int exitCode = registry.executeCommand("failing", new String[0]);

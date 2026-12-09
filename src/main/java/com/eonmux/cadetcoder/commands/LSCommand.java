@@ -26,7 +26,7 @@ import java.util.regex.PatternSyntaxException;
         name = "ls",
         description = "List files and directories"
 )
-public final class LSCommand extends LoggingCommandSupport implements CommandRegistry.Command, CommandRegistry.InterruptibleCommand, java.util.concurrent.Callable<Integer> {
+public final class LSCommand extends LoggingCommandSupport implements CommandRegistry.Command, CommandRegistry.InterruptibleCommand {
 
     @CommandLine.Parameters (index = "0", defaultValue = ".", description = "Directory path to list")
     private String path;
@@ -110,20 +110,14 @@ public final class LSCommand extends LoggingCommandSupport implements CommandReg
      * and interruption context, so the field declarations stay the one statement of the
      * defaults.</p>
      *
-     * <p>A {@code null} argument vector is {@link #call()}'s dispatch, which has already parsed
-     * into this instance: that instance is the invocation's, and there is nothing to hand over.</p>
-     *
-     * @param args the argument vector, or {@code null} when picocli has already bound the fields
+     * @param args the argument vector; {@code null} is read as none
      * @return the exit code
      */
     @Override
     public int execute(String[] args) {
-        if (args == null) {
-            return executeOnce(null);
-        }
         LSCommand invocation = new LSCommand(access, clock);
         invocation.interruptionContext = interruptionContext;
-        return invocation.executeOnce(args);
+        return invocation.executeOnce(args == null ? new String[0] : args);
     }
 
     /**
@@ -146,9 +140,8 @@ public final class LSCommand extends LoggingCommandSupport implements CommandReg
             logStep("Initializing ls command");
 
             // An empty argv is still a real invocation and is parsed like any other: it is how a
-            // bare "ls" asks for the current directory. Only a null one skips parsing, because
-            // then picocli has already bound the fields.
-            OptionalInt parsed = args == null ? OptionalInt.empty() : parsed(args);
+            // bare "ls" asks for the current directory.
+            OptionalInt parsed = parsed(args);
             if (parsed.isPresent()) {
                 return parsed.getAsInt();
             }
@@ -300,11 +293,6 @@ public final class LSCommand extends LoggingCommandSupport implements CommandReg
             OutputFormatter.printWarning("Invalid ignore pattern: " + pattern + " - " + e.getMessage());
             OutputFormatter.printInfo("Pattern will be ignored. Use valid glob patterns like *.java or *.txt");
         }
-    }
-
-    @Override
-    public Integer call() {
-        return execute(null);
     }
 
 

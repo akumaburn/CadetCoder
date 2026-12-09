@@ -1,5 +1,7 @@
 package com.eonmux.cadetcoder.agents;
 
+import com.eonmux.cadetcoder.util.Ticker;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -46,16 +48,26 @@ public final class WorkerRun {
     private final Map<Integer, List<String>> transcripts = new ConcurrentHashMap<>();
     private final CountDownLatch     done;
     private final ExecutorService    pool;
-    private final long               startedAt;
+    /** What the run's elapsed time is measured on. */
+    private final Ticker             ticker;
+    /** The ticker's reading when the run started. */
+    private final long               startedNanos;
 
     private volatile Future<?> execution;
     private volatile boolean   cancelled;
 
-    WorkerRun(List<WorkerTask> tasks, ExecutorService pool, long startedAt) {
-        this.tasks     = List.copyOf(tasks);
-        this.pool      = pool;
-        this.done      = new CountDownLatch(1);
-        this.startedAt = startedAt;
+    /**
+     * @param tasks  the workers' tasks
+     * @param pool   what the workers run on, or null for a run that is already over
+     * @param ticker what the run's elapsed time is measured on; the run starts at its current
+     *               reading
+     */
+    WorkerRun(List<WorkerTask> tasks, ExecutorService pool, Ticker ticker) {
+        this.tasks        = List.copyOf(tasks);
+        this.pool         = pool;
+        this.done         = new CountDownLatch(1);
+        this.ticker       = ticker;
+        this.startedNanos = ticker.nanos();
     }
 
     /**
@@ -67,14 +79,15 @@ public final class WorkerRun {
      * own number whether it is still going or long finished.</p>
      *
      * @param results what the workers produced, in any order
+     * @param ticker  what the record's elapsed time is measured on, from now
      * @return a finished run over those results
      */
-    public static WorkerRun finished(List<WorkerResult> results) {
+    static WorkerRun finished(List<WorkerResult> results, Ticker ticker) {
         List<WorkerTask> tasks = new ArrayList<>(results.size());
         for (WorkerResult result : results) {
             tasks.add(result.task());
         }
-        WorkerRun run = new WorkerRun(tasks, null, System.currentTimeMillis());
+        WorkerRun run = new WorkerRun(tasks, null, ticker);
         run.finished.addAll(results);
         run.complete();
         return run;
@@ -154,7 +167,7 @@ public final class WorkerRun {
 
     /** @return milliseconds since the run started */
     public long elapsedMillis() {
-        return System.currentTimeMillis() - startedAt;
+        return ticker.since(startedNanos).toMillis();
     }
 
     /**

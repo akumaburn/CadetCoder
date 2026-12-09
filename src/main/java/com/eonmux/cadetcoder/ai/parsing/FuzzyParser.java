@@ -1,9 +1,12 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
+import com.eonmux.cadetcoder.util.Ticker;
+
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -54,12 +57,20 @@ public final class FuzzyParser implements ParsingStrategy {
     private static final List<String> FILE_EXTENSIONS =
         List.of(".java", ".js", ".py", ".txt", ".json", ".xml");
 
+    /** What the time a parse took is measured on. */
+    private final Ticker ticker;
+
+    /** @param ticker what the time a parse took is measured on */
+    public FuzzyParser(Ticker ticker) {
+        this.ticker = Objects.requireNonNull(ticker, "ticker");
+    }
+
     @Override
     public ParsedResponse parse(String response, ParsingContext context) {
-        long startTime = System.currentTimeMillis();
+        long startTime = ticker.nanos();
         if (response == null || response.trim().isEmpty()) {
             return ParsedResponse.emptyResponse(ParsedResponse.ParsingStrategy.FUZZY_PARSING, response,
-                                                startTime);
+                                                ticker.since(startTime).toMillis());
         }
         ParsedAction action = bestGuess(cleanAndNormalizeResponse(response), context);
         if (action == null) {
@@ -68,7 +79,7 @@ public final class FuzzyParser implements ParsingStrategy {
                 .addError("Unable to extract any actionable content")
                 .addError("Response appears to be non-actionable text")
                 .addWarning("Consider providing more explicit command instructions")
-                .setProcessingTime(System.currentTimeMillis() - startTime)
+                .setProcessingTime(ticker.since(startTime).toMillis())
                 .build();
         }
         return new ParsedResponse.Builder(ParsedResponse.ParseResult.PARTIAL_SUCCESS,
@@ -77,7 +88,7 @@ public final class FuzzyParser implements ParsingStrategy {
             .setConfidence(action.getConfidence())
             .addWarning("Action extracted using fuzzy parsing - please verify before execution")
             .addWarning("Consider using more structured command format for better accuracy")
-            .setProcessingTime(System.currentTimeMillis() - startTime)
+            .setProcessingTime(ticker.since(startTime).toMillis())
             .build();
     }
 

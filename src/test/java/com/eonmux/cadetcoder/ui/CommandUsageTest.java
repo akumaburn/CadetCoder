@@ -207,6 +207,7 @@ public class CommandUsageTest {
     @Test
     public void everyOptionACommandAcceptsAppearsInItsUsage() {
         java.util.List<String> undocumented = new java.util.ArrayList<>();
+        java.util.Set<String>  withOptions  = new java.util.TreeSet<>();
 
         for (Map.Entry<String, CommandRegistry.Command> entry
                 : TestServices.create().registry().getCommands().entrySet()) {
@@ -224,6 +225,7 @@ public class CommandUsageTest {
                 if (option == null) {
                     continue;
                 }
+                withOptions.add(name);
                 // One name is enough: an option is documented if the reader can find any of the
                 // spellings that reach it.
                 boolean mentioned = false;
@@ -244,6 +246,12 @@ public class CommandUsageTest {
                     + "the source. Document it in getUsage(), or record the omission in "
                     + "UNADVERTISED_OPTIONS with a reason.")
                 .isEmpty();
+        // The commands that hand their arguments to picocli to parse. Were none of them to declare
+        // an option, the loop above would have nothing to compare and would pass whatever the usage
+        // text said.
+        assertThat(withOptions)
+                .as("the commands whose options picocli parses")
+                .contains("glob", "grep", "ls");
     }
 
     private static Map<String, String> usages() {

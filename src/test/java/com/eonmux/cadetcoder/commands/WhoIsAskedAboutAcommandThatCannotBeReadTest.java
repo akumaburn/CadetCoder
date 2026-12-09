@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.ai.CommandApproval;
 import com.eonmux.cadetcoder.ai.RecentRequests;
 import com.eonmux.cadetcoder.ai.SafetyCheck;
@@ -59,7 +60,7 @@ public class WhoIsAskedAboutAcommandThatCannotBeReadTest {
         security.setSandboxMode(false);
         bash   = new BashCommand(services.registry(), safeguards, new SafetyCheck(
                 services.completions(),
-                new SafetyCheck.Evidence(safeguards.rules(), RecentRequests.NONE)));
+                new SafetyCheck.Evidence(safeguards.rules(), RecentRequests.NONE)), ManualTicker.standing());
         output = new TestOutputCapture();
         output.startCapture();
         previousMode = System.getProperty(CommandApproval.PROPERTY);

@@ -185,9 +185,9 @@ public final class AnalyzeCommand implements IterativeCommand, CommandRegistry.I
         try {
             String     rawContent  = TextFiles.readText(Paths.get(filePathToAnalyze));
             PromptData prompt      = analysisPrompt(filePathToAnalyze, rawContent);
-            long       aiStartTime = System.currentTimeMillis();
+            long       aiStartTime = settings.conversation().ticker().nanos();
             String     response    = settings.model().completions().complete(prompt, new HashMap<>());
-            long       aiDuration  = System.currentTimeMillis() - aiStartTime;
+            long       aiDuration  = settings.conversation().ticker().since(aiStartTime).toMillis();
             logAnalysis(filePathToAnalyze, rawContent.length(), aiDuration, response);
             return StepResult.success("AI Analysis:\n" + response, context);
         } catch (IOException | InvalidPathException | LLMException | IllegalStateException e) {

@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.ai;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.ai.catalog.ModelCatalog;
 import com.eonmux.cadetcoder.ai.providers.ProviderRegistry;
 import com.eonmux.cadetcoder.ai.request.PromptData;
@@ -79,7 +80,9 @@ public class LocalAIClientTest {
                 new ImageChannel(new ModelCatalog(() -> baseDir, new ProviderRegistry(),
                                                   TestClock.standing())),
                 WireKnowledge.none());
-        return new LocalAIClient(ai, new UiConfig(), shaping, BackendLink.shared(TestClock.standing()));
+        ClientSettings settings = new ClientSettings(ai, new UiConfig(), () -> baseDir, () -> "session");
+        return new LocalAIClient(settings, shaping, BackendLink.shared(TestClock.standing()),
+                                 ManualTicker.standing());
     }
 
     /** Settings that name a model on the served endpoint. */

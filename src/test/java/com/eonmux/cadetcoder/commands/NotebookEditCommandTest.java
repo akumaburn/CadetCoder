@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.config.SecurityConfig;
 import com.eonmux.cadetcoder.session.SessionStore;
 import com.eonmux.cadetcoder.testing.TestServices;
@@ -462,45 +463,6 @@ public class NotebookEditCommandTest {
     }
 
     @Test
-    public void testCallMethodWithParameters() throws Exception {
-        // This tests the picocli integration
-        Path notebookPath = tempDir.resolve("test.ipynb");
-        String notebookContent = """
-                                 {
-                                     "cells": [
-                                         {
-                                             "cell_type": "code",
-                                             "id": "test-cell",
-                                             "source": ["test\\n"]
-                                         }
-                                     ]
-                                 }
-                                 """;
-        Files.writeString(notebookPath, notebookContent);
-
-        // Create new instance with parameters set
-        NotebookEditCommand cmdWithParams = newCommand();
-        // Use reflection to set private fields
-        var pathField = NotebookEditCommand.class.getDeclaredField("notebookPath");
-        pathField.setAccessible(true);
-        pathField.set(cmdWithParams, notebookPath.toString());
-
-        var cellField = NotebookEditCommand.class.getDeclaredField("cellId");
-        cellField.setAccessible(true);
-        cellField.set(cmdWithParams, "test-cell");
-
-        var sourceField = NotebookEditCommand.class.getDeclaredField("newSourceParts");
-        sourceField.setAccessible(true);
-        sourceField.set(cmdWithParams, new String[] {"updated", "content"});
-
-        // Act
-        Integer result = cmdWithParams.call();
-
-        // Assert
-        assertEquals(0, (int) result);
-    }
-
-    @Test
     public void testEditNonIpynbFileRejected() throws Exception {
         // notebook-4: editing a non-.ipynb file must be refused so notebook JSON
         // is never written over an arbitrary resolved file.
@@ -635,58 +597,6 @@ public class NotebookEditCommandTest {
     }
 
     @Test
-    public void testCallRoutesThroughExecuteValidation() throws Exception {
-        // notebook-2: call() must route through execute() so its arg validation
-        // runs. With no parameters set, the reconstructed args are missing both
-        // the path and cell id, hitting the insufficient-args check rather than
-        // diverging into editNotebook with nulls.
-        NotebookEditCommand cmd = newCommand();
-
-        Integer result = cmd.call();
-
-        assertEquals(1, (int) result);
-        String output = outputStream.toString() + errorStream;
-        assertTrue(output.contains("Usage: "
-                + CommandUsage.render(cmd.getUsage()).split("\n")[0]));
-    }
-
-    @Test
-    public void testCallRejectsNonIpynbType() throws Exception {
-        // notebook-2 + notebook-7: invalid cell type provided via the picocli
-        // path is validated because call() shares execute()'s flow.
-        Path notebookPath = tempDir.resolve("test.ipynb");
-        String notebookContent = """
-                                 {
-                                     "cells": [
-                                         {
-                                             "cell_type": "code",
-                                             "id": "cell-1",
-                                             "source": ["code\\n"]
-                                         }
-                                     ]
-                                 }
-                                 """;
-        Files.writeString(notebookPath, notebookContent);
-
-        NotebookEditCommand cmd = newCommand();
-        var pathField = NotebookEditCommand.class.getDeclaredField("notebookPath");
-        pathField.setAccessible(true);
-        pathField.set(cmd, notebookPath.toString());
-        var cellField = NotebookEditCommand.class.getDeclaredField("cellId");
-        cellField.setAccessible(true);
-        cellField.set(cmd, "cell-1");
-        var typeField = NotebookEditCommand.class.getDeclaredField("cellType");
-        typeField.setAccessible(true);
-        typeField.set(cmd, "weird");
-
-        Integer result = cmd.call();
-
-        assertEquals(1, (int) result);
-        String output = outputStream.toString() + errorStream;
-        assertTrue(output.contains("Invalid cell type: weird"));
-    }
-
-    @Test
     public void testGetDescription() {
         assertEquals("Edit Jupyter notebook cells", command.getDescription());
     }
@@ -713,7 +623,8 @@ public class NotebookEditCommandTest {
 
     private NotebookEditCommand newCommand() {
         return new NotebookEditCommand(services.services().safeguards(),
-                                       services.services().treeWalk(), () -> mockSessionManager,
-                                       services.reads());
+                                       services.services().treeWalk(),
+                                       new SessionFiles(() -> mockSessionManager, services.reads()),
+                                       ManualTicker.standing());
     }
 }

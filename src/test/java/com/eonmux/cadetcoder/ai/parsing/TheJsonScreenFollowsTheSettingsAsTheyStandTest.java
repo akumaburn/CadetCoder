@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.test.SandboxedShell;
 import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.jupiter.api.Test;
@@ -22,7 +23,8 @@ class TheJsonScreenFollowsTheSettingsAsTheyStandTest {
     @Test
     void sandboxModeSwitchedOnAfterTheParserWasBuiltRefusesTheNextShellLine() {
         TestServices     services = TestServices.create();
-        JSONSchemaParser parser   = new JSONSchemaParser(services.services().safeguards().rules());
+        JSONSchemaParser parser   = new JSONSchemaParser(services.services().safeguards().rules(),
+                                                         ManualTicker.standing());
         ParsingContext   context  = new ParsingContext.Builder("tidy up").build();
 
         assertThat(validationOf(parser.parse(REMOVE, context)))

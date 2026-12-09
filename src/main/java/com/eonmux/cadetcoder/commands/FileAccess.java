@@ -14,10 +14,10 @@ import java.util.Objects;
  * @param rules    the run's file rules
  * @param treeWalk what a walk of the project skips
  */
-record FileAccess(SecurityValidator rules, ProjectTreeWalk treeWalk) {
+public record FileAccess(SecurityValidator rules, ProjectTreeWalk treeWalk) {
 
     /** Refuses a missing part, which the command would otherwise find only while it runs. */
-    FileAccess {
+    public FileAccess {
         Objects.requireNonNull(rules, "rules");
         Objects.requireNonNull(treeWalk, "treeWalk");
     }

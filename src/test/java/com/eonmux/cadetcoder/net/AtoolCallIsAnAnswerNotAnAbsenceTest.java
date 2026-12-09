@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.net;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.ai.parsing.ParsedResponse;
 import com.eonmux.cadetcoder.ai.parsing.ParsingContext;
 import com.eonmux.cadetcoder.ai.parsing.ToolCallParser;
@@ -56,7 +57,7 @@ public class AtoolCallIsAnAnswerNotAnAbsenceTest {
         ParsingContext context = new ParsingContext.Builder("read the main class")
                 .setAvailableCommands(TestServices.create().registry().getCommands().keySet())
                 .build();
-        ParsedResponse parsed = new ToolCallParser().parse(text, context);
+        ParsedResponse parsed = new ToolCallParser(ManualTicker.standing()).parse(text, context);
         assertThat(parsed.getActions()).as("the handed-back text must parse as the call").isNotEmpty();
         return parsed.getActions().get(0).getCommand();
     }

@@ -7,6 +7,7 @@ import com.eonmux.cadetcoder.logging.SecurityOutcome;
 import com.eonmux.cadetcoder.security.ReadOnlyGuard;
 import com.eonmux.cadetcoder.ui.CommandUsage;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
+import com.eonmux.cadetcoder.util.Ticker;
 import org.eclipse.jgit.api.errors.GitAPIException;
 import org.eclipse.jgit.api.errors.JGitInternalException;
 import picocli.CommandLine.Command;
@@ -26,15 +27,20 @@ public class PushCommand extends LoggingCommandSupport implements CommandRegistr
     private final ReadOnlyGuard                      readOnly;
     /** The repository the project lives in, opened on first use; empty when it cannot be. */
     private final Supplier<Optional<GitIntegration>> repository;
+    /** What the time a push took is measured on. */
+    private final Ticker                             ticker;
 
     /**
      * @param readOnly   what {@code read-only} forbids, which includes a push
      * @param repository the repository the project lives in, opened on first use; empty when the
      *                   working directory is not a repository that can be opened
+     * @param ticker     what the time a push took is measured on
      */
-    public PushCommand(ReadOnlyGuard readOnly, Supplier<Optional<GitIntegration>> repository) {
+    public PushCommand(ReadOnlyGuard readOnly, Supplier<Optional<GitIntegration>> repository,
+                       Ticker ticker) {
         this.readOnly   = Objects.requireNonNull(readOnly, "readOnly");
         this.repository = Objects.requireNonNull(repository, "repository");
+        this.ticker     = Objects.requireNonNull(ticker, "ticker");
     }
 
     /**
@@ -64,7 +70,7 @@ public class PushCommand extends LoggingCommandSupport implements CommandRegistr
      */
     @Override
     public int execute(String[] args) {
-        return new PushCommand(readOnly, repository).executeOnce(args);
+        return new PushCommand(readOnly, repository, ticker).executeOnce(args);
     }
 
     private int executeOnce(String[] args) {
@@ -136,12 +142,12 @@ public class PushCommand extends LoggingCommandSupport implements CommandRegistr
     }
 
     private int pushTo(GitIntegration git, PushRequest request) throws GitAPIException {
-        long startTime = System.currentTimeMillis();
+        long startTime = ticker.nanos();
         logStep("Git push start", "Executing push to remote repository");
 
         List<String> refused = git.push(request.options());
 
-        long pushDuration = System.currentTimeMillis() - startTime;
+        long pushDuration = ticker.since(startTime).toMillis();
 
         // A ref the remote would not take is the ordinary way a push fails, and it arrives as a
         // status rather than as an exception. Reported here as the failure it is: the remote has

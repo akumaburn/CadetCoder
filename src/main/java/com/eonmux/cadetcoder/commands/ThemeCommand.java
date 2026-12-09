@@ -4,8 +4,6 @@ import com.eonmux.cadetcoder.config.ConfigStore;
 import com.eonmux.cadetcoder.ui.ActiveThemes;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
 import picocli.CommandLine.Command;
-import picocli.CommandLine.Option;
-import picocli.CommandLine.Parameters;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -13,7 +11,6 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.Callable;
 import java.util.function.ToIntBiFunction;
 
 /**
@@ -21,24 +18,24 @@ import java.util.function.ToIntBiFunction;
  * Provides comprehensive theme operations with TUI-specific previews and validation.
  */
 @Command(name = "theme", description = "Show, preview or change the color theme")
-public final class ThemeCommand implements CommandRegistry.Command, Callable<Integer> {
+public final class ThemeCommand implements CommandRegistry.Command {
 
     /** The actions that change the theme in the settings, which only the user may do. */
     private static final Set<String> CHANGES_THE_THEME = Set.of("set", "apply", "reset");
 
-    @Parameters(index = "0",
-            description = "Action: list, set, preview, current, validate, reset "
-                        + "(aliases: ls, apply, info, check)",
-            defaultValue = "list")
+    /**
+     * The action asked for: list, set, preview, current, validate or reset, or an alias of one;
+     * set from this invocation's arguments.
+     */
     private String action = "list";
 
-    @Parameters(index = "1", description = "Theme name (for set/preview actions)", defaultValue = "")
+    /** The theme a set or a preview names; set from this invocation's arguments. */
     private String themeName = "";
 
-    @Option(names = {"-s", "--save"}, description = "Save theme selection to configuration")
+    /** Whether the choice is saved to the configuration; set from this invocation's arguments. */
     private boolean save = false;
 
-    @Option(names = {"-v", "--verbose"}, description = "Show detailed information")
+    /** Whether detail is shown; set from this invocation's arguments. */
     private boolean verbose = false;
 
     /** The run's configuration, which a saved choice is written to. */
@@ -83,7 +80,7 @@ public final class ThemeCommand implements CommandRegistry.Command, Callable<Int
                 return refused;
             }
         }
-        return call();
+        return runAction();
     }
 
     private void parseArguments(String[] args) {
@@ -113,8 +110,7 @@ public final class ThemeCommand implements CommandRegistry.Command, Callable<Int
      *
      * @return the exit code; {@code 1} for an action this command does not have
      */
-    @Override
-    public Integer call() {
+    private int runAction() {
         // An action typed as an empty string names nothing, and listing is what "theme" alone
         // means. Read into a local: writing it back would make this run's fallback the next run's
         // starting point.

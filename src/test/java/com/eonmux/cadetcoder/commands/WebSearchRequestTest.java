@@ -4,7 +4,7 @@ import org.junit.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** How a {@code websearch} reads its arguments, and how picocli's values are turned back into them. */
+/** How a {@code websearch} reads its arguments. */
 public class WebSearchRequestTest {
 
     @Test
@@ -48,19 +48,5 @@ public class WebSearchRequestTest {
 
         assertThat(WebSearchRequest.parse(new String[] {"q", "-n", "0"}).error()).isEqualTo(expected);
         assertThat(WebSearchRequest.parse(new String[] {"q", "-n", "26"}).error()).isEqualTo(expected);
-    }
-
-    @Test
-    public void picocliValuesBecomeTheArgumentsTheyStandFor() {
-        String[] args = WebSearchRequest.argv(new String[] {"java", "records"},
-                                           new String[] {"a.com"}, new String[] {"b.com"}, 7);
-
-        assertThat(args).containsExactly("java", "records", "-a", "a.com", "-b", "b.com", "-n", "7");
-    }
-
-    @Test
-    public void absentValuesAndTheDefaultCountAreLeftOut() {
-        assertThat(WebSearchRequest.argv(null, null, null, WebSearchRequest.DEFAULT_RESULTS)).isEmpty();
-        assertThat(WebSearchRequest.argv(null, null, null, null)).isEmpty();
     }
 }

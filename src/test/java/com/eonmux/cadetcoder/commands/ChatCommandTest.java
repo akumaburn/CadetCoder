@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.ai.AIClient;
 import com.eonmux.cadetcoder.ai.AIClientFactory;
 import com.eonmux.cadetcoder.ai.ClientSelection;
@@ -84,7 +85,9 @@ public class ChatCommandTest {
         return new ClientSelection(
                 ai, new ConnectorClients(settings, services.directory().providers(), shaping,
                                          services.clock()),
-                clients != null ? clients : new DefaultAIClientFactory(settings, shaping, TestClock.standing()));
+                clients != null ? clients : new DefaultAIClientFactory(settings, shaping,
+                                                                       TestClock.standing(),
+                                                                       ManualTicker.standing()));
     }
 
     /** Points the run's settings at the model the mock client factory stands in for. */

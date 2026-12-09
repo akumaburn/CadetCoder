@@ -5,47 +5,30 @@ import com.eonmux.cadetcoder.ui.CommandUsage;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.ui.ProgramOutput;
 import com.eonmux.cadetcoder.ui.UnifiedOutput;
-import picocli.CommandLine.*;
+import picocli.CommandLine.Command;
 
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.Callable;
 import java.util.function.Supplier;
 
 /**
  * Shows, creates, reloads or clears the project notes ({@code CADET.md}) the model is given.
  *
- * <p>{@link #execute} keeps nothing between calls, so one instance serves every thread. The fields
- * are picocli's bindings, read only by {@link #call} on the command-line path.</p>
+ * <p>{@link #execute} keeps nothing between calls, so one instance serves every thread.</p>
  */
 @Command (name = "context", description = "Show or rebuild the project notes (CADET.md)")
-public final class ContextCommand implements CommandRegistry.Command, Callable<Integer> {
+public final class ContextCommand implements CommandRegistry.Command {
 
     private static final int SUMMARY_LINES = 10;
 
     /** The project notes the model is given, read from CADET.md the first time they are needed. */
     private final Supplier<ProjectContext> projectContext;
 
-    @Parameters (index = "0", description = "Action: show, create, reload, clear", defaultValue = "show")
-    private String action;
-
-    @Option (names = {"-v", "--verbose"}, description = "Show detailed context information")
-    private boolean verbose;
-
     /** @param projectContext the project notes the model is given, read on first use */
     public ContextCommand(Supplier<ProjectContext> projectContext) {
         this.projectContext = Objects.requireNonNull(projectContext, "projectContext");
-    }
-
-    @Override
-    public Integer call() {
-        String act = action != null ? action : "show";
-        if (verbose) {
-            return execute(new String[] {act, "-v"});
-        }
-        return execute(new String[] {act});
     }
 
     @Override

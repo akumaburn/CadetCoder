@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.ai;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.ai.request.PromptData;
 import com.eonmux.cadetcoder.ai.request.PromptImage;
 import com.eonmux.cadetcoder.config.AiConfig;
@@ -164,8 +165,11 @@ class ApictureIsSpentOnlyWhenItWasSentTest {
         aiConfig.setLocalModel("gpt-3.5-turbo");
         aiConfig.setApiKey("a-key");
 
-        APIClient client = new APIClient(aiConfig, new UiConfig(), openAi,
-                                         new BackendLink(aHealthyEndpoint(), TestClock.standing()));
+        ClientSettings settings = new ClientSettings(aiConfig, new UiConfig(), () -> folder,
+                                                     () -> "session");
+        APIClient client = new APIClient(settings, openAi,
+                                         new BackendLink(aHealthyEndpoint(), TestClock.standing()),
+                                         ManualTicker.standing());
 
         assertThat(openAi.modelReadsImages("openai", "gpt-3.5-turbo"))
                 .as("the collision this test is about: OpenAI's model of that name reads none")

@@ -2,10 +2,12 @@ package com.eonmux.cadetcoder.ai.parsing;
 
 import com.eonmux.cadetcoder.ai.parsing.toolcalls.ToolCall;
 import com.eonmux.cadetcoder.ai.parsing.toolcalls.ToolCalls;
+import com.eonmux.cadetcoder.util.Ticker;
 
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Pattern;
 
 /**
@@ -57,19 +59,27 @@ public final class ToolCallParser implements ParsingStrategy {
                                                   "<｜tool▁calls▁begin｜>",
                                                   "<｜tool▁call▁begin｜>"};
 
+    /** What the time a parse took is measured on. */
+    private final Ticker ticker;
+
+    /** @param ticker what the time a parse took is measured on */
+    public ToolCallParser(Ticker ticker) {
+        this.ticker = Objects.requireNonNull(ticker, "ticker");
+    }
+
     @Override
     public ParsedResponse parse(String response, ParsingContext context) {
-        long startTime = System.currentTimeMillis();
+        long startTime = ticker.nanos();
         if (response == null || response.trim().isEmpty()) {
             return ParsedResponse.emptyResponse(ParsedResponse.ParsingStrategy.TOOL_CALL, response,
-                                                startTime);
+                                                ticker.since(startTime).toMillis());
         }
         List<ToolCall> calls = ToolCalls.readFrom(response);
         if (calls.isEmpty()) {
             return new ParsedResponse.Builder(ParsedResponse.ParseResult.FORMAT_ERROR,
                                               ParsedResponse.ParsingStrategy.TOOL_CALL, response)
                 .addError("No tool call found in any known notation")
-                .setProcessingTime(System.currentTimeMillis() - startTime)
+                .setProcessingTime(ticker.since(startTime).toMillis())
                 .build();
         }
 
@@ -82,7 +92,7 @@ public final class ToolCallParser implements ParsingStrategy {
             .addActions(actions)
             .setConfidence(ActionValidation.averageConfidence(actions))
             .addMetadata("tool_call_syntax", calls.get(0).syntax())
-            .setProcessingTime(System.currentTimeMillis() - startTime)
+            .setProcessingTime(ticker.since(startTime).toMillis())
             .build();
     }
 

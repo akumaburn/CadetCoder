@@ -24,7 +24,7 @@ public class WorkerRunLifecycleTest {
                                                                  new JobRegistry(ManualTicker.standing()),
                                                                  new WorkerRegistry());
     private final WorkerPool     pool       = new WorkerPool(new Configuration().getPerformance(),
-                                                             background::scopeEnded);
+                                                             background::scopeEnded, ManualTicker.standing());
 
     private final CountDownLatch release = new CountDownLatch(1);
 

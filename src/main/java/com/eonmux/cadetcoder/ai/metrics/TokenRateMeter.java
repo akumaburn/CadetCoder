@@ -1,8 +1,11 @@
 package com.eonmux.cadetcoder.ai.metrics;
 
+import com.eonmux.cadetcoder.util.Ticker;
+
 import java.util.ArrayDeque;
 import java.util.Deque;
-import java.util.function.LongSupplier;
+import java.util.Objects;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Throughput over a trailing time window, in tokens per second.
@@ -28,8 +31,9 @@ public final class TokenRateMeter {
     /** The trailing window the rate is computed over. */
     public static final long DEFAULT_WINDOW_MILLIS = 5_000L;
 
-    private final long         windowMillis;
-    private final LongSupplier clock;
+    private final long   windowMillis;
+    private final long   windowNanos;
+    private final Ticker ticker;
 
     /** Samples inside the window, oldest first. Pruned on every read and write. */
     private final Deque<Sample> samples = new ArrayDeque<>();
@@ -37,32 +41,39 @@ public final class TokenRateMeter {
     private long tokensInWindow;
 
     private static final class Sample {
-        private final long timestampMillis;
+        /** The ticker's reading when the tokens were recorded. */
+        private final long recordedNanos;
         private final long tokens;
 
-        private Sample(long timestampMillis, long tokens) {
-            this.timestampMillis = timestampMillis;
-            this.tokens          = tokens;
+        private Sample(long recordedNanos, long tokens) {
+            this.recordedNanos = recordedNanos;
+            this.tokens        = tokens;
         }
     }
 
-    /** Creates a meter over the default five-second window using the system clock. */
-    public TokenRateMeter() {
-        this(DEFAULT_WINDOW_MILLIS, System::currentTimeMillis);
+    /**
+     * Creates a meter over the default five-second window.
+     *
+     * @param ticker what the window is measured on
+     */
+    public TokenRateMeter(Ticker ticker) {
+        this(DEFAULT_WINDOW_MILLIS, ticker);
     }
 
     /**
-     * Creates a meter with an explicit window and clock.
+     * Creates a meter with an explicit window.
      *
      * @param windowMillis the trailing window length; must be positive
-     * @param clock        the millisecond clock, injectable so the window is testable without sleeping
+     * @param ticker       what the window is measured on: a ticker, so a step of the wall clock
+     *                     neither empties the window nor holds samples in it
      */
-    public TokenRateMeter(long windowMillis, LongSupplier clock) {
+    public TokenRateMeter(long windowMillis, Ticker ticker) {
         if (windowMillis <= 0) {
             throw new IllegalArgumentException("windowMillis must be positive, got " + windowMillis);
         }
         this.windowMillis = windowMillis;
-        this.clock        = clock;
+        this.windowNanos  = TimeUnit.MILLISECONDS.toNanos(windowMillis);
+        this.ticker       = Objects.requireNonNull(ticker, "ticker");
     }
 
     /**
@@ -74,7 +85,7 @@ public final class TokenRateMeter {
         if (tokens <= 0) {
             return;
         }
-        long now = clock.getAsLong();
+        long now = ticker.nanos();
         prune(now);
         samples.addLast(new Sample(now, tokens));
         tokensInWindow += tokens;
@@ -86,7 +97,7 @@ public final class TokenRateMeter {
      * @return tokens per second over the trailing window; {@code 0.0} when the window is empty
      */
     public synchronized double tokensPerSecond() {
-        prune(clock.getAsLong());
+        prune(ticker.nanos());
         if (tokensInWindow == 0) {
             return 0.0;
         }
@@ -97,7 +108,7 @@ public final class TokenRateMeter {
      * @return how many tokens fall inside the trailing window right now
      */
     public synchronized long tokensInWindow() {
-        prune(clock.getAsLong());
+        prune(ticker.nanos());
         return tokensInWindow;
     }
 
@@ -112,15 +123,14 @@ public final class TokenRateMeter {
         return windowMillis;
     }
 
-    /** Drops samples that have fallen out of the trailing window. */
+    /**
+     * Drops samples that have fallen out of the trailing window.
+     *
+     * @param now the ticker's current reading; readings are compared by their difference only
+     */
     private void prune(long now) {
-        long cutoff = now - windowMillis;
-        while (!samples.isEmpty() && samples.peekFirst().timestampMillis <= cutoff) {
+        while (!samples.isEmpty() && now - samples.peekFirst().recordedNanos >= windowNanos) {
             tokensInWindow -= samples.removeFirst().tokens;
-        }
-        if (samples.isEmpty()) {
-            // Guard against drift if a caller ever supplies a non-monotonic clock.
-            tokensInWindow = 0;
         }
     }
 }

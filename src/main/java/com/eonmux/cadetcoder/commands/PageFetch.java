@@ -6,6 +6,7 @@ import com.eonmux.cadetcoder.net.BoundedBody;
 import com.eonmux.cadetcoder.net.OutboundAddress;
 import com.eonmux.cadetcoder.net.PinnedConnection;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
+import com.eonmux.cadetcoder.util.Ticker;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -54,6 +55,8 @@ final class PageFetch {
     private final LoggingCommandSupport log;
     private final BooleanSupplier       takenBack;
     private final int                   timeoutMillis;
+    /** What the time a fetch and each hop took is measured on. */
+    private final Ticker                ticker;
 
     /** The connection of the hop in progress, closed whatever way the fetch ends. */
     private HttpURLConnection open;
@@ -62,11 +65,14 @@ final class PageFetch {
      * @param log           where the fetch narrates itself
      * @param takenBack     whether the user has asked for the fetch to stop
      * @param timeoutMillis connect and read timeout for each hop
+     * @param ticker        what the time a fetch and each hop took is measured on
      */
-    PageFetch(LoggingCommandSupport log, BooleanSupplier takenBack, int timeoutMillis) {
+    PageFetch(LoggingCommandSupport log, BooleanSupplier takenBack, int timeoutMillis,
+              Ticker ticker) {
         this.log           = log;
         this.takenBack     = takenBack;
         this.timeoutMillis = timeoutMillis;
+        this.ticker        = ticker;
     }
 
     /** How a fetch ended. */
@@ -119,7 +125,7 @@ final class PageFetch {
      * @throws URISyntaxException if the address is not a URI
      */
     Outcome fetch(String address) throws IOException, URISyntaxException {
-        long started = System.currentTimeMillis();
+        long started = ticker.nanos();
         try {
             return followed(new URI(address).toURL(), address, started);
         } finally {
@@ -167,9 +173,9 @@ final class PageFetch {
 
     /** Waits for the open hop to answer, and logs the answer. */
     private Answer answer(String shown) throws IOException {
-        long hopStarted   = System.currentTimeMillis();
+        long hopStarted   = ticker.nanos();
         int  responseCode = open.getResponseCode();
-        long hopMillis    = System.currentTimeMillis() - hopStarted;
+        long hopMillis    = ticker.since(hopStarted).toMillis();
         log.logProtocolOperation(new ProtocolCall("HTTP", shown, "GET"),
                                  OperationOutcome.forHttpStatus(responseCode), hopMillis);
         return new Answer(responseCode, hopMillis);
@@ -242,7 +248,7 @@ final class PageFetch {
             OutputFormatter.printWarning("Content truncated at " + MAX_CONTENT_BYTES + " bytes");
         }
         log.logDataProcessing("Content fetch", "text", content.length(),
-                              System.currentTimeMillis() - started);
+                              ticker.since(started).toMillis());
         return Outcome.fetched(new Page(url, content.toString(), responseCode, answer.millis()));
     }
 

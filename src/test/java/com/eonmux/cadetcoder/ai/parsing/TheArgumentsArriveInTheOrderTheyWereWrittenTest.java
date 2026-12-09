@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import org.junit.Test;
 
 import java.lang.reflect.Field;
@@ -23,7 +24,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class TheArgumentsArriveInTheOrderTheyWereWrittenTest {
 
-    private final ActionBlockParser parser = new ActionBlockParser();
+    private final ActionBlockParser parser = new ActionBlockParser(ManualTicker.standing());
 
     private String[] argsOf(AIAction action) throws Exception {
         Field field = AIAction.class.getDeclaredField("arguments");

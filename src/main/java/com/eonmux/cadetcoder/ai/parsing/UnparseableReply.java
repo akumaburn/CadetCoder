@@ -27,12 +27,12 @@ final class UnparseableReply {
      *
      * @param aiResponse the reply
      * @param context    what the engine knows about this turn
-     * @param startTime  when the parse began, in epoch milliseconds
+     * @param elapsedMs  how long the parse has taken
      * @param strategies every strategy, each of which that could have read the reply says what it
      *                   expected
      * @return a FORMAT error
      */
-    static ParsedResponse report(String aiResponse, ParsingContext context, long startTime,
+    static ParsedResponse report(String aiResponse, ParsingContext context, long elapsedMs,
                                  List<ParsingStrategy> strategies) {
         ParsedResponse.Builder failureBuilder = new ParsedResponse.Builder(
             ParsedResponse.ParseResult.FORMAT_ERROR,
@@ -40,7 +40,7 @@ final class UnparseableReply {
             aiResponse)
             .addError("All parsing strategies failed")
             .addError("Unable to extract actionable content from AI response")
-            .setProcessingTime(System.currentTimeMillis() - startTime);
+            .setProcessingTime(elapsedMs);
         for (ParsingStrategy strategy : strategies) {
             if (strategy.canHandle(aiResponse)) {
                 failureBuilder.addError(strategy.getStrategyName() + ": "
@@ -60,16 +60,16 @@ final class UnparseableReply {
      * trace are in the debug log, which the caller writes.
      *
      * @param aiResponse the reply
-     * @param startTime  when the parse began, in epoch milliseconds
+     * @param elapsedMs  how long the parse took before it failed
      * @param cause      the failure
      * @return a FORMAT error giving the failure's reason
      */
-    static ParsedResponse failedUnexpectedly(String aiResponse, long startTime, Throwable cause) {
+    static ParsedResponse failedUnexpectedly(String aiResponse, long elapsedMs, Throwable cause) {
         return new ParsedResponse.Builder(ParsedResponse.ParseResult.FORMAT_ERROR,
                                         ParsedResponse.ParsingStrategy.JSON_SCHEMA, aiResponse)
             .addError("Parsing failed unexpectedly: " + FailureReason.of(cause))
             .addError("Unable to extract actionable content from AI response")
-            .setProcessingTime(System.currentTimeMillis() - startTime)
+            .setProcessingTime(elapsedMs)
             .build();
     }
 }

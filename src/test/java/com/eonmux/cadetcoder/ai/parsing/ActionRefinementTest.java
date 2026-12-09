@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import org.junit.jupiter.api.Test;
 
 import java.nio.file.Paths;
@@ -8,6 +9,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
 
 class ActionRefinementTest {
+
+    /** The strategy a refined reply is read by and credited to. */
+    private static final ActionBlockParser BLOCKS = new ActionBlockParser(ManualTicker.standing());
 
     private static final String ROOT = Paths.get("/work/project").toString();
 
@@ -72,7 +76,8 @@ class ActionRefinementTest {
         ParsedResponse refined = refine(new ParsedAction.Builder("ls").build(), context("list"));
 
         assertThat(refined.getMetadata()).containsEntry("post_processed", true)
-                                         .containsEntry("strategy_used", new ActionBlockParser().getStrategyName());
+                                         .containsEntry("strategy_used",
+                                                        BLOCKS.getStrategyName());
     }
 
     private static ParsingContext context(String request) {
@@ -84,6 +89,6 @@ class ActionRefinementTest {
                                                            ParsedResponse.ParsingStrategy.ACTION_BLOCK, "reply")
             .addAction(action)
             .build();
-        return ActionRefinement.refined(result, context, new ActionBlockParser());
+        return ActionRefinement.refined(result, context, BLOCKS);
     }
 }

@@ -57,7 +57,7 @@ public class WhoAnswersWhenAcommandNeedsApprovalTest {
     private static WorkerPool aPool() {
         BackgroundWork background = new BackgroundWork(new TimerRegistry(TestClock.standing()), new JobRegistry(ManualTicker.standing()),
                                                        new WorkerRegistry());
-        return new WorkerPool(new PerformanceConfig(), background::scopeEnded);
+        return new WorkerPool(new PerformanceConfig(), background::scopeEnded, ManualTicker.standing());
     }
 
     @After

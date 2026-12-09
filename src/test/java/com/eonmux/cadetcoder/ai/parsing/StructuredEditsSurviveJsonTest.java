@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.commands.MultiEditCommand;
 import com.eonmux.cadetcoder.config.SecurityConfig;
 import com.eonmux.cadetcoder.testing.TestServices;
@@ -29,7 +30,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class StructuredEditsSurviveJsonTest {
 
-    private final JSONSchemaParser parser = new JSONSchemaParser(gate());
+    private final JSONSchemaParser parser = new JSONSchemaParser(gate(), ManualTicker.standing());
 
     private List<String> argsFor(String response) throws Exception {
         ParsedResponse parsed = parser.parse(response, new ParsingContext.Builder("rename it").build());
