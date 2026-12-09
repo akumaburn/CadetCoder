@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.commands;
 
 import com.eonmux.cadetcoder.ai.parsing.AIAction;
+import com.eonmux.cadetcoder.util.FailureReason;
 import com.eonmux.cadetcoder.util.ProjectTreeWalk;
 
 import java.util.Map;
@@ -59,6 +60,9 @@ final class ActionRecovery {
     /**
      * The same action with the mistake corrected.
      *
+     * <p>Mending is an optional repair of an action that has already failed, worked out from what
+     * the model wrote: whatever stops it is logged, and the action's own failure stands.</p>
+     *
      * @param action       the action that failed
      * @param errorType    which kind of failure it was
      * @param errorDetails what specifically went wrong
@@ -70,10 +74,16 @@ final class ActionRecovery {
         if (!isMendable(action, errorType, errorDetails)) {
             return null;
         }
-        if (ActionOutcome.FILE_NOT_FOUND.equals(errorType)) {
-            return fileFoundElsewhere(action, context);
+        try {
+            if (ActionOutcome.FILE_NOT_FOUND.equals(errorType)) {
+                return fileFoundElsewhere(action, context);
+            }
+            return writeWithEmptyContent(action, errorDetails);
+        } catch (RuntimeException e) {
+            log.logWarning("Error Recovery", "The failed action could not be mended: "
+                                             + FailureReason.of(e));
+            return null;
         }
-        return writeWithEmptyContent(action, errorDetails);
     }
 
     /**

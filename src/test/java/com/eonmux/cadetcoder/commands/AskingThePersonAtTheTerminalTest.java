@@ -80,6 +80,21 @@ class AskingThePersonAtTheTerminalTest {
         }
     }
 
+    /** A question that breaks while being asked declines, rather than ending the run. */
+    @Test
+    void aQuestionThatBreaksWhileAskedGetsTheSafeDefault() {
+        OutputRouter router = mock(OutputRouter.class);
+        when(router.canPrompt()).thenReturn(true);
+        when(router.getUserInput(anyString()))
+                .thenThrow(new UnsupportedOperationException("the input line is gone"));
+        try (MockedStatic<OutputRouter> routers = mockStatic(OutputRouter.class)) {
+            routers.when(OutputRouter::getInstance).thenReturn(router);
+
+            assertThat(UserAsk.ofPerson(standIn()).getUserInput(CONFIRMATION, "")).isEqualTo("no");
+        }
+        assertThat(output.getAllOutput()).contains("Error getting user input: the input line is gone");
+    }
+
     private static OutputRouter aPersonWhoTypes(String first, String... rest) {
         OutputRouter router = mock(OutputRouter.class);
         when(router.getUserInput(anyString())).thenReturn(first, rest);

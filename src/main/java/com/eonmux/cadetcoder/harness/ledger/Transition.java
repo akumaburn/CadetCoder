@@ -159,7 +159,12 @@ public final class Transition {
         return value;
     }
 
-    /** Reads back one line of the ledger file, without checking it. */
+    /**
+     * Reads back one line of the ledger file, without checking its chain or its hash.
+     *
+     * @throws LedgerException if a field holds a value of the wrong kind, which only a damaged or
+     *                         hand-edited line can
+     */
     static Transition fromValue(Map<?, ?> value) {
         return new Transition(
                 asInt(value.get("index")),
@@ -167,15 +172,15 @@ public final class Transition {
                 value.get("obs_before"),
                 value.get("action"),
                 value.get("obs_after"),
-                (Map<?, ?>) value.get("flags"),
-                (Map<?, ?>) value.get("info"),
-                (String) value.get("ts"),
-                (String) value.get("model_hash"),
+                field(value, "flags", Map.class, "an object"),
+                field(value, "info", Map.class, "an object"),
+                field(value, "ts", String.class, "text"),
+                field(value, "model_hash", String.class, "text"),
                 value.get("predicted"),
-                (Boolean) value.get("prediction_held"),
-                (String) value.get("note"),
-                (String) value.get("prev_hash"),
-                (String) value.get("hash"));
+                field(value, "prediction_held", Boolean.class, "true or false"),
+                field(value, "note", String.class, "text"),
+                field(value, "prev_hash", String.class, "text"),
+                field(value, "hash", String.class, "text"));
     }
 
     private static int asInt(Object value) {
@@ -183,6 +188,19 @@ public final class Transition {
             throw new LedgerException("a transition needs a numeric index and episode, not " + value);
         }
         return number.intValue();
+    }
+
+    /**
+     * One field of a record read back, which is absent or of the kind it was written as.
+     *
+     * @param kind how the expected kind is named to the person reading the failure
+     */
+    private static <T> T field(Map<?, ?> value, String name, Class<T> type, String kind) {
+        Object found = value.get(name);
+        if (found != null && !type.isInstance(found)) {
+            throw new LedgerException("a transition's " + name + " must be " + kind + ", not " + found);
+        }
+        return type.cast(found);
     }
 
     /** Whether the hash on the record still matches the record. */

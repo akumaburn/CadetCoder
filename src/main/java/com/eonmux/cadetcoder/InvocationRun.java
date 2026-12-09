@@ -3,12 +3,12 @@ package com.eonmux.cadetcoder;
 import com.eonmux.cadetcoder.commands.CommandRegistry;
 import com.eonmux.cadetcoder.commands.InputRouter;
 import com.eonmux.cadetcoder.commands.InteractiveShell;
-import com.eonmux.cadetcoder.commands.ShellCommand;
 import com.eonmux.cadetcoder.config.Configuration;
 import com.eonmux.cadetcoder.logging.DebugLogger;
 import com.eonmux.cadetcoder.session.SessionStore;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.ui.UnifiedOutput;
+import com.eonmux.cadetcoder.util.FailureReason;
 
 import java.io.File;
 import java.io.IOError;
@@ -86,25 +86,27 @@ final class InvocationRun {
      * Runs the interactive shell, where users enter commands directly.
      *
      * <p>The shell runs a terminal backend and a render loop. A failure to start them -- a defect,
-     * a terminal that cannot be read, or a native library that will not load -- ends as a reported
-     * failure with the console restored and the basic shell in its place, not as a stack trace
-     * over a terminal still in raw mode. A JVM that has run out of memory or stack is not caught:
-     * there is no shell worth falling back to.</p>
+     * a terminal that cannot be read, or a native library that will not load -- ends as one
+     * reported failure with the console restored, not as a stack trace over a terminal still in raw
+     * mode. There is no other shell to fall back to: building this one again would fail the same
+     * way. A JVM that has run out of memory or stack is not caught. The session is saved however
+     * the shell ends.</p>
+     *
+     * @return the shell's exit code: 0 on a clean exit, 1 when it failed or could not start
      */
-    void startInteractiveMode() {
+    int startInteractiveMode() {
         InteractiveShell shell = null;
         try {
             shell = commands.newShell();
-            shell.runShell();
+            return shell.runShell();
         } catch (RuntimeException | IOError | LinkageError e) {
             DebugLogger.getInstance().error("InvocationRun", "The interactive shell failed to start", e);
-            OutputFormatter.printError("Failed to start interactive shell: " + e);
+            OutputFormatter.printError("Failed to start the interactive shell: " + FailureReason.of(e));
             abandon(shell);
-            // Fallback to basic shell
-            new ShellCommand(commands::newShell, ShellCommand::hasATerminal).execute(new String[] {});
+            return 1;
+        } finally {
+            services.session().get().saveSession();
         }
-
-        services.session().get().saveSession(); // Save session before exiting
     }
 
     /**

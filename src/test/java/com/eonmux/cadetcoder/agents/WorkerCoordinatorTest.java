@@ -12,6 +12,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The task that owns a worker run: every worker gets a result, and the run always ends.
@@ -64,5 +65,30 @@ class WorkerCoordinatorTest {
             assertThat(result.status()).isEqualTo(WorkerResult.Status.FAILED);
             assertThat(result.failure()).startsWith("the run failed before this worker started: ");
         });
+    }
+
+    /**
+     * An {@link Error} while starting the workers -- a pool thread that cannot be created -- still
+     * gives each unstarted worker a result saying why, and then goes on as the Error it is.
+     */
+    @Test
+    void anErrorWhileStartingTheWorkersIsRecordedForThoseThatNeverRanAndRethrown() {
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        WorkerRun       run  = new WorkerRun(TASKS, pool, System.currentTimeMillis());
+        Function<WorkerTask, Callable<WorkerResult>> workers = task -> {
+            if (task.index() == 2) {
+                throw new OutOfMemoryError("unable to create native thread");
+            }
+            return () -> new WorkerResult(task, WorkerResult.Status.COMPLETED, List.of(), 0, null);
+        };
+        WorkerCoordinator coordinator = new WorkerCoordinator(run, pool, null, workers);
+
+        assertThatThrownBy(coordinator::run).isInstanceOf(OutOfMemoryError.class);
+
+        assertThat(run.isDone()).isTrue();
+        WorkerResult unstarted = run.resultFor(2).orElseThrow();
+        assertThat(unstarted.status()).isEqualTo(WorkerResult.Status.FAILED);
+        assertThat(unstarted.failure()).isEqualTo(
+                "the run failed before this worker started: unable to create native thread");
     }
 }

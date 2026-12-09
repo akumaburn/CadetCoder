@@ -137,4 +137,21 @@ public class SessionStoreTest {
 
         assertThat(instance1).isSameAs(instance2);
     }
+
+    /** The scrollback is a convenience: a source that fails to give it costs nothing else. */
+    @Test
+    public void aScrollbackThatCannotBeTakenStillLeavesTheConversationSaved() {
+        sessionStore = TestServices.create(tempFolder.getRoot().toPath()).session();
+        sessionStore.setTranscriptSource(() -> {
+            throw new IllegalStateException("the screen is gone");
+        });
+        sessionStore.addToConversationHistory("User: keep this");
+
+        sessionStore.saveSession();
+
+        assertThat(sessionFile).exists();
+        assertThat(TestServices.create(tempFolder.getRoot().toPath()).session()
+                               .getConversationHistory())
+                .containsExactly("User: keep this");
+    }
 }

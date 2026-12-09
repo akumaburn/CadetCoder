@@ -13,6 +13,7 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
+import org.mockito.MockedStatic;
 
 import java.io.File;
 import java.io.IOException;
@@ -24,6 +25,9 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.Assume.assumeTrue;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mockStatic;
 
 /**
  * One file the index cannot read, and one index another process is already using.
@@ -113,6 +117,28 @@ public class OneBadFileDoesNotStopTheIndexTest {
         } finally {
             Files.setPosixFilePermissions(blocked, PosixFilePermissions.fromString("rw-------"));
         }
+    }
+
+    @Test
+    public void afileThatBreaksTheIndexerIsCountedAndTheRestAreIndexed() throws Exception {
+        Files.writeString(project.toPath().resolve("aaa.txt"), "the first file");
+        Path broken = Files.writeString(project.toPath().resolve("mmm.txt"), "the broken file");
+        Files.writeString(project.toPath().resolve("zzz.txt"), "the last file");
+
+        configure();
+        ContextEngine engine = engines.open(config);
+        try (MockedStatic<SearchIndex> indexes = mockStatic(SearchIndex.class, CALLS_REAL_METHODS)) {
+            indexes.when(() -> SearchIndex.checksumOf(argThat(file -> file != null
+                                                              && file.getName().equals("mmm.txt"))))
+                   .thenThrow(new IllegalStateException("the digest gave up"));
+
+            ContextEngine.ReindexSummary summary = engine.reindex();
+
+            assertThat(summary.getUnreadable()).isEqualTo(1);
+            assertThat(summary.getIndexed()).isEqualTo(2);
+        }
+        assertThat(engine.searchRelevantSnippets("last")).isNotEmpty();
+        assertThat(broken).exists();
     }
 
     @Test

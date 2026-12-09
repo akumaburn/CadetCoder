@@ -343,13 +343,23 @@ public final class SessionStore {
         saveSession();
     }
 
-    /** Takes a copy of the shell's scrollback, if there is a shell to take it from. */
+    /**
+     * Takes a copy of the shell's scrollback, if there is a shell to take it from.
+     *
+     * <p>The scrollback is a convenience: a source that fails to give it is logged, the copy saved
+     * before is kept, and the conversation, the todo list and everything else the file carries are
+     * saved all the same.</p>
+     */
     private void captureTranscript() {
         java.util.function.Supplier<List<TranscriptEntry>> source = transcriptSource;
         if (source == null) {
             return;
         }
-        sessionState.setTranscript(source.get());
+        try {
+            sessionState.setTranscript(source.get());
+        } catch (RuntimeException e) {
+            DebugLogger.getInstance().warn("SessionStore", "The scrollback was not saved", e);
+        }
     }
 
     /**

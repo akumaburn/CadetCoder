@@ -5,8 +5,6 @@ import com.eonmux.cadetcoder.logging.DebugLogger;
 
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.api.errors.GitAPIException;
-import org.eclipse.jgit.api.errors.JGitInternalException;
-import org.eclipse.jgit.errors.LargeObjectException;
 import org.eclipse.jgit.lib.Ref;
 import org.eclipse.jgit.lib.Repository;
 import org.eclipse.jgit.revwalk.RevCommit;
@@ -89,12 +87,14 @@ public final class RepositoryContext {
         try {
             String body = bodyFor(config, gitDir);
             return body.isEmpty() ? "" : HEADING + "\n" + body + "\n";
-        } catch (IOException | GitAPIException | JGitInternalException | LargeObjectException
-                 | IllegalArgumentException | IllegalStateException unreadable) {
-            // A prompt is worth sending without this. Recorded rather than printed: the person is
-            // waiting on an answer, not on a report about their repository's internals.
-            DebugLogger.getInstance().debug("RepositoryContext",
-                    "Repository context left out: " + unreadable.getMessage());
+        } catch (IOException | GitAPIException | RuntimeException unreadable) {
+            // An optional part of the prompt, and JGit reports a damaged repository with unchecked
+            // exceptions too (a history walk that meets a missing object, for one): whatever stops
+            // the block being read leaves it out, and the prompt is worth sending without it.
+            // Recorded rather than printed: the person is waiting on an answer, not on a report
+            // about their repository's internals.
+            DebugLogger.getInstance().debug("RepositoryContext", "Repository context left out",
+                                            unreadable);
             return "";
         }
     }

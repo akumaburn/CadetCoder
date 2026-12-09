@@ -4,10 +4,10 @@ import com.eonmux.cadetcoder.logging.DebugLogger;
 import com.eonmux.cadetcoder.security.Safeguards;
 import com.eonmux.cadetcoder.util.Ticker;
 
-import java.nio.file.InvalidPathException;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Stream;
 
@@ -126,9 +126,10 @@ public final class ResponseParsingEngine {
      *
      * <p>Reading untrusted model text must never abort the caller's turn, so this is the boundary
      * at which any failure of the parse becomes a FORMAT error: a malformed model response can only
-     * ever cost one re-prompt. A strategy's own failure is contained where it runs and costs only
-     * that strategy's reading; what this boundary catches comes from the refinement, screening and
-     * recovery around the strategies, which read the same untrusted text.</p>
+     * ever cost one re-prompt. Each item is contained where it runs and costs only itself: a
+     * strategy's reading, the screening of one action, one recovery strategy, and the reading of a
+     * recovered reply. What this boundary catches is anything else around them, such as the
+     * refinement of a result, which reads the same untrusted text.</p>
      *
      * @param aiResponse  the model's reply
      * @param userRequest what the user asked
@@ -274,8 +275,9 @@ public final class ResponseParsingEngine {
                 replyRecovery.recordAccepted(originalError, recovery.getStrategy());
             }
             return kept;
-        } catch (InvalidPathException e) {
-            // A recovered path the file system cannot represent; the original failure stands.
+        } catch (RuntimeException e) {
+            // The recovered reply is a repair of untrusted text, such as a path the file system
+            // cannot represent: when it cannot be read, the original failure stands.
             debugLogger.warn("ReplyRecovery", "Failed to parse recovered response", e);
             return UnparseableReply.report(aiResponse, context, startTime, strategies);
         }
@@ -319,9 +321,9 @@ public final class ResponseParsingEngine {
         ReplyRecovery.RecoveryResult recovery = replyRecovery.attemptRecovery(
             aiResponse, context, "Circuit breaker open");
         if (recovery.isSuccess()) {
-            ParsedResponse result = jsonParser.parse(recovery.getRecoveredResponse(), context);
-            if (result.isSuccessful()) {
-                return guardRecoveredConfidence(result, recovery.getStrategy());
+            Optional<ParsedResponse> result = readRecovered(recovery.getRecoveredResponse(), context);
+            if (result.isPresent() && result.get().isSuccessful()) {
+                return guardRecoveredConfidence(result.get(), recovery.getStrategy());
             }
         }
         return new ParsedResponse.Builder(ParsedResponse.ParseResult.FORMAT_ERROR,
@@ -331,5 +333,22 @@ public final class ResponseParsingEngine {
             .addWarning("Service will retry automatically after cooldown period")
             .setProcessingTime(System.currentTimeMillis() - startTime)
             .build();
+    }
+
+    /**
+     * The recovered reply as the JSON parser reads it on the circuit-breaker path.
+     *
+     * <p>The recovered reply is a repair of untrusted text: when it cannot be read, the breaker's
+     * own answer stands.</p>
+     *
+     * @return the parse, or empty when reading the recovered reply failed
+     */
+    private Optional<ParsedResponse> readRecovered(String recovered, ParsingContext context) {
+        try {
+            return Optional.of(jsonParser.parse(recovered, context));
+        } catch (RuntimeException e) {
+            debugLogger.warn("ReplyRecovery", "Failed to parse recovered response", e);
+            return Optional.empty();
+        }
     }
 }

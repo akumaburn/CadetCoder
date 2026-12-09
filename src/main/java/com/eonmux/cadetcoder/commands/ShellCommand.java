@@ -51,7 +51,8 @@ public final class ShellCommand implements CommandRegistry.Command {
             return 1;
         }
 
-        // The shell reports its own failures; see InteractiveShell#runShell.
+        // Once built, the shell reports what fails while it runs; see InteractiveShell#runShell.
+        // A shell that cannot be built fails here, and the registry that ran this reports it.
         return shells.get().runShell();
     }
 

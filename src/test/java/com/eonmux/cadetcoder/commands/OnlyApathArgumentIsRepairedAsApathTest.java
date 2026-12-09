@@ -112,4 +112,15 @@ public class OnlyApathArgumentIsRepairedAsApathTest {
                                  "src/main/java/app/Other.java",
                                  "--limit=40");
     }
+
+    /** Tracking what an action found is bookkeeping: when it fails, the action is not failed. */
+    @Test
+    public void bookkeepingThatFailsDoesNotFailTheActionThatRan() {
+        ChatContext context = new ChatContext();
+
+        paths.trackFoundFiles(new AIAction("glob", new String[] {null}, "find the sources"),
+                              context);
+
+        assertThat(context.getFoundFiles()).isEmpty();
+    }
 }

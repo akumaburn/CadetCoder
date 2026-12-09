@@ -4,6 +4,7 @@ import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import com.eonmux.cadetcoder.ai.PromptBudget;
 import com.eonmux.cadetcoder.ai.PromptSize;
 import com.eonmux.cadetcoder.ai.metrics.TokenCalibration;
 import com.eonmux.cadetcoder.config.AiConfig;
@@ -11,6 +12,9 @@ import com.eonmux.cadetcoder.config.Configuration;
 import com.eonmux.cadetcoder.testing.TestServices;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /** Reopening the conversation a resumed session was told to continue. */
 public class ResumedContextTest {
@@ -123,5 +127,21 @@ public class ResumedContextTest {
                                                 8192, MODEL, size);
 
         assertThat(seed).noneMatch(entry -> entry == null || entry.isBlank());
+    }
+
+    /** Restoring is a convenience: when it fails, the run starts cold rather than not at all. */
+    @Test
+    public void aRestoreThatFailsStartsTheRunCold() {
+        TestServices services = TestServices.create();
+        SessionStore sessions = services.session();
+        sessions.addUserRequest("what is in src");
+        String earlier = sessions.getCurrentSessionId();
+        sessions.startNewSession();
+        assertThat(sessions.loadSessionById(earlier)).isTrue();
+        PromptBudget budget = mock(PromptBudget.class);
+        when(budget.tokens(any())).thenThrow(new IllegalStateException("no window is known"));
+
+        assertThat(ResumedContext.forSession(services.services().session(),
+                                             services.settings().getAi(), budget)).isEmpty();
     }
 }

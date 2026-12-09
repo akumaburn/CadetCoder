@@ -11,6 +11,8 @@ import java.util.HashMap;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * What the agent loop repairs on the model's behalf, and what it refuses to guess at.
@@ -95,6 +97,16 @@ public class OnlyAmistakeWithOneAnswerIsMendedTest {
     public void anActionWithNoPathToCorrectIsLeftToFail() {
         assertThat(recovery.mended(action("read"), ActionOutcome.FILE_NOT_FOUND, "x", context)).isNull();
         assertThat(recovery.mended(action("read", ""), ActionOutcome.FILE_NOT_FOUND, "x", context)).isNull();
+    }
+
+    /** A mending that breaks is no mending: the action's own failure stands. */
+    @Test
+    public void aMendingThatBreaksLeavesTheActionToFail() {
+        ChatContext breaking = mock(ChatContext.class);
+        when(breaking.getFoundFiles()).thenThrow(new IllegalStateException("the conversation is gone"));
+
+        assertThat(recovery.mended(action("read", "Parser.java"), ActionOutcome.FILE_NOT_FOUND,
+                                   "no such file", breaking)).isNull();
     }
 
     private static AIAction action(String command, String... arguments) {

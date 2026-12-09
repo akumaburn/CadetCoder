@@ -5,7 +5,6 @@ import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.util.ProjectTreeWalk;
 
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.file.FileVisitOption;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -145,10 +144,10 @@ final class GrepSearch {
                 results.put(file, read.lines());
             }
             logIfNotable(file, read.lines().size(), took);
-        } catch (IOException | UncheckedIOException e) {
-            // A decoding failure surfaces as an UncheckedIOException raised from inside the stream's
-            // terminal operation, so catching IOException alone let it escape the whole walk and
-            // discard every match found so far.
+        } catch (IOException | RuntimeException e) {
+            // One file of the walk: whatever stops it being read -- an I/O failure, a decoding
+            // failure raised from inside the stream as an UncheckedIOException, or anything else a
+            // damaged file provokes -- costs that file alone, and every match found so far is kept.
             log.logWarning("File read error", String.format("Error reading file: %s - %s", file, e));
             omissions.unsearchableFile(file);
         }

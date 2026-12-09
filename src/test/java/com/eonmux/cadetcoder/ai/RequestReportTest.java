@@ -1,12 +1,18 @@
 package com.eonmux.cadetcoder.ai;
 
 import com.eonmux.cadetcoder.ai.metrics.RequestMetrics;
+import com.eonmux.cadetcoder.ai.metrics.RequestMetricsRecorder;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.mockito.ArgumentMatchers.anyDouble;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * What a request that needed more than one attempt says about the attempts that did not answer.
@@ -57,5 +63,20 @@ public class RequestReportTest {
         RequestReport.printRetryCost(2, 1_000);
 
         assertThat(output.getAllOutput()).doesNotContain("Answered on attempt");
+    }
+
+    /**
+     * The report is printed from inside an attempt that has already answered: a line that cannot be
+     * written must not leave it, or the answered request would be taken for a failed attempt.
+     */
+    @Test
+    public void aMetricsLineThatCannotBeWrittenIsLeftOutRatherThanFailingTheRequest() {
+        RequestMetrics metrics = mock(RequestMetrics.class);
+        when(metrics.toSummaryLine(anyDouble(), anyLong()))
+                .thenThrow(new IllegalArgumentException("no such format"));
+
+        assertThatCode(() -> RequestReport.printMetrics(metrics, mock(RequestMetricsRecorder.class)))
+                .doesNotThrowAnyException();
+        assertThat(output.getAllOutput()).doesNotContain("no such format");
     }
 }

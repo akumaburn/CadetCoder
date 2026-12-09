@@ -2,6 +2,7 @@ package com.eonmux.cadetcoder.ai;
 
 import com.eonmux.cadetcoder.ai.metrics.RequestMetrics;
 import com.eonmux.cadetcoder.ai.metrics.RequestMetricsRecorder;
+import com.eonmux.cadetcoder.logging.DebugLogger;
 import com.eonmux.cadetcoder.ui.CollapsedOutput;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
 
@@ -74,9 +75,19 @@ final class RequestReport {
     /**
      * Prints one informational line, hidden with the turn's bookkeeping.
      *
+     * <p>The line is an optional part of a request that has already been answered and recorded. It
+     * is printed from inside the attempt, where anything thrown would be taken for a failed attempt
+     * and the request sent, billed and recorded again; so a line that cannot be written is logged
+     * and left out.</p>
+     *
      * @param line what to print
      */
     private static void printHidden(Supplier<String> line) {
-        CollapsedOutput.hiding(() -> OutputFormatter.printInfo(line.get()));
+        try {
+            CollapsedOutput.hiding(() -> OutputFormatter.printInfo(line.get()));
+        } catch (RuntimeException e) {
+            DebugLogger.getInstance().warn("RequestReport", "A request's report line was not printed",
+                                           e);
+        }
     }
 }

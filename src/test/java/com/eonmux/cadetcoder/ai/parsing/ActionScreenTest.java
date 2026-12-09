@@ -5,6 +5,10 @@ import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.same;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.spy;
 
 class ActionScreenTest {
 
@@ -54,6 +58,24 @@ class ActionScreenTest {
         assertThat(screened.getResult()).isEqualTo(ParsedResponse.ParseResult.SECURITY_ERROR);
         assertThat(screened.getErrors()).first().isEqualTo("All actions blocked by security policies");
         assertThat(ResponseParsingEngine.refusedActions(screened)).isTrue();
+    }
+
+    /** A screen that breaks on one action refuses that action alone, by its reason. */
+    @Test
+    void anActionTheScreenBreaksOnIsRefusedAndTheOthersAreStillScreened() {
+        SecurityValidator validator = spy(new SecurityValidator(TestServices.create().services().safeguards()));
+        ParsedAction      broken    = new ParsedAction.Builder("cat").addParameter("path", "a.txt").build();
+        doThrow(new IllegalArgumentException("the path is a list"))
+            .when(validator).validateAction(same(broken), any());
+        ActionScreen breaking = new ActionScreen(validator, DebugLogger.getInstance());
+
+        ParsedResponse kept = breaking.screened(response().addAction(broken).addAction(harmless()).build(), CONTEXT);
+        ParsedResponse none = breaking.screened(response().addAction(broken).build(), CONTEXT);
+
+        assertThat(kept.isSuccessful()).isTrue();
+        assertThat(kept.getActions()).extracting(ParsedAction::getCommand).containsExactly("ls");
+        assertThat(none.getResult()).isEqualTo(ParsedResponse.ParseResult.SECURITY_ERROR);
+        assertThat(none.getErrors()).contains("Security validation failed for 'cat': the path is a list");
     }
 
     private static ParsedResponse.Builder response() {

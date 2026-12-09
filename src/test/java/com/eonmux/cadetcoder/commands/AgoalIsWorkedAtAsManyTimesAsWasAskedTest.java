@@ -14,6 +14,11 @@ import org.junit.Before;
 import org.junit.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * What {@code loop} and {@code loopfresh} were asked for, and what each pass is told.
@@ -196,6 +201,27 @@ public class AgoalIsWorkedAtAsManyTimesAsWasAskedTest {
         } finally {
             System.clearProperty("cadet.interactive");
         }
+    }
+
+    /**
+     * A pass that fails unexpectedly is reported as the registry reports a command, and costs that
+     * pass alone: the passes after it still run.
+     */
+    @Test
+    public void aPassThatFailsUnexpectedlyIsReportedAndTheLoopGoesOn() {
+        ChatCommand chat = mock(ChatCommand.class);
+        when(chat.execute(any())).thenReturn(0)
+                                 .thenThrow(new IllegalStateException("the reply could not be read"))
+                                 .thenReturn(0);
+        LoopCommand loop = new LoopCommand(() -> chat, services.services().session(),
+                                           services.background(), services.services().failures());
+
+        int exitCode = loop.execute(new String[] {"--times=3", "make it faster"});
+
+        assertThat(exitCode).isZero();
+        verify(chat, times(3)).execute(any());
+        assertThat(output.getAllOutput()).contains("the reply could not be read")
+                                         .contains("Finished 3 passes");
     }
 
     /**

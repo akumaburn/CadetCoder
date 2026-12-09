@@ -157,6 +157,26 @@ public class TheLedgerIsTheOnlyGroundTruthTest {
                 .hasMessageContaining("line 2");
     }
 
+    /** A field of the wrong JSON type is a damaged ledger, said as one, whichever field it is. */
+    @Test
+    public void aFieldOfTheWrongTypeIsRefusedAsADamagedLedger() throws IOException {
+        Path path = workspace.newFolder("mistyped").toPath().resolve("ledger.jsonl");
+        String[] damaged = {
+            "{\"index\":0,\"episode\":0,\"flags\":\"x\",\"prev_hash\":\"" + Ledger.GENESIS + "\"}",
+            "{\"index\":0,\"episode\":0,\"ts\":5,\"prev_hash\":\"" + Ledger.GENESIS + "\"}",
+            "{\"index\":0,\"episode\":0,\"prediction_held\":\"yes\",\"prev_hash\":\""
+            + Ledger.GENESIS + "\"}"};
+
+        for (String line : damaged) {
+            Files.writeString(path, line + "\n", StandardCharsets.UTF_8);
+
+            assertThatThrownBy(() -> new Ledger(path))
+                    .as(line)
+                    .isInstanceOf(LedgerException.class)
+                    .hasMessageContaining("line 1");
+        }
+    }
+
     @Test
     public void resetsAreCountedApartFromRealActions() throws IOException {
         Ledger ledger = freshLedger();

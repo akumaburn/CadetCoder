@@ -74,7 +74,14 @@ final class SearchIndex {
      *
      * <p>The index is a derived cache of files that are all still on disk, so there is nothing to
      * preserve and no reason to ask: throwing it away and rebuilding costs one scan and is what the
-     * user would have had to do by hand.</p>
+     * user would have had to do by hand. So whatever Lucene throws on reading what an older or
+     * damaged index left is a reason to rebuild the cache, not to stop every command that
+     * searches.</p>
+     *
+     * <p>Except an index another process holds, which is not an unreadable index, and where the
+     * recovery would be a catastrophe: Lucene takes an exclusive write lock, so another CadetCoder
+     * has the index open, and discarding it would delete the segments that process is still
+     * writing into, along with the lock file itself. That index is not ours to throw away.</p>
      *
      * @return whether an unreadable index was discarded to open this one
      * @throws IOException if the index cannot be opened, or another process holds it
@@ -84,21 +91,18 @@ final class SearchIndex {
             openIndex();
             return false;
         } catch (LockObtainFailedException inUse) {
-            // NOT an unreadable index, and the recovery below would be a catastrophe here: Lucene
-            // takes an exclusive write lock, so this means another CadetCoder has the index open,
-            // and discarding it would delete the segments that process is still writing into --
-            // along with the lock file itself. The index is somebody else's; it is not ours to
-            // throw away.
             closeQuietly();
             throw new IOException(
                     "The search index at " + indexPath + " is open in another CadetCoder process. "
                     + "Close it and try again, or point this run at an index of its own with "
                     + "'config indexing.indexLocation <path>'.", inUse);
-        } catch (IOException | IllegalArgumentException | IllegalStateException first) {
+        } catch (IOException | RuntimeException first) {
             closeQuietly();
             if (!discardIndexFiles()) {
                 throw first;
             }
+            DebugLogger.getInstance().warn("SearchIndex",
+                    "The index at " + indexPath + " could not be opened and was rebuilt", first);
             openIndex();
             return true;
         }

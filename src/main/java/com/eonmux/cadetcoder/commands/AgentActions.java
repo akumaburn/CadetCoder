@@ -4,6 +4,7 @@ import com.eonmux.cadetcoder.ai.parsing.AIAction;
 import com.eonmux.cadetcoder.ai.parsing.ActionBlockParser;
 import com.eonmux.cadetcoder.ai.parsing.ParsedResponse;
 import com.eonmux.cadetcoder.ai.parsing.ParsingContext;
+import com.eonmux.cadetcoder.logging.DebugLogger;
 
 import com.eonmux.cadetcoder.util.CommandLineTokenizer;
 import java.util.ArrayList;
@@ -157,6 +158,9 @@ final class AgentActions {
      * carries the per-command argument mapping (write's verbatim payload, multiedit's edit blocks,
      * todowrite's flags), all of which the local scanner lacks entirely.</p>
      *
+     * <p>The block parser is one of the readings tried in turn over untrusted model text: when it
+     * fails on a reply, the failure is logged and the line scan reads the reply instead.</p>
+     *
      * @param response the model's reply
      * @return the first action in the block, or {@code null} if there is none to take
      */
@@ -164,6 +168,17 @@ final class AgentActions {
         if (!response.toUpperCase().contains("ACTION_START")) {
             return null;
         }
+        try {
+            return firstBlockAction(response);
+        } catch (RuntimeException e) {
+            DebugLogger.getInstance().warn("AgentActions",
+                    "The action block could not be read; the reply is scanned line by line", e);
+            return null;
+        }
+    }
+
+    /** The first action the shared block parser reads in the reply, or {@code null}. */
+    private static AgentAction firstBlockAction(String response) {
         ParsedResponse parsed = new ActionBlockParser()
                 .parse(response, new ParsingContext.Builder(response).build());
         if (parsed == null || parsed.getActions() == null || parsed.getActions().isEmpty()) {

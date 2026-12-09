@@ -126,9 +126,23 @@ public final class LSCommand extends LoggingCommandSupport implements CommandReg
         return invocation.executeOnce(args);
     }
 
+    /**
+     * Runs the listing. The command's log is closed however the listing ends, an unexpected
+     * failure on its way to the registry included.
+     */
     private int executeOnce(String[] args) {
+        startCommandLogging("ls", args);
+        int result = 1;
         try {
-            startCommandLogging("ls", args);
+            result = listedReportingFailure(args);
+            return result;
+        } finally {
+            completeCommandLogging(result);
+        }
+    }
+
+    private int listedReportingFailure(String[] args) {
+        try {
             logStep("Initializing ls command");
 
             // An empty argv is still a real invocation and is parsed like any other: it is how a
@@ -141,14 +155,14 @@ public final class LSCommand extends LoggingCommandSupport implements CommandReg
             return listed();
         } catch (IOException e) {
             FileSystemFailure.report(this, e);
-            return finished(1);
+            return 1;
         } catch (IllegalArgumentException | DirectoryIteratorException e) {
             // A path the file system cannot represent, or a directory whose listing failed while
             // it was being read.
             logErrorQuietly("execute", "LS command execution failed", e);
             OutputFormatter.printError("Error executing ls command: " + e.getMessage());
             OutputFormatter.printInfo("Usage: " + CommandUsage.render(getUsage()));
-            return finished(1);
+            return 1;
         }
     }
 
@@ -169,7 +183,7 @@ public final class LSCommand extends LoggingCommandSupport implements CommandReg
             logErrorQuietly("execute", "Command line parsing failed", e);
             OutputFormatter.printError(e.getMessage());
             OutputFormatter.printInfo("Usage: " + CommandUsage.render(getUsage()));
-            return OptionalInt.of(finished(1));
+            return OptionalInt.of(1);
         }
         if (!helpRequested) {
             return OptionalInt.empty();
@@ -178,13 +192,7 @@ public final class LSCommand extends LoggingCommandSupport implements CommandReg
         // The same text `help ls` shows. Two spellings of one command's options, reachable by two
         // routes, is one to keep in step for no gain.
         OutputFormatter.println(CommandUsage.render(getUsage()));
-        return OptionalInt.of(finished(0));
-    }
-
-    /** Closes this run's log with an exit code, and returns it. */
-    private int finished(int exitCode) {
-        completeCommandLogging(exitCode);
-        return exitCode;
+        return OptionalInt.of(0);
     }
 
     /**
@@ -207,16 +215,16 @@ public final class LSCommand extends LoggingCommandSupport implements CommandReg
         // use, so the model cannot enumerate arbitrary absolute paths outside the project root.
         ListingTarget listed = new ListingTarget(this, access);
         if (!listed.accessAllowed(path)) {
-            return finished(1);
+            return 1;
         }
         logStep("Resolving path", path);
         Optional<Path> target = listed.resolved(path);
         if (target.isEmpty()) {
-            return finished(1);
+            return 1;
         }
         addContext("targetPath", target.get().toString());
         list(target.get());
-        return finished(0);
+        return 0;
     }
 
     /** Lists a directory, flat or recursively, or shows a file on its own. */

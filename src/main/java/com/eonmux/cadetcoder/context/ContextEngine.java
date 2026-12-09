@@ -197,7 +197,10 @@ public final class ContextEngine {
             }
             index.put(file, checksum);
             return Outcome.INDEXED;
-        } catch (IOException | IllegalArgumentException unreadable) {
+        } catch (IOException | RuntimeException unreadable) {
+            // One file of the walk: whatever stops it is that file's, and the reindex goes on.
+            DebugLogger.getInstance().debug("ContextEngine",
+                    "Could not index " + file.getAbsolutePath(), unreadable);
             noteUnreadable(file);
             return Outcome.UNREADABLE;
         }
@@ -223,7 +226,7 @@ public final class ContextEngine {
     private void noteUnreadable(File file) {
         try {
             index.put(file, "");
-        } catch (IOException | IllegalArgumentException | IllegalStateException cannotEither) {
+        } catch (IOException | RuntimeException cannotEither) {
             DebugLogger.getInstance().debug(
                     "ContextEngine",
                     "Skipping unreadable file " + file.getAbsolutePath() + ": "

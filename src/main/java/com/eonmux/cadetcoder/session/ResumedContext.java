@@ -3,6 +3,7 @@ package com.eonmux.cadetcoder.session;
 import com.eonmux.cadetcoder.ai.PromptBudget;
 import com.eonmux.cadetcoder.ai.PromptSize;
 import com.eonmux.cadetcoder.config.AiConfig;
+import com.eonmux.cadetcoder.logging.DebugLogger;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -50,19 +51,29 @@ public final class ResumedContext {
      * FIRST request of a resumed run — the one that decides what to do with the user's follow-up,
      * and which would otherwise be made with no idea what was being followed up.</p>
      *
+     * <p>Restoring is a convenience: a failure to restore is logged, and the run the person asked
+     * for starts cold rather than not at all.</p>
+     *
      * @param session the run's session
      * @param ai      the AI settings, whose model sets the budget and how text is measured
      * @param budget  how many tokens a prompt may take
-     * @return entries to lead a prompt with, empty for a fresh session
+     * @return entries to lead a prompt with, empty for a fresh session or one that could not be
+     *         restored
      */
     public static List<String> forSession(Supplier<SessionStore> session,
                                           AiConfig ai, PromptBudget budget) {
-        SessionStore sessions = session.get();
-        if (!sessions.isResumed()) {
+        try {
+            SessionStore sessions = session.get();
+            if (!sessions.isResumed()) {
+                return List.of();
+            }
+            return seed(sessions.getConversationHistory(), budget.tokens(ai),
+                        PromptSize.configuredModel(ai), budget.size());
+        } catch (RuntimeException e) {
+            DebugLogger.getInstance().warn("ResumedContext",
+                    "The resumed conversation was not restored; the run starts without it", e);
             return List.of();
         }
-        return seed(sessions.getConversationHistory(), budget.tokens(ai),
-                    PromptSize.configuredModel(ai), budget.size());
     }
 
     /**

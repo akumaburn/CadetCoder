@@ -225,8 +225,10 @@ public final class CommandFactory implements CommandRegistryFactory {
     /** The loop a resumed loop of the kind runs in: one that starts afresh, or one that carries on. */
     private LoopCommand loop(String kind, Supplier<ChatCommand> chats) {
         return ResumePoint.LOOPFRESH.equals(kind)
-               ? new LoopFreshCommand(chats, services.session(), services.background())
-               : new LoopCommand(chats, services.session(), services.background());
+               ? new LoopFreshCommand(chats, services.session(), services.background(),
+                                      services.failures())
+               : new LoopCommand(chats, services.session(), services.background(),
+                                 services.failures());
     }
 
     private List<Command> readingAndWritingFiles() {

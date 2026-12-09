@@ -1,9 +1,13 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.ai.parsing.ActionBlockParser;
 import org.junit.Test;
-
+import org.mockito.MockedConstruction;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mockConstruction;
+import static org.mockito.Mockito.when;
 
 /**
  * The agent loop must be able to run the commands it is offered.
@@ -128,5 +132,18 @@ public class AgentActionParsingTest {
                 .as("the first word of a sentence must not become a command")
                 .isNull();
         assertThat(parse(null)).isNull();
+    }
+
+    /** A block the shared parser fails on is still read, by the line scan, rather than lost. */
+    @Test
+    public void aBlockTheParserFailsOnIsReadLineByLine() {
+        try (MockedConstruction<ActionBlockParser> parsers = mockConstruction(ActionBlockParser.class,
+                (parser, context) -> when(parser.parse(any(), any()))
+                        .thenThrow(new IllegalStateException("the block has no end")))) {
+            AgentAction action = parse("ACTION_START\nCOMMAND: ls\nARGS: src\nACTION_END");
+
+            assertThat(commandOf(action)).isEqualTo("ls");
+            assertThat(argsOf(action)).containsExactly("src");
+        }
     }
 }

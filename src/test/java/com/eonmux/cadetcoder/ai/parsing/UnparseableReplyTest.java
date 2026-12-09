@@ -39,21 +39,22 @@ class UnparseableReplyTest {
     }
 
     @Test
-    void anUnexpectedFailureIsReportedByItsTypeAndMessage() {
+    void anUnexpectedFailureIsReportedByItsReasonAndNotItsType() {
         RuntimeException failure = new IllegalArgumentException("bad", new IllegalStateException("inner"));
 
         ParsedResponse report = UnparseableReply.failedUnexpectedly("text", System.currentTimeMillis(), failure);
 
         assertThat(report.getResult()).isEqualTo(ParsedResponse.ParseResult.FORMAT_ERROR);
-        assertThat(report.getErrors()).first().isEqualTo("Parsing failed unexpectedly: IllegalArgumentException: bad");
+        assertThat(report.getErrors()).first().isEqualTo("Parsing failed unexpectedly: bad");
     }
 
     @Test
-    void aFailureWithoutAMessageIsNamedByItsType() {
+    void aFailureWithoutAMessageIsAnInternalErrorAndNotItsType() {
         ParsedResponse report = UnparseableReply.failedUnexpectedly("text", System.currentTimeMillis(),
                                                                     new IllegalStateException());
 
-        assertThat(report.getErrors()).first().isEqualTo("Parsing failed unexpectedly: IllegalStateException");
+        assertThat(report.getErrors()).first()
+                .isEqualTo("Parsing failed unexpectedly: an internal error that gave no reason");
     }
 
     private record StubStrategy(String name, boolean handles) implements ParsingStrategy {

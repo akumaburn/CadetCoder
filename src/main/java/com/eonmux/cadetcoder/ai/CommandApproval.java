@@ -2,11 +2,15 @@ package com.eonmux.cadetcoder.ai;
 
 import com.eonmux.cadetcoder.agents.WorkerPool;
 import com.eonmux.cadetcoder.config.PermissionMode;
+import com.eonmux.cadetcoder.logging.DebugLogger;
 import com.eonmux.cadetcoder.security.PermissionModes;
 import com.eonmux.cadetcoder.security.SecurityValidator;
 import com.eonmux.cadetcoder.ui.OutputCapture;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.ui.OutputRouter;
+import com.eonmux.cadetcoder.util.FailureReason;
+
+import java.io.IOError;
 
 
 /**
@@ -188,23 +192,36 @@ public final class CommandApproval {
      * <p>For an act that only the person may approve, such as a force push, whatever the
      * permission mode is.</p>
      *
+     * <p>Fails closed: a question that cannot be put or answered -- a console that cannot be read,
+     * a shell that stopped while asking -- has not been answered yes. It is logged, the person is
+     * told, and the answer is no.</p>
+     *
      * @param warning  what to say first, or {@code null}
      * @param subject  what the question is about, printed with it
      * @param question the question
-     * @return whether the person said yes; {@code false} when nobody can be asked
+     * @return whether the person said yes; {@code false} when nobody can be asked or the question
+     *         could not be put
      */
     public static boolean askThePerson(String warning, String subject, String question) {
-        if (!aPersonCanBeAsked()) {
+        try {
+            if (!aPersonCanBeAsked()) {
+                return false;
+            }
+            return OutputCapture.outsideCapture(() -> {
+                if (warning != null) {
+                    OutputFormatter.printWarning(warning);
+                }
+                // The subject is named here rather than left to the caller: the caller's own header
+                // went into the step's capture, so on screen the question would have no subject.
+                OutputFormatter.printInfo(subject == null ? "" : subject.strip());
+                return OutputRouter.getInstance().getConfirmation(question);
+            });
+        } catch (RuntimeException | IOError unasked) {
+            DebugLogger.getInstance().warn("CommandApproval", "A question could not be put to the person",
+                                           unasked);
+            OutputFormatter.printWarning("The question could not be put to you ("
+                                         + FailureReason.of(unasked) + "), so the answer is no.");
             return false;
         }
-        return OutputCapture.outsideCapture(() -> {
-            if (warning != null) {
-                OutputFormatter.printWarning(warning);
-            }
-            // The subject is named here rather than left to the caller: the caller's own header
-            // went into the step's capture, so on screen the question would have no subject.
-            OutputFormatter.printInfo(subject == null ? "" : subject.strip());
-            return OutputRouter.getInstance().getConfirmation(question);
-        });
     }
 }

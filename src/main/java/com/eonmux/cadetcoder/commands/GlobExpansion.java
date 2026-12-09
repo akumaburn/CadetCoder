@@ -3,7 +3,6 @@ package com.eonmux.cadetcoder.commands;
 import com.eonmux.cadetcoder.logging.ObservabilityLogger;
 
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -94,10 +93,11 @@ record GlobExpansion(List<String> resolved, List<String> unmatched) {
                 walk.filter(Files::isRegularFile).map(spelled).filter(matcher::matches)
                     .forEach(candidate -> matches.add(candidate.toString()));
             }
-        } catch (IOException | UncheckedIOException | IllegalArgumentException e) {
-            // A bad pattern or an unreadable directory yields the matches found so far; the caller
-            // reports an argument that matched nothing rather than aborting the whole batch.
-            LOG.debug("multiread", "Glob expansion failed for '" + pattern + "': " + e.getMessage());
+        } catch (IOException | RuntimeException e) {
+            // One argument of the batch: a bad pattern, an unreadable directory, or anything else
+            // that stops the expansion yields the matches found so far; the caller reports an
+            // argument that matched nothing rather than aborting the whole batch.
+            LOG.debug("multiread", "Glob expansion failed for '" + pattern + "': " + e);
         }
         matches.sort(String::compareTo);
         return matches;

@@ -2,9 +2,9 @@ package com.eonmux.cadetcoder.ai;
 
 import com.eonmux.cadetcoder.ai.request.PromptData;
 import com.eonmux.cadetcoder.logging.DebugLogger;
-import com.eonmux.cadetcoder.net.LLMException;
 import com.eonmux.cadetcoder.security.SecurityValidator;
 import com.eonmux.cadetcoder.ui.OutputCapture;
+import com.eonmux.cadetcoder.util.FailureReason;
 
 import java.util.Locale;
 import java.util.Objects;
@@ -93,6 +93,10 @@ public final class SafetyCheck {
     /**
      * Asks the model whether one command may run.
      *
+     * <p>A gate that fails closed: whatever stops the check being completed -- the request, the
+     * prompt built for it, or the scripts read into that prompt -- is logged and becomes a denial,
+     * which is then put to the person like any other.</p>
+     *
      * @param command     the command line as it will be run
      * @param description what the command is for, as the caller stated it; may be {@code null}
      * @param concern     what the static screens could not settle; may be {@code null}
@@ -110,10 +114,11 @@ public final class SafetyCheck {
             // reason: a verdict about one command is not a turn of the conversation it screened.
             reply = OutputCapture.outsideCapture(() -> completions.completeUnrecorded(
                     new PromptData(SYSTEM_PROMPT, userPrompt(command, description, concern))));
-        } catch (LLMException | IllegalStateException failed) {
-            DebugLogger.getInstance().warn("CommandApproval",
-                    "The safety check could not be completed: " + failed.getMessage());
-            return CommandApproval.Decision.deny("the safety check could not be completed: " + failed.getMessage());
+        } catch (RuntimeException failed) {
+            DebugLogger.getInstance().warn("SafetyCheck", "The safety check could not be completed",
+                                           failed);
+            return CommandApproval.Decision.deny("the safety check could not be completed: "
+                                                 + FailureReason.of(failed));
         }
         return read(reply);
     }

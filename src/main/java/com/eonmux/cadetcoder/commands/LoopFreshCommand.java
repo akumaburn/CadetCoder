@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.error.FailureReporter;
 import com.eonmux.cadetcoder.jobs.BackgroundWork;
 import com.eonmux.cadetcoder.session.SessionStore;
 import picocli.CommandLine.Command;
@@ -31,10 +32,11 @@ public final class LoopFreshCommand extends LoopCommand {
      *                   that holds this command
      * @param sessions   the run's session, which an interrupted loop saves where it stopped into
      * @param background the session's jobs and timers, which that point records
+     * @param failures   reports a pass that failed unexpectedly, as the registry reports a command
      */
     public LoopFreshCommand(Supplier<ChatCommand> chats, Supplier<SessionStore> sessions,
-                            BackgroundWork background) {
-        super(chats, sessions, background);
+                            BackgroundWork background, FailureReporter failures) {
+        super(chats, sessions, background, failures);
     }
 
     @Override

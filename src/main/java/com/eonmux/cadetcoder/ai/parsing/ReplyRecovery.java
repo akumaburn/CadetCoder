@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
 import com.eonmux.cadetcoder.logging.DebugLogger;
+import com.eonmux.cadetcoder.util.FailureReason;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -43,15 +44,26 @@ public final class ReplyRecovery {
             new StructureInferenceStrategy(),
             new FallbackPatternStrategy());
 
+    private final List<RecoveryStrategy> strategies;
     private final DebugLogger debugLogger;
     private final Map<String, Integer> errorPatterns = new ConcurrentHashMap<>();
     private final Map<String, String> successfulRecoveries = new ConcurrentHashMap<>();
 
     /** A manager that has learnt nothing yet. */
     public ReplyRecovery() {
+        this(RECOVERY_STRATEGIES);
+    }
+
+    /**
+     * A manager that has learnt nothing yet, recovering with the strategies given.
+     *
+     * @param strategies the strategies, in order of preference
+     */
+    ReplyRecovery(List<RecoveryStrategy> strategies) {
+        this.strategies  = List.copyOf(strategies);
         this.debugLogger = DebugLogger.getInstance();
         debugLogger.debug("ReplyRecovery",
-            "Initialized with " + RECOVERY_STRATEGIES.size() + " recovery strategies");
+            "Initialized with " + this.strategies.size() + " recovery strategies");
     }
 
     /**
@@ -78,8 +90,8 @@ public final class ReplyRecovery {
 
         String response = originalResponse == null ? "" : originalResponse;
         String error    = originalError == null ? "" : originalError;
-        for (RecoveryStrategy strategy : RECOVERY_STRATEGIES) {
-            RecoveryResult result = strategy.recover(response, context, error);
+        for (RecoveryStrategy strategy : strategies) {
+            RecoveryResult result = tried(strategy, response, context, error);
             if (result.isSuccess()) {
                 debugLogger.info("ReplyRecovery",
                     "Recovery produced a candidate using: " + strategy.getStrategyName());
@@ -88,6 +100,24 @@ public final class ReplyRecovery {
         }
         debugLogger.warn("ReplyRecovery", "All recovery strategies failed");
         return RecoveryResult.failure("All recovery strategies failed");
+    }
+
+    /**
+     * One strategy's attempt at the reply.
+     *
+     * <p>Each strategy reads untrusted model text on its own: one that fails is logged with its
+     * name and counts as having nothing to offer, and the next strategy is tried.</p>
+     */
+    private RecoveryResult tried(RecoveryStrategy strategy, String response, ParsingContext context,
+                                 String error) {
+        try {
+            return strategy.recover(response, context, error);
+        } catch (RuntimeException e) {
+            debugLogger.warn("ReplyRecovery",
+                "Recovery strategy '" + strategy.getStrategyName() + "' failed", e);
+            return RecoveryResult.failure("Recovery strategy '" + strategy.getStrategyName()
+                                          + "' failed: " + FailureReason.of(e));
+        }
     }
 
     private void trackErrorPattern(String error) {
@@ -167,7 +197,7 @@ public final class ReplyRecovery {
     }
 
     /** One way of turning a failed reply into something the JSON parser can read. */
-    private interface RecoveryStrategy {
+    interface RecoveryStrategy {
 
         /**
          * @param response the reply, never {@code null}

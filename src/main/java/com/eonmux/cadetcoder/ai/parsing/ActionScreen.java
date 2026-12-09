@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
 import com.eonmux.cadetcoder.logging.DebugLogger;
+import com.eonmux.cadetcoder.util.FailureReason;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -67,8 +68,24 @@ final class ActionScreen {
             .build();
     }
 
+    /**
+     * Screens one action of the reply.
+     *
+     * <p>Each action is screened on its own, and its parameters are untrusted model text: a screen
+     * that fails on one of them refuses that action alone, and the others in the reply are still
+     * screened and kept when they pass.</p>
+     */
     private void screen(ParsedAction action, ParsingContext context, Verdicts verdicts) {
-        SecurityValidator.ValidationResult validation = securityValidator.validateAction(action, context);
+        SecurityValidator.ValidationResult validation;
+        try {
+            validation = securityValidator.validateAction(action, context);
+        } catch (RuntimeException e) {
+            debugLogger.error("SecurityValidator", "Security validation failed for '"
+                              + action.getCommand() + "'", e);
+            verdicts.violations.add("Security validation failed for '" + action.getCommand() + "': "
+                                    + FailureReason.of(e));
+            return;
+        }
         if (validation.isValid()) {
             verdicts.passed.add(action);
         } else {

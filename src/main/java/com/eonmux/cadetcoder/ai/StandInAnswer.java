@@ -2,12 +2,12 @@ package com.eonmux.cadetcoder.ai;
 
 import com.eonmux.cadetcoder.ai.request.PromptData;
 import com.eonmux.cadetcoder.logging.DebugLogger;
-import com.eonmux.cadetcoder.net.LLMException;
 import com.eonmux.cadetcoder.security.PermissionModes;
 import com.eonmux.cadetcoder.ui.ConfirmationStandIn;
 import com.eonmux.cadetcoder.ui.InteractivePrompts;
 import com.eonmux.cadetcoder.ui.OutputCapture;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
+import com.eonmux.cadetcoder.util.FailureReason;
 
 import java.util.Locale;
 import java.util.Objects;
@@ -164,11 +164,12 @@ public final class StandInAnswer implements ConfirmationStandIn {
             // needed it.
             reply = OutputCapture.outsideCapture(() -> completions.completeUnrecorded(
                     new PromptData(SYSTEM_PROMPT, userPrompt(question, context, kind))));
-        } catch (LLMException | IllegalStateException failed) {
-            DebugLogger.getInstance().warn("StandInAnswer",
-                    "The model could not be asked: " + failed.getMessage());
+        } catch (RuntimeException failed) {
+            // Fails closed: whatever stops the model being asked leaves no answer, and a
+            // confirmation without one goes to the person.
+            DebugLogger.getInstance().warn("StandInAnswer", "The model could not be asked", failed);
             OutputFormatter.printWarning("The model could not be asked to answer for you ("
-                                         + failed.getMessage() + ").");
+                                         + FailureReason.of(failed) + ").");
             return Optional.empty();
         }
         Optional<Answer> answer = StandInReply.read(reply, kind);
