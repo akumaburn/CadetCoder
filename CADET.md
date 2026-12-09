@@ -19,7 +19,7 @@ whose models do not all answer on one wire protocol chooses per model through
 `ModelWire`.
 
 Build with Maven. The entry point is `com.eonmux.cadetcoder.Main`. The artifact
-is `target/CadetCoder-1.6-SNAPSHOT.jar`.
+is `target/CadetCoder-1.6.1-SNAPSHOT.jar`.
 
 ## Architecture
 
