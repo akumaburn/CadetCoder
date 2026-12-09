@@ -28,11 +28,11 @@ public class SessionLogRedactionTest {
 
     @Test
     public void aCredentialHeaderIsRemovedWhateverItsValueLooksLike() {
-        Map<String, String> metadata = SessionLogger.responseMetadata(
+        Map<String, String> metadata = new LoggedModelResponse(
                 "gpt-4", "{}", 12L, 401,
                 headers("Authorization", "Bearer nothing-shaped-like-a-key",
                         "Set-Cookie", "session=abcdefghijklmnop; Path=/",
-                        "X-Api-Key", "0123456789"));
+                        "X-Api-Key", "0123456789")).metadata();
 
         assertThat(metadata.get("header_authorization")).doesNotContain("nothing-shaped-like-a-key");
         assertThat(metadata.get("header_set-cookie")).doesNotContain("abcdefghijklmnop");
@@ -41,9 +41,8 @@ public class SessionLogRedactionTest {
 
     @Test
     public void anOrdinaryHeaderIsKeptSoTheLogStaysUseful() {
-        Map<String, String> metadata = SessionLogger.responseMetadata(
-                "gpt-4", "{}", 12L, 200,
-                headers("Content-Type", "application/json", "X-Request-Id", "req_12345"));
+        Map<String, String> metadata = new LoggedModelResponse("gpt-4", "{}", 12L, 200,
+                headers("Content-Type", "application/json", "X-Request-Id", "req_12345")).metadata();
 
         assertThat(metadata.get("header_content-type")).isEqualTo("application/json");
         assertThat(metadata.get("header_x-request-id")).isEqualTo("req_12345");
@@ -51,10 +50,9 @@ public class SessionLogRedactionTest {
 
     @Test
     public void aKeyQuotedBackInAnErrorBodyIsRemoved() {
-        Map<String, String> metadata = SessionLogger.responseMetadata(
-                "gpt-4",
+        Map<String, String> metadata = new LoggedModelResponse("gpt-4",
                 "{\"error\":{\"message\":\"Incorrect API key provided: sk-abcdef0123456789\"}}",
-                12L, 401, null);
+                12L, 401, null).metadata();
 
         assertThat(metadata.get("fullResponse")).doesNotContain("abcdef0123456789");
     }
@@ -64,14 +62,14 @@ public class SessionLogRedactionTest {
     public void theRecordedSizeDescribesWhatArrivedNotWhatWasKept() {
         String body = "{\"error\":\"key sk-abcdef0123456789 is invalid\"}";
 
-        Map<String, String> metadata = SessionLogger.responseMetadata("gpt-4", body, 1L, 401, null);
+        Map<String, String> metadata = new LoggedModelResponse("gpt-4", body, 1L, 401, null).metadata();
 
         assertThat(metadata.get("responseSize")).isEqualTo(String.valueOf(body.length()));
     }
 
     @Test
     public void aResponseWithNoBodyOrHeadersIsStillRecorded() {
-        Map<String, String> metadata = SessionLogger.responseMetadata("gpt-4", null, 1L, 500, null);
+        Map<String, String> metadata = new LoggedModelResponse("gpt-4", null, 1L, 500, null).metadata();
 
         assertThat(metadata.get("statusCode")).isEqualTo("500");
         assertThat(metadata.get("responseSize")).isEqualTo("0");

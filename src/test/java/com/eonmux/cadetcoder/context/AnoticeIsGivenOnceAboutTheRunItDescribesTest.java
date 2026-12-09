@@ -1,20 +1,17 @@
 package com.eonmux.cadetcoder.context;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.IndexingConfig;
+import com.eonmux.cadetcoder.testing.TestServices;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.mockito.MockedStatic;
 
 import java.lang.reflect.Field;
 import java.nio.file.Path;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * "The index had to be rebuilt" is said about the run that rebuilt it, once.
@@ -29,24 +26,20 @@ class AnoticeIsGivenOnceAboutTheRunItDescribesTest {
     @TempDir
     Path directory;
 
+    private final OpenedEngines engines = new OpenedEngines();
+
     @AfterEach
     void tearDown() {
-        ContextEngine.resetInstance();
+        engines.close();
     }
 
     private ContextEngine anEngine() throws Exception {
-        ConfigManager                manager  = mock(ConfigManager.class);
-        Configuration                config   = new Configuration();
-        Configuration.IndexingConfig indexing = new Configuration.IndexingConfig();
+        Configuration config = TestServices.create(directory.resolve("home")).settings();
+        IndexingConfig indexing = config.getIndexing();
         indexing.setEnabled(false);
         indexing.setIndexLocation(directory.resolve("index").toString());
-        config.setIndexing(indexing);
-        when(manager.getConfig()).thenReturn(config);
 
-        try (MockedStatic<ConfigManager> configured = mockStatic(ConfigManager.class)) {
-            configured.when(ConfigManager::getInstance).thenReturn(manager);
-            return ContextEngine.getInstance();
-        }
+        return engines.open(config);
     }
 
     private static void sayItWasRebuilt(ContextEngine engine) throws Exception {

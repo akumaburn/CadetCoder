@@ -1,22 +1,31 @@
 package com.eonmux.cadetcoder.ai;
 
-import com.eonmux.cadetcoder.net.BoundedHttp;
-import com.eonmux.cadetcoder.OutputFormatter;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.ai.templates.ChatTemplateRegistry;
+import com.eonmux.cadetcoder.config.AiConfig;
+import com.eonmux.cadetcoder.config.UiConfig;
 import com.eonmux.cadetcoder.logging.CadetLogger;
+import com.eonmux.cadetcoder.net.BackendLink;
+import com.eonmux.cadetcoder.net.BoundedHttp;
 import com.eonmux.cadetcoder.net.HttpRequests;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.http.*;
 import java.time.Duration;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * AI client implementation using local Llama.cpp
+ * AI client implementation using local Llama.cpp.
+ *
+ * <p>Thread-safe once constructed: the endpoint is chosen during construction and not changed
+ * afterwards, and availability is an atomic flag.</p>
  */
-public class LocalAIClient implements AIClient {
+public final class LocalAIClient implements AIClient {
 
     /**
      * The catalogue id this client asks about its model.
@@ -27,79 +36,68 @@ public class LocalAIClient implements AIClient {
      */
     private static final String LOCAL_PROVIDER_ID = "local";
 
-    private static       CadetLogger                                  logger;
+    /** Where the local server is looked for when nothing is configured. */
+    private static final String DEFAULT_ENDPOINT = "http://localhost:8012";
+
+    private static final CadetLogger LOGGER = CadetLogger.getLogger(LocalAIClient.class);
+
     private final        AtomicBoolean                                initialized        = new AtomicBoolean(false);
     private final        AtomicBoolean                                available          = new AtomicBoolean(false);
     private              String                                       modelName;
     private              String                                       apiEndpoint;
     private              com.eonmux.cadetcoder.net.LlamaServerBackend backend;
 
-    public LocalAIClient() {
-        // Initialize the logger lazily to avoid issues during testing
-        try {
-            if (logger == null) {
-                logger = CadetLogger.getLogger(LocalAIClient.class);
-            }
-        } catch (Exception e) {
-            // Logger initialization might fail in tests
-        }
+    /** The AI settings, whose temperature a request that names none is sent with. */
+    private final AiConfig ai;
+    /** The interface settings, whose verbosity says whether requests are traced in full. */
+    private final UiConfig ui;
+    /** The chat templates a traced request is shown formatted in. */
+    private final ChatTemplateRegistry   templates;
+    /** Which images the local server can be sent. */
+    private final ImageChannel           images;
+    /** What the server is probed and asked on, and the time the backend reads. */
+    private final BackendLink            link;
 
-        Configuration config = ConfigManager.getInstance().getConfig();
-        this.modelName = config.getAi().getModel();
-        initializeModel();
+    /**
+     * @param ai        the AI settings: the local endpoint and model, and the temperature
+     * @param ui        the interface settings, whose verbosity says whether requests are traced
+     *                  in full
+     * @param shaping   the chat templates a traced request is shown formatted in, and which
+     *                  images the local server can be sent
+     * @param link      what the server is probed and asked on, and the time the backend reads
+     */
+    public LocalAIClient(AiConfig ai, UiConfig ui, RequestShaping shaping, BackendLink link) {
+        this.ai        = ai;
+        this.ui        = ui;
+        this.templates = shaping.templates();
+        this.images    = shaping.images();
+        this.link      = Objects.requireNonNull(link, "link");
+        this.modelName = ai.getModel();
+        initializeModel(ai);
     }
 
-    private void initializeModel() {
-        try {
-            // Get configuration
-            Configuration          config   = ConfigManager.getInstance().getConfig();
-            Configuration.AiConfig aiConfig = config.getAi();
-
-            if (aiConfig == null) {
-                throw new IllegalStateException("AI configuration not available");
-            }
-
-            // Initialize local model settings
-            String modelPath = aiConfig.getLocalEndpoint();
-            if (modelPath == null || modelPath.isEmpty()) {
-                modelPath = "http://localhost:8012";
-            }
-
-            this.apiEndpoint = modelPath;
-            this.modelName   = aiConfig.localModel;
-            if (this.modelName == null) {
-                // Fallback to model from getModel() if localModel is null
-                this.modelName = config.getAi().getModel();
-            }
-            backend = new com.eonmux.cadetcoder.net.LlamaServerBackend(modelName, apiEndpoint);
-
-            // Check if llama-server is actually running
-            if (checkLlamaServerAvailability()) {
-                OutputFormatter.printSuccess("Connected to local llama-server endpoint: " + modelPath);
-                if (logger != null) {
-                    logger.info("Successfully connected to local llama-server at: " + modelPath);
-                }
-                initialized.set(true);
-                available.set(true);
-            } else {
-                // Not on the terminal. A local endpoint that is not running is the ordinary case
-                // for anyone using a hosted provider, and warning about it on every start told them
-                // about a fallback path they never chose. The client that does answer announces
-                // itself; if none does, selectActiveClient says so once, and says what to do.
-                if (logger != null) {
-                    logger.warnToFile("Local llama-server not available at: " + modelPath);
-                }
-                initialized.set(true);
-                available.set(false);
-            }
-        } catch (Exception e) {
-            OutputFormatter.printError("Failed to initialize local AI model: " + e.getMessage());
-            if (logger != null) {
-                logger.error("Failed to initialize local AI model", e);
-            }
-            initialized.set(true);
-            available.set(false);
+    private void initializeModel(AiConfig aiConfig) {
+        String modelPath = aiConfig.getLocalEndpoint();
+        if (modelPath == null || modelPath.isEmpty()) {
+            modelPath = DEFAULT_ENDPOINT;
         }
+        this.apiEndpoint = modelPath;
+        this.modelName   = aiConfig.getLocalModel() != null ? aiConfig.getLocalModel() : aiConfig.getModel();
+        backend = new com.eonmux.cadetcoder.net.LlamaServerBackend(modelName, apiEndpoint, link);
+
+        boolean reachable = checkLlamaServerAvailability();
+        if (reachable) {
+            OutputFormatter.printSuccess("Connected to local llama-server endpoint: " + modelPath);
+            LOGGER.info("Successfully connected to local llama-server at: " + modelPath);
+        } else {
+            // Not on the terminal. A local endpoint that is not running is the ordinary case
+            // for anyone using a hosted provider, and warning about it on every start told them
+            // about a fallback path they never chose. The client that does answer announces
+            // itself; if none does, the next request says so once, and says what to do.
+            LOGGER.warnToFile("Local llama-server not available at: " + modelPath);
+        }
+        initialized.set(true);
+        available.set(reachable);
     }
 
     /**
@@ -110,88 +108,93 @@ public class LocalAIClient implements AIClient {
      */
     private static final int PROBE_DEADLINE_SECONDS = 15;
 
+    /**
+     * Whether llama-server is actually running: its health endpoint answers, or failing that, its
+     * models endpoint does.
+     *
+     * @return whether the server answered
+     */
     private boolean checkLlamaServerAvailability() {
         try {
-            HttpClient httpClient = HttpClient.newBuilder()
-                                              .connectTimeout(Duration.ofSeconds(5))
-                                              .build();
-
-            // Try the health endpoint first
-            HttpRequest healthRequest = HttpRequests.to(URI.create(apiEndpoint + "/health"))
-                                                   .timeout(Duration.ofSeconds(5))
-                                                   .GET()
-                                                   .build();
-
-            try {
-                HttpResponse<String> healthResponse =
-                        BoundedHttp.send(httpClient, healthRequest, PROBE_DEADLINE_SECONDS);
-                if (healthResponse.statusCode() == 200) {
-                    return true;
-                }
-            } catch (Exception ignored) {
-                // Health endpoint might not exist, try models endpoint
-            }
-
-            // Try the models endpoint as a fallback
-            HttpRequest modelsRequest = HttpRequests.to(URI.create(apiEndpoint + "/v1/models"))
-                                                   .timeout(Duration.ofSeconds(5))
-                                                   .GET()
-                                                   .build();
-
-            HttpResponse<String> modelsResponse =
-                    BoundedHttp.send(httpClient, modelsRequest, PROBE_DEADLINE_SECONDS);
-            return modelsResponse.statusCode() == 200;
-
-        } catch (Exception e) {
-            // Connection failed
+            return healthAnswers() || answersOk("/v1/models");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (IOException | UncheckedIOException | IllegalArgumentException unreachable) {
             return false;
         }
     }
 
+    /**
+     * Asks the health endpoint, which a server can lack: a failure here means "ask the models
+     * endpoint instead", not "unreachable".
+     */
+    private boolean healthAnswers() throws InterruptedException {
+        try {
+            return answersOk("/health");
+        } catch (IOException noHealthEndpoint) {
+            return false;
+        }
+    }
+
+    private boolean answersOk(String path) throws IOException, InterruptedException {
+        HttpRequest request = HttpRequests.to(URI.create(apiEndpoint + path))
+                                          .timeout(Duration.ofSeconds(5))
+                                          .GET()
+                                          .build();
+        return BoundedHttp.send(link.client(), request, PROBE_DEADLINE_SECONDS).statusCode() == 200;
+    }
+
     @Override
-    public String complete(PromptData promptData, Map<String, Object> parameters) throws Exception {
+    public String complete(PromptData promptData, Map<String, Object> parameters) {
         if (!isAvailable()) {
             throw new IllegalStateException("Local AI model is not available");
         }
 
         long startTime = System.currentTimeMillis();
-
-        // Get temperature from parameters or config
-        double temperature = parameters.containsKey("temperature") ?
-                             ((Number) parameters.get("temperature")).doubleValue() :
-                             ConfigManager.getInstance().getConfig().getAi().getTemperature();
-
-        // Log AI request
-        if (logger != null) {
-            logger.info("Sending request to local AI model: " + modelName);
-            logger.debug("Request temperature: " + temperature);
-        }
-
-        if (ConfigManager.getInstance().getConfig().getUi().getVerbosityLevel() ==
-            Configuration.UiConfig.VERBOSITY.VERBOSE.ordinal()) {
-            OutputFormatter.printInfo("HTTP Request to local LLM:" +
-                                      "\n\n Prompt: " +
-                                      promptData.toString() +
-                                      "\n\n Parameters=" +
-                                      parameters);
-        }
+        traceRequest(promptData, parameters);
 
         // llama-server carries an image; whether the loaded model reads one is the server's
         // business, and a local model is in no catalogue, so this lets the request through. See
         // ImageChannel.
         String response = backend.complete(fit(promptData), parameters);
 
-        long duration = System.currentTimeMillis() - startTime;
-        if (logger != null) {
-            logger.info("Received response from local AI model in " + duration + "ms");
-            logger.debug("Response length: " + response.length() + " characters");
-        }
+        traceResponse(response, System.currentTimeMillis() - startTime);
+        return response;
+    }
 
-        if (ConfigManager.getInstance().getConfig().getUi().getVerbosityLevel() ==
-            Configuration.UiConfig.VERBOSITY.VERBOSE.ordinal()) {
+    /**
+     * Logs which model is asked, and at what temperature: the one asked for, else the configured;
+     * prints the whole request when tracing is asked for.
+     */
+    private void traceRequest(PromptData promptData, Map<String, Object> parameters) {
+        double temperature = parameters.containsKey("temperature") ?
+                             ((Number) parameters.get("temperature")).doubleValue() :
+                             ai.getTemperature();
+        LOGGER.info("Sending request to local AI model: " + modelName);
+        LOGGER.debug("Request temperature: " + temperature);
+        if (isVerbose()) {
+            OutputFormatter.printInfo("HTTP Request to local LLM:" +
+                                      "\n\n Prompt: " +
+                                      promptData.formattedWith(templates, ai.getChatTemplate()) +
+                                      "\n\n Parameters=" +
+                                      parameters);
+        }
+    }
+
+    /** Logs how long the answer took and how long it is; prints it when tracing is asked for. */
+    private void traceResponse(String response, long durationMillis) {
+        LOGGER.info("Received response from local AI model in " + durationMillis + "ms");
+        LOGGER.debug("Response length: " + response.length() + " characters");
+        if (isVerbose()) {
             OutputFormatter.printInfo("HTTP Response from local LLM: " + response);
         }
-        return response;
+    }
+
+    /** Whether the user asked for full request/response tracing. */
+    private boolean isVerbose() {
+        return ui.getVerbosityLevel()
+               == UiConfig.VERBOSITY.VERBOSE.ordinal();
     }
 
     @Override
@@ -206,7 +209,7 @@ public class LocalAIClient implements AIClient {
      * @return the request, with anything this wire cannot carry removed
      */
     private PromptData fit(PromptData promptData) {
-        return ImageChannel.fit(promptData, backend, LOCAL_PROVIDER_ID, modelName);
+        return images.fit(promptData, backend, LOCAL_PROVIDER_ID, modelName);
     }
 
     @Override

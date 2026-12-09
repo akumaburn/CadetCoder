@@ -1,9 +1,14 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.OutputFormatter;
+import com.eonmux.cadetcoder.ai.parsing.AIAction;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
+import com.eonmux.cadetcoder.util.ProjectTreeWalk;
 
+import java.io.IOException;
+import java.nio.file.DirectoryIteratorException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Map;
@@ -20,11 +25,14 @@ import java.util.Map;
  *
  * <h2>Why this is not the same rule as {@code util.PlaceholderPath}</h2>
  *
- * <p>That one answers a different question for a different caller: whether the DIRECTORY a person
- * typed at {@code ls} or {@code grep} is a stand-in, where a bare {@code src} counts and the answer
- * is a directory this project has. This one is about a FILE argument in a model's action, where a
- * bare {@code Foo.java} counts and the answer comes from what this conversation has already seen.
- * Both are deliberate, and neither should be widened into the other.</p>
+ * <p>That one serves a command, which may be typed by a person: its shapes are the few no project
+ * path has, and its answer is whatever the project tree holds. This one reads only a model's
+ * action before it is dispatched, so it also takes the vaguer shapes a model writes when it is
+ * describing a project rather than naming this one ({@code your/project/}, {@code /sample/}), and
+ * its answer comes first from what this conversation has already seen. Widening the command's rule
+ * to these shapes would redirect paths a person typed on purpose.</p>
+ *
+ * <p>Not thread-safe: it belongs to one conversation, whose actions run one at a time.</p>
  */
 final class ActionPaths {
 
@@ -33,11 +41,13 @@ final class ActionPaths {
     private final FilenameSimilarity    names;
 
     /**
-     * @param log where to record what was substituted, tracked, or could not be found
+     * @param log      where to record what was substituted, tracked, or could not be found
+     * @param treeWalk what a search of the project for a misplaced file skips
+     * @param found    what earlier searches of the run found, which this one adds to
      */
-    ActionPaths(LoggingCommandSupport log) {
+    ActionPaths(LoggingCommandSupport log, ProjectTreeWalk treeWalk, FileSearchMemory found) {
         this.log    = log;
-        this.search = new ProjectFileSearch(log);
+        this.search = new ProjectFileSearch(log, treeWalk, found);
         this.names  = new FilenameSimilarity(log);
     }
 
@@ -49,140 +59,140 @@ final class ActionPaths {
      *
      * <h2>Why only the path argument</h2>
      *
-     * <p>This walked every argument of every action, and "looks like a stand-in path" is a question
-     * worth asking only of something that is supposed to BE a path. {@code grep}'s first argument is
-     * a search pattern and {@code bash}'s is an entire command line, so
-     * {@code bash "ls src/main/java/com/example/"} was rewritten to {@code bash "example"} and that
-     * is what ran. For a shell command the rewrite also happened before the shell policy saw it, so
-     * what was screened and executed was not what the model proposed -- the thing
-     * {@code ActionRun.screenedShellCommand} deliberately refuses to do.</p>
+     * <p>"Looks like a stand-in path" is a question worth asking only of something that is supposed
+     * to BE a path. {@code grep}'s first argument is a search pattern and {@code bash}'s is an entire
+     * command line: rewriting either changes what runs -- {@code bash "ls src/main/java/com/example/"}
+     * would become {@code bash "example"} -- and for a shell command it would change the command
+     * after the shell policy had screened it, which {@link ActionShellScreen} deliberately refuses
+     * to do.</p>
      *
      * <p>{@link PathArgument} is the table that already answers which argument is a path, and it is
      * what the path checks in {@code ActionRun} consult; asking it here is what keeps the argument
      * that gets repaired and the argument that gets checked the same argument.</p>
      *
-     * @param action  the action about to run; its arguments are rewritten in place
+     * @param action  the action about to run
      * @param context the conversation, which knows what has been found so far
+     * @return a copy of the action with its stand-in paths replaced
      */
-    void substituteFoundPaths(ChatCommand.AIAction action, ChatContext context) {
-        int first = PathArgument.indexFor(action.command, log);
+    AIAction substituteFoundPaths(AIAction action, ChatContext context) {
+        int first = PathArgument.indexFor(action.command(), log);
         if (first == PathArgument.NONE) {
-            return;
+            return action;
         }
-        int last = TAKES_A_LIST_OF_PATHS.equals(action.command)
-                   ? action.arguments.length - 1
-                   : first;
+        String[] arguments = action.arguments();
+        int      last      = TAKES_A_LIST_OF_PATHS.equals(action.command())
+                             ? arguments.length - 1
+                             : first;
 
         Map<String, String> foundFiles = context.getFoundFiles();
-        for (int i = first; i <= last && i < action.arguments.length; i++) {
-            substituteOne(action, i, foundFiles);
+        for (int i = first; i <= last && i < arguments.length; i++) {
+            arguments[i] = repaired(arguments[i], foundFiles);
         }
+        return action.withArguments(arguments);
     }
 
     /**
-     * Repairs one argument, if it is a stand-in and something better is known.
+     * One argument repaired, if it is a stand-in and something better is known.
      *
-     * @param action     the action being repaired
-     * @param index      which argument to look at
+     * @param argument   the argument to look at; may be {@code null}
      * @param foundFiles what this conversation has found so far
+     * @return the replacement, or {@code argument} itself
      */
-    private void substituteOne(ChatCommand.AIAction action, int index,
-                               Map<String, String> foundFiles) {
-        String argument = action.arguments[index];
+    private String repaired(String argument, Map<String, String> foundFiles) {
         // An option among a list of paths is not one of the paths.
         if (argument == null || argument.startsWith("-") || !looksLikeAStandIn(argument)) {
-            return;
+            return argument;
         }
         String replacement = bestReplacementFor(argument, foundFiles);
-        if (replacement != null && !replacement.equals(argument)) {
-            OutputFormatter.printInfo("Substituting '" + argument + "' with '" + replacement + "'");
-            action.arguments[index] = replacement;
+        if (replacement == null || replacement.equals(argument)) {
+            return argument;
         }
+        OutputFormatter.printInfo("Substituting '" + argument + "' with '" + replacement + "'");
+        return replacement;
     }
 
     /**
      * Remembers the files an action just proved exist, so a later action can be pointed at them.
      *
+     * <p>A directory that cannot be read, or a path the file system cannot represent, is only
+     * logged, because tracking is an optimisation: a command that ran must not be reported as
+     * failed because its bookkeeping did.</p>
+     *
      * @param action  the action that ran
      * @param context the conversation to record them in
      */
-    void trackFoundFiles(ChatCommand.AIAction action, ChatContext context) {
-        if (action.arguments.length == 0) {
+    void trackFoundFiles(AIAction action, ChatContext context) {
+        String[] arguments = action.arguments();
+        if (arguments.length == 0) {
             return;
         }
-        Map<String, String> foundFiles = context.getFoundFiles();
-
         try {
-            switch (action.command) {
-                case "glob":
-                    trackGlobMatch(action.arguments[0], foundFiles);
-                    break;
-                case "read":
-                    trackIfPresent(action.arguments[0], foundFiles, "read");
-                    break;
-                case "grep":
-                case "find":
-                    // The pattern is first; the file, when there is one, is second.
-                    if (action.arguments.length >= 2) {
-                        trackIfPresent(action.arguments[1], foundFiles, "grep/find");
-                    }
-                    break;
-                case "ls":
-                    trackDirectoryContents(action.arguments[0], foundFiles);
-                    break;
-                case "edit":
-                case "write":
-                    // Named rather than checked: the file is about to exist even if it does not yet.
-                    trackByName(action.arguments[0], foundFiles);
-                    break;
-                default:
-                    break;
-            }
-        } catch (Exception e) {
-            // Tracking is an optimisation; a command must not fail because its bookkeeping did.
+            track(action.command(), arguments, context);
+        } catch (IOException | InvalidPathException | DirectoryIteratorException e) {
             log.logWarning("File Tracking", "Error tracking files: " + e.getMessage());
         }
     }
 
+    /** Records the files one command's arguments prove exist, by what the command does. */
+    private void track(String command, String[] arguments, ChatContext context)
+            throws IOException {
+        switch (command) {
+            case "glob" -> trackGlobMatch(arguments[0], context);
+            case "read" -> trackIfPresent(arguments[0], context, "read");
+            // The pattern is first; the file, when there is one, is second.
+            case "grep", "find" -> {
+                if (arguments.length >= 2) {
+                    trackIfPresent(arguments[1], context, "grep/find");
+                }
+            }
+            case "ls" -> trackDirectoryContents(arguments[0], context);
+            // Named rather than checked: the file is about to exist even if it does not yet.
+            case "edit", "write" -> trackByName(arguments[0], context);
+            default -> {
+                // Nothing this command does proves where a file is.
+            }
+        }
+    }
+
     /** The file a glob pattern is looking for, if the project has one by that name. */
-    private void trackGlobMatch(String pattern, Map<String, String> foundFiles) {
+    private void trackGlobMatch(String pattern, ChatContext context) {
         String fileName = pattern.replaceAll("\\*\\*/", "").replaceAll("\\*", "");
         if (fileName.isEmpty()) {
             return;
         }
         String actualPath = search.locate(fileName);
         if (actualPath != null) {
-            foundFiles.put(fileName, actualPath);
+            context.rememberFoundFile(fileName, actualPath);
             log.logDebug("File Tracking", "Tracked file from glob: " + fileName + " -> " + actualPath);
         }
     }
 
     /** A path an action named, recorded only once it is known to be there. */
-    private void trackIfPresent(String filePath, Map<String, String> foundFiles, String from) {
+    private void trackIfPresent(String filePath, ChatContext context, String from) {
         String fileName = names.baseFilename(filePath);
         if (fileName == null || fileName.isEmpty()) {
             return;
         }
         if (Files.exists(Paths.get(filePath))) {
-            foundFiles.put(fileName, filePath);
+            context.rememberFoundFile(fileName, filePath);
             log.logDebug("File Tracking",
                     "Tracked file from " + from + ": " + fileName + " -> " + filePath);
         }
     }
 
     /** A path an action is about to write, recorded whether or not it exists yet. */
-    private void trackByName(String filePath, Map<String, String> foundFiles) {
+    private void trackByName(String filePath, ChatContext context) {
         String fileName = names.baseFilename(filePath);
         if (fileName != null && !fileName.isEmpty()) {
-            foundFiles.put(fileName, filePath);
+            context.rememberFoundFile(fileName, filePath);
             log.logDebug("File Tracking",
                     "Tracked file from edit/write: " + fileName + " -> " + filePath);
         }
     }
 
     /** Everything a listed directory holds, since the listing proved all of it exists. */
-    private void trackDirectoryContents(String dirPath, Map<String, String> foundFiles)
-            throws java.io.IOException {
+    private void trackDirectoryContents(String dirPath, ChatContext context)
+            throws IOException {
         Path directory = Paths.get(dirPath == null || dirPath.isEmpty() ? "." : dirPath);
         if (!Files.isDirectory(directory)) {
             return;
@@ -191,7 +201,7 @@ final class ActionPaths {
             for (Path entry : stream) {
                 if (Files.isRegularFile(entry)) {
                     String fileName = entry.getFileName().toString();
-                    foundFiles.put(fileName, entry.toString());
+                    context.rememberFoundFile(fileName, entry.toString());
                     log.logDebug("File Tracking",
                             "Tracked file from ls: " + fileName + " -> " + entry);
                 }
@@ -247,86 +257,89 @@ final class ActionPaths {
             log.logWarning("Path Replacement", "Empty placeholder path provided");
             return null;
         }
-
         try {
-            Path   asked    = Paths.get(placeholder);
-            String fileName = asked.getFileName().toString();
-
-            log.logDebug("Path Replacement",
-                    "Looking for replacement for: " + placeholder + " (filename: " + fileName + ")");
-
-            if (Files.exists(asked)) {
-                log.logDebug("Path Replacement",
-                        "Path already exists, no replacement needed: " + placeholder);
+            Path asked = Paths.get(placeholder);
+            if (asked.getFileName() == null) {
+                // A root names no file, so nothing found by name can stand in for it.
+                log.logWarning("Path Replacement", "Could not find replacement for: " + placeholder);
                 return placeholder;
             }
-
-            String sameButForCase = matchIgnoringCase(asked);
-            if (sameButForCase != null) {
-                log.logDebug("Path Replacement", "Found case-insensitive match: " + sameButForCase);
-                return sameButForCase;
-            }
-
-            String tracked = fromTrackedFiles(fileName, foundFiles);
-            if (tracked != null) {
-                return tracked;
-            }
-
-            String guessed = search.likelyPath(fileName);
-            if (guessed != null) {
-                log.logDebug("Path Replacement", "Found heuristic path: " + guessed);
-                return guessed;
-            }
-
-            log.logWarning("Path Replacement", "Could not find replacement for: " + placeholder);
-            return placeholder;
-        } catch (Exception e) {
+            return replacementFor(placeholder, asked, foundFiles);
+        } catch (InvalidPathException e) {
             log.logWarning("Path Replacement",
                     "Error finding replacement for " + placeholder + ": " + e.getMessage());
             return placeholder;
         }
     }
 
+    /** {@link #bestReplacementFor}, once the stand-in is known to be a path that names a file. */
+    private String replacementFor(String placeholder, Path asked, Map<String, String> foundFiles) {
+        String fileName = asked.getFileName().toString();
+        log.logDebug("Path Replacement",
+                "Looking for replacement for: " + placeholder + " (filename: " + fileName + ")");
+        if (Files.exists(asked)) {
+            log.logDebug("Path Replacement",
+                    "Path already exists, no replacement needed: " + placeholder);
+            return placeholder;
+        }
+        String sameButForCase = matchIgnoringCase(asked);
+        if (sameButForCase != null) {
+            log.logDebug("Path Replacement", "Found case-insensitive match: " + sameButForCase);
+            return sameButForCase;
+        }
+        String tracked = fromTrackedFiles(fileName, foundFiles);
+        if (tracked != null) {
+            return tracked;
+        }
+        String guessed = search.likelyPath(fileName);
+        if (guessed != null) {
+            log.logDebug("Path Replacement", "Found heuristic path: " + guessed);
+            return guessed;
+        }
+        log.logWarning("Path Replacement", "Could not find replacement for: " + placeholder);
+        return placeholder;
+    }
+
     /**
      * The same path with the casing the filesystem actually uses.
      *
-     * <p>Walked one segment at a time from the working directory, because a case-insensitive
-     * comparison of the whole string cannot tell which segment was wrong.</p>
+     * <p>Walked one segment at a time from the root of an absolute path, or from the working
+     * directory for a relative one, because a case-insensitive comparison of the whole string
+     * cannot tell which segment was wrong. The answer is written the way the question was: absolute
+     * for an absolute path, relative for a relative one.</p>
      *
      * @return the real path, or {@code null} when any segment has no match
      */
-    private String matchIgnoringCase(Path asked) {
-        try {
-            Path here     = Paths.get(".");
-            Path relative = here.relativize(asked.normalize().toAbsolutePath());
-            if (relative.getNameCount() == 0) {
+    private static String matchIgnoringCase(Path asked) {
+        Path normal = asked.normalize();
+        Path found  = normal.getRoot() != null ? normal.getRoot() : Paths.get("");
+        for (Path segment : normal) {
+            String name  = segment.toString();
+            Path   match = "..".equals(name) ? found.resolve(name) : childNamed(found, name);
+            if (match == null) {
                 return null;
             }
-
-            Path found = here;
-            for (String segment : relative.toString().split("[/\\\\]")) {
-                Path match = childNamed(found, segment);
-                if (match == null) {
-                    return null;
-                }
-                found = match;
-            }
-            return found.toString();
-        } catch (Exception e) {
-            log.logDebug("Path Replacement", "Error in case-insensitive matching: " + e.getMessage());
-            return null;
+            found = match;
         }
+        return found.getNameCount() == 0 || found.toString().isEmpty() ? null : found.toString();
     }
 
-    /** The entry of {@code directory} whose name matches {@code segment} but for its case. */
+    /**
+     * The entry of {@code directory} named {@code segment}, exactly if it has one, else but for its
+     * case.
+     */
     private static Path childNamed(Path directory, String segment) {
+        Path exact = directory.resolve(segment);
+        if (Files.exists(exact)) {
+            return exact;
+        }
         try (DirectoryStream<Path> stream = Files.newDirectoryStream(directory)) {
             for (Path entry : stream) {
                 if (entry.getFileName().toString().equalsIgnoreCase(segment)) {
                     return entry;
                 }
             }
-        } catch (Exception e) {
+        } catch (IOException | DirectoryIteratorException e) {
             return null;
         }
         return null;

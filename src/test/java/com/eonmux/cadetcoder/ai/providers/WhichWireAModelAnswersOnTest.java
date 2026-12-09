@@ -85,7 +85,7 @@ public class WhichWireAModelAnswersOnTest {
     public void everyOtherConnectorIsUnaffectedByTheGatewayCase() {
         // The wire is an exception for one provider; the rest must answer their declared protocol
         // for every model, which is what they did before this existed.
-        ProviderRegistry registry = ProviderRegistry.getInstance();
+        ProviderRegistry registry = new ProviderRegistry();
 
         assertThat(registry.get("anthropic").protocolFor("claude-sonnet-5"))
                 .isEqualTo(ConnectorProtocol.ANTHROPIC_MESSAGES);

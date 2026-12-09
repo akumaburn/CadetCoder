@@ -2,6 +2,7 @@ package com.eonmux.cadetcoder.harness.env;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * The world, reduced to the six questions the harness is allowed to ask it.
@@ -50,10 +51,10 @@ public interface Environment {
      * The actions available from an observation.
      *
      * @param observation the observation to enumerate from
-     * @return the actions, or {@code null} when the space is open-ended -- a shell, say -- in which
-     *         case a model must supply its own {@code actions(state)} before anything can be planned
+     * @return the actions, or empty when the space is open-ended -- a shell, say -- in which case a
+     *         model must supply its own {@code actions(state)} before anything can be planned
      */
-    List<Object> actionSpace(Object observation);
+    Optional<List<Object>> actionSpace(Object observation);
 
     /**
      * How much of the world an action spends.

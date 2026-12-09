@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -52,7 +53,7 @@ class AreadLineShowsWhereItsIndentationStartsTest {
         Path file = folder.resolve("guide.md");
         Files.writeString(file, "9. An item\n   of the same one.\n\tand a tab\n");
 
-        assertThat(new ReadCommand().execute(new String[] {file.toString()})).isZero();
+        assertThat(TestServices.create().command(ReadCommand.class).execute(new String[] {file.toString()})).isZero();
 
         assertThat(output.getAllOutput())
                 .contains("     1│9. An item")
@@ -65,7 +66,7 @@ class AreadLineShowsWhereItsIndentationStartsTest {
         Path file = folder.resolve("large.txt");
         Files.writeString(file, "   indented by three\n" + "filler line of text\n".repeat(30_000));
 
-        assertThat(new ReadCommand().execute(new String[] {file.toString(), "-l", "1"})).isZero();
+        assertThat(TestServices.create().command(ReadCommand.class).execute(new String[] {file.toString(), "-l", "1"})).isZero();
 
         assertThat(output.getAllOutput()).contains("     1│   indented by three");
     }

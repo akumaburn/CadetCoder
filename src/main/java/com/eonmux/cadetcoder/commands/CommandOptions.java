@@ -1,6 +1,8 @@
 package com.eonmux.cadetcoder.commands;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 
@@ -49,37 +51,32 @@ public final class CommandOptions {
             return args == null ? new String[0] : args.clone();
         }
 
-        List<String> expanded  = new ArrayList<>(args.length + 2);
-        boolean      afterTerm = false;
-
-        for (String arg : args) {
-            if (arg == null) {
-                expanded.add(null);
-                continue;
-            }
-            if (afterTerm) {
-                expanded.add(arg);
-                continue;
-            }
-            if ("--".equals(arg)) {
-                afterTerm = true;
-                expanded.add(arg);
-                continue;
-            }
-
-            int equals = arg.indexOf('=');
-            if (equals <= 0 || arg.charAt(0) != '-') {
-                expanded.add(arg);
-                continue;
-            }
-            String flag = arg.substring(0, equals);
-            if (!valueTakingFlags.contains(flag)) {
-                expanded.add(arg);
-                continue;
-            }
-            expanded.add(flag);
-            expanded.add(arg.substring(equals + 1));
+        List<String> expanded = new ArrayList<>(args.length + 2);
+        int          index    = 0;
+        for (; index < args.length && !"--".equals(args[index]); index++) {
+            expanded.addAll(expanded(args[index], valueTakingFlags));
         }
+        // Everything from a "--" terminator on is an operand, never rewritten.
+        expanded.addAll(Arrays.asList(args).subList(index, args.length));
         return expanded.toArray(new String[0]);
+    }
+
+    /**
+     * One argument as the tokens it stands for.
+     *
+     * @param arg              the argument, possibly {@code null}
+     * @param valueTakingFlags the flag spellings that take a value
+     * @return the flag and its value when {@code arg} is the inline form of one, else {@code arg}
+     */
+    private static List<String> expanded(String arg, Set<String> valueTakingFlags) {
+        int equals = arg == null ? -1 : arg.indexOf('=');
+        if (equals <= 0 || arg.charAt(0) != '-') {
+            return Collections.singletonList(arg);
+        }
+        String flag = arg.substring(0, equals);
+        if (!valueTakingFlags.contains(flag)) {
+            return Collections.singletonList(arg);
+        }
+        return List.of(flag, arg.substring(equals + 1));
     }
 }

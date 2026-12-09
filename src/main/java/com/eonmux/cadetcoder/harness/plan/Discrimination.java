@@ -1,18 +1,10 @@
 package com.eonmux.cadetcoder.harness.plan;
 
-import com.eonmux.cadetcoder.harness.Json;
-import com.eonmux.cadetcoder.harness.model.GroundingException;
-import com.eonmux.cadetcoder.harness.model.ModelException;
 import com.eonmux.cadetcoder.harness.model.WorldModel;
-import com.eonmux.cadetcoder.harness.spec.Prediction;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Deque;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 /**
@@ -45,10 +37,6 @@ public final class Discrimination {
     /** How far out an experiment is worth looking before the agent should be told there isn't one. */
     public static final int STANDARD_HORIZON = 6;
 
-    /** Where every candidate thinks the world is, and how the agent got them there. */
-    private record Reached(List<Object> states, List<Object> path) {
-    }
-
     private Discrimination() {
     }
 
@@ -77,53 +65,7 @@ public final class Discrimination {
         if (refusal != null) {
             return DiscriminationResult.broken(refusal, SearchEffort.nothing());
         }
-        return search(fresh(candidates), observation, offered, limits);
-    }
-
-    private static DiscriminationResult search(List<WorldModel> models, Object observation,
-                                               List<Object> offered, SearchLimits limits) {
-        Clock          clock    = new Clock(limits);
-        Set<String>    seen     = new LinkedHashSet<>();
-        Deque<Reached> queue    = new ArrayDeque<>();
-        int            expanded = 0;
-        int            deepest  = 0;
-        try {
-            List<Object> start = grounded(models, observation);
-            seen.add(jointKey(models, start));
-            queue.addLast(new Reached(start, List.of()));
-            while (!queue.isEmpty()) {
-                SearchStatus stopped = clock.stopped(expanded);
-                if (stopped != null) {
-                    return DiscriminationResult.stopped(stopped,
-                                                        clock.effort(expanded, seen.size(), deepest));
-                }
-                Reached reached = queue.removeFirst();
-                int     depth   = reached.path().size();
-                if (depth >= limits.maxDepth()) {
-                    continue;
-                }
-                expanded++;
-                for (Object action : models.get(0).actions(reached.states().get(0), offered)) {
-                    List<Object> next        = stepped(models, reached.states(), action);
-                    List<Object> predictions = predicted(models, next);
-                    if (!Agreement.holds(predictions)) {
-                        return DiscriminationResult.found(
-                                extended(reached.path(), action),
-                                parting(models, depth, action, predictions),
-                                clock.effort(expanded, seen.size(), depth + 1));
-                    }
-                    if (seen.add(jointKey(models, next))) {
-                        deepest = Math.max(deepest, depth + 1);
-                        queue.addLast(new Reached(next, extended(reached.path(), action)));
-                    }
-                }
-            }
-            return DiscriminationResult.stopped(SearchStatus.EXHAUSTED,
-                                                clock.effort(expanded, seen.size(), deepest));
-        } catch (ModelException failure) {
-            return DiscriminationResult.broken(failure.getMessage(),
-                                               clock.effort(expanded, seen.size(), deepest));
-        }
+        return new JointSearch(fresh(candidates), offered, limits).from(observation);
     }
 
     /**
@@ -163,63 +105,5 @@ public final class Discrimination {
             models.add(candidate.fresh());
         }
         return models;
-    }
-
-    private static List<Object> grounded(List<WorldModel> models, Object observation) {
-        List<Object> states = new ArrayList<>();
-        for (WorldModel model : models) {
-            try {
-                states.add(model.parse(observation));
-            } catch (GroundingException failure) {
-                throw new ModelException("candidate " + model.digest()
-                                         + " cannot read the observation the experiment would start "
-                                         + "from: " + failure.getMessage(), failure);
-            }
-        }
-        return states;
-    }
-
-    private static List<Object> stepped(List<WorldModel> models, List<Object> states,
-                                        Object action) {
-        List<Object> next = new ArrayList<>();
-        for (int at = 0; at < models.size(); at++) {
-            next.add(models.get(at).step(states.get(at), action));
-        }
-        return next;
-    }
-
-    private static List<Object> predicted(List<WorldModel> models, List<Object> states) {
-        List<Object> predictions = new ArrayList<>();
-        for (int at = 0; at < models.size(); at++) {
-            predictions.add(models.get(at).predict(states.get(at)));
-        }
-        return predictions;
-    }
-
-    private static Disagreement parting(List<WorldModel> models, int step, Object action,
-                                        List<Object> predictions) {
-        Map<String, String>       said  = new LinkedHashMap<>();
-        Map<String, List<String>> camps = new LinkedHashMap<>();
-        for (int at = 0; at < models.size(); at++) {
-            String digest     = models.get(at).digest();
-            Object prediction = predictions.get(at);
-            said.put(digest, Prediction.describe(prediction));
-            camps.computeIfAbsent(Agreement.camp(prediction), camp -> new ArrayList<>()).add(digest);
-        }
-        return new Disagreement(step, action, said, new ArrayList<>(camps.values()));
-    }
-
-    private static String jointKey(List<WorldModel> models, List<Object> states) {
-        List<Object> keys = new ArrayList<>();
-        for (int at = 0; at < models.size(); at++) {
-            keys.add(models.get(at).key(states.get(at)));
-        }
-        return Json.canonical(keys);
-    }
-
-    private static List<Object> extended(List<Object> path, Object action) {
-        List<Object> longer = new ArrayList<>(path);
-        longer.add(action);
-        return List.copyOf(longer);
     }
 }

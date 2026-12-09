@@ -29,6 +29,18 @@ import java.net.UnknownHostException;
  */
 public final class OutboundAddress {
 
+    /** What turns a host name into its addresses: the machine's resolver, or a test's stand-in. */
+    @FunctionalInterface
+    interface Resolver {
+
+        /**
+         * @param host the host name
+         * @return every address it resolves to
+         * @throws UnknownHostException when it resolves to none
+         */
+        InetAddress[] addressesOf(String host) throws UnknownHostException;
+    }
+
     private final String      refusal;
     private final InetAddress pinned;
 
@@ -44,6 +56,17 @@ public final class OutboundAddress {
      * @return the verdict, carrying either a refusal or the address to connect to
      */
     public static OutboundAddress of(URL target) {
+        return of(target, InetAddress::getAllByName);
+    }
+
+    /**
+     * The same, resolving the host with the resolver given.
+     *
+     * @param target   the URL about to be fetched
+     * @param resolver what turns the host name into its addresses
+     * @return the verdict, carrying either a refusal or the address to connect to
+     */
+    static OutboundAddress of(URL target, Resolver resolver) {
         if (target == null) {
             return new OutboundAddress("Invalid URL: no target to validate", null);
         }
@@ -52,16 +75,26 @@ public final class OutboundAddress {
             return new OutboundAddress("Invalid URL: missing host", null);
         }
 
-        InetAddress[] addresses;
-        try {
-            addresses = InetAddress.getAllByName(host);
-        } catch (UnknownHostException e) {
+        InetAddress[] addresses = resolve(host, resolver);
+        if (addresses.length == 0) {
             return new OutboundAddress(null, null);
         }
-        if (addresses == null || addresses.length == 0) {
-            return new OutboundAddress(null, null);
-        }
+        return screened(host, addresses);
+    }
 
+    /** Every address the host resolves to; none when it does not resolve. */
+    private static InetAddress[] resolve(String host, Resolver resolver) {
+        try {
+            InetAddress[] addresses = resolver.addressesOf(host);
+            return addresses == null ? new InetAddress[0] : addresses;
+        } catch (UnknownHostException unresolvable) {
+            // Not a target at all; the fetch reports the resolution failure in its own words.
+            return new InetAddress[0];
+        }
+    }
+
+    /** The verdict on a host that resolved: refused if any of its addresses is, else pinned. */
+    private static OutboundAddress screened(String host, InetAddress[] addresses) {
         for (InetAddress address : addresses) {
             String refusal = refusalFor(host, address);
             if (refusal != null) {

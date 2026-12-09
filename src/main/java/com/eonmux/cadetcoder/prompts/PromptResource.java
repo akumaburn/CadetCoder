@@ -1,6 +1,5 @@
 package com.eonmux.cadetcoder.prompts;
 
-import com.eonmux.cadetcoder.logging.CadetLogger;
 
 /**
  * A prompt read for its text alone, with a load failure treated as an absence.
@@ -32,22 +31,17 @@ public final class PromptResource {
     /**
      * The text of a named prompt.
      *
-     * @param name the prompt's name, as {@code ~/.cadet/prompts/<name>.json} would override it
+     * @param engine the engine the prompt is read from
+     * @param name   the prompt's name, as {@code ~/.cadet/prompts/<name>.json} would override it
      * @return the text, stripped, or an empty string when there is none to be had
      */
-    public static String text(String name) {
-        try {
-            String loaded = PromptTemplateEngine.getInstance().getRawPrompt(name);
-            if (loaded == null || loaded.isBlank() || looksLikeLoadFailure(loaded)) {
-                return "";
-            }
-            return loaded.strip();
-        } catch (RuntimeException e) {
-            // Being unable to read one optional block must not stop the tool from answering.
-            CadetLogger.getLogger(PromptResource.class)
-                       .errorToFile("Could not load the prompt '" + name + "': " + e);
+    public static String text(PromptTemplateEngine engine, String name) {
+        // The engine reports a prompt it cannot read as text that says so, never by throwing.
+        String loaded = engine.getRawPrompt(name);
+        if (loaded == null || loaded.isBlank() || looksLikeLoadFailure(loaded)) {
             return "";
         }
+        return loaded.strip();
     }
 
     /**

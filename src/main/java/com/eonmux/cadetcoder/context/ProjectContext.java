@@ -1,6 +1,6 @@
 package com.eonmux.cadetcoder.context;
 
-import com.eonmux.cadetcoder.OutputFormatter;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
 
 import java.io.IOException;
 import java.nio.file.*;
@@ -8,20 +8,52 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Manages project context from CADET.md files
+ * The project context the nearest CADET.md gives, and the files it names.
+ *
+ * <p>Read when it is built, which says what it loaded; the composition root builds it the first
+ * time a prompt or the {@code context} command needs it.</p>
+ *
+ * <p>Thread-safe: the shell and prompt building read it while commands reload or clear it, and
+ * every read and write of its state holds this object's monitor.</p>
  */
-public class ProjectContext {
+public final class ProjectContext {
     private static final String         CADET_MD = "CADET.md";
+
+    /** What {@link #createDefaultContextFile()} writes. */
+    private static final String DEFAULT_CONTENT = """
+            # Project Context for CadetCoder
+
+            ## Project Overview
+            [Describe your project here]
+
+            ## Key Architecture Decisions
+            - [List important architectural choices]
+
+            ## Coding Standards
+            - [Define coding standards and conventions]
+
+            ## Important Files
+            @include src/main/java/Main.java
+            @include README.md
+
+            ## Development Guidelines
+            - [Add development guidelines]
+
+            ## Testing Strategy
+            - [Describe testing approach]
+
+            ## Notes for AI Assistant
+            - [Add any specific instructions for the AI]
+            """;
 
     /** How many directories above the working directory a CADET.md is looked for. */
     private static final int            PARENT_SEARCH_DEPTH = 3;
 
-    private static       ProjectContext instance;
-
     private       String       projectContext = "";
     private final List<String> contextFiles   = new ArrayList<>();
 
-    private ProjectContext() {
+    /** Reads the project context from the nearest CADET.md, starting at the working directory. */
+    public ProjectContext() {
         loadProjectContext();
     }
 
@@ -47,11 +79,9 @@ public class ProjectContext {
      * Reads the CADET.md in one directory, if there is one.
      *
      * <p>One method for every directory searched, so a parent's CADET.md is the project context
-     * rather than a lesser case of it. Held apart, the parent branch lost something at each step: a
-     * read failure was passed over in silence while the same failure a directory below printed a
-     * warning, and the file's own directives were resolved against the working directory instead of
-     * the directory that declares them, so a project opened from a subdirectory silently included
-     * nothing.</p>
+     * rather than a lesser case of it: a read failure is reported the same way wherever the file
+     * is, and the file's own directives are resolved against the directory that declares them, so
+     * a project opened from a subdirectory includes what its CADET.md asks for.</p>
      *
      * @param directory  the directory to look in
      * @param workingDir the directory that paths are reported relative to
@@ -80,9 +110,9 @@ public class ProjectContext {
      * lies inside it, and in full when it does not.
      *
      * <p>A relative path only says anything about a file underneath the directory it is relative
-     * to. The parent-directory case used to be recorded as the working directory's own name joined
-     * to CADET.md, which named the file that had just been found missing rather than the one that
-     * was read, and {@code context show} listed it as the source.</p>
+     * to. A file found in a parent directory, named relative to the working directory, would read
+     * as the working directory's own CADET.md -- the file that had just been found missing rather
+     * than the one that was read -- and {@code context show} would list it as the source.</p>
      */
     private static String displayPath(Path workingDir, Path file) {
         Path absolute = file.toAbsolutePath().normalize();
@@ -126,13 +156,6 @@ public class ProjectContext {
         }
     }
 
-    public static synchronized ProjectContext getInstance() {
-        if (instance == null) {
-            instance = new ProjectContext();
-        }
-        return instance;
-    }
-
     /**
      * Create a default CADET.md file.
      *
@@ -147,33 +170,7 @@ public class ProjectContext {
             return false;
         }
 
-        String defaultContent = """
-                                # Project Context for CadetCoder
-                                
-                                ## Project Overview
-                                [Describe your project here]
-                                
-                                ## Key Architecture Decisions
-                                - [List important architectural choices]
-                                
-                                ## Coding Standards
-                                - [Define coding standards and conventions]
-                                
-                                ## Important Files
-                                @include src/main/java/Main.java
-                                @include README.md
-                                
-                                ## Development Guidelines
-                                - [Add development guidelines]
-                                
-                                ## Testing Strategy
-                                - [Describe testing approach]
-                                
-                                ## Notes for AI Assistant
-                                - [Add any specific instructions for the AI]
-                                """;
-
-        Files.writeString(cadetFile, defaultContent);
+        Files.writeString(cadetFile, DEFAULT_CONTENT);
         OutputFormatter.printSuccess("Created " + CADET_MD + " with default template");
         return true;
     }
@@ -181,28 +178,28 @@ public class ProjectContext {
     /**
      * Get the project context
      */
-    public String getProjectContext() {
+    public synchronized String getProjectContext() {
         return projectContext;
     }
 
     /**
      * Get list of context files
      */
-    public List<String> getContextFiles() {
+    public synchronized List<String> getContextFiles() {
         return new ArrayList<>(contextFiles);
     }
 
     /**
      * Check if project context is available
      */
-    public boolean hasProjectContext() {
+    public synchronized boolean hasProjectContext() {
         return !projectContext.isEmpty();
     }
 
     /**
      * Reload project context.
      *
-     * <p>Synchronized because it mutates the shared in-memory state of this singleton; callers on
+     * <p>Synchronized because it mutates the state every reader shares; callers on
      * different threads (e.g. the CLI vs. prompt building) must not observe a half-cleared context.
      */
     public synchronized void reload() {
@@ -216,7 +213,7 @@ public class ProjectContext {
      *
      * <p>After this call {@link #hasProjectContext()} returns {@code false} and
      * {@link #getProjectContext()} returns an empty string until the next {@link #reload()}.
-     * Synchronized for the same reason as {@link #reload()}: it mutates shared singleton state.
+     * Synchronized for the same reason as {@link #reload()}: it mutates shared state.
      */
     public synchronized void clear() {
         projectContext = "";

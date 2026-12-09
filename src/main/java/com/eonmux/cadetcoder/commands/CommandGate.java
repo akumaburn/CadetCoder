@@ -1,13 +1,15 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.ExitCode;
-import com.eonmux.cadetcoder.OutputFormatter;
 import com.eonmux.cadetcoder.ai.CommandApproval;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.ai.SafetyCheck;
+import com.eonmux.cadetcoder.config.SecurityConfig;
 import com.eonmux.cadetcoder.logging.SecurityOutcome;
-import com.eonmux.cadetcoder.security.ReadOnlyGuard;
+import com.eonmux.cadetcoder.security.Safeguards;
 import com.eonmux.cadetcoder.security.SecurityValidator;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
+
+import java.util.Objects;
+import java.util.Optional;
 
 /**
  * Everything that has to be true before a shell command is allowed to run.
@@ -41,8 +43,14 @@ final class CommandGate {
      */
     record Verdict(boolean allowed, int exitCode, boolean alreadyApproved) {
 
-        static Verdict go(boolean alreadyApproved) {
-            return new Verdict(true, 0, alreadyApproved);
+        /** The caller may carry on, and nobody has said yes yet. */
+        static Verdict carryOn() {
+            return new Verdict(true, 0, false);
+        }
+
+        /** The caller may carry on, because somebody has already said yes. */
+        static Verdict approved() {
+            return new Verdict(true, 0, true);
         }
 
         static Verdict stop(int exitCode) {
@@ -50,12 +58,34 @@ final class CommandGate {
         }
     }
 
+    /**
+     * One shell command put to the gate.
+     *
+     * @param command     the shell command line, joined as it will be run
+     * @param description what the caller said it is for, or {@code null}
+     * @param force       whether the argument list answered the confirmation in advance
+     */
+    record Request(String command, String description, boolean force) {
+    }
+
     /** Said when the permission mode is ask and nobody is there to answer. */
     static final String NOBODY_TO_ASK =
             "No one could be asked. Set the permission mode to auto, with Shift+Tab, /permissions "
             + "auto or security.commandApproval, to have the model decide instead.";
 
-    private CommandGate() {
+    /** The run's safety policy: the shell screen, the security settings and the mode. */
+    private final Safeguards  safeguards;
+    /** The model, asked whether a command may run when the permission mode is auto. */
+    private final SafetyCheck check;
+
+    /**
+     * @param safeguards the run's safety policy
+     * @param check      the model, asked whether a command may run when the permission mode is
+     *                   auto
+     */
+    CommandGate(Safeguards safeguards, SafetyCheck check) {
+        this.safeguards = Objects.requireNonNull(safeguards, "safeguards");
+        this.check      = Objects.requireNonNull(check, "check");
     }
 
     /**
@@ -111,15 +141,14 @@ final class CommandGate {
      * nobody can be asked. What it cannot do is skip the asking.</p>
      *
      * @param log     where the audit trail goes
-     * @param asked   whether the argument list carried the flag
-     * @param command the command line, for the record
+     * @param request the command, and whether its argument list carried the flag
      * @return whether to honour it
      */
-    private static boolean personsForce(LoggingCommandSupport log, boolean asked, String command) {
-        boolean honoured = ModelDispatch.personsForce(asked);
-        if (asked && !honoured) {
+    private static boolean personsForce(LoggingCommandSupport log, Request request) {
+        boolean honoured = request.force() && ModelDispatch.forceCounts();
+        if (request.force() && !honoured) {
             log.logSecurityEvent("FORCE_IGNORED",
-                    "Ignoring --force on a command a model asked for: " + command, false);
+                    "Ignoring --force on a command a model asked for: " + request.command(), SecurityOutcome.BLOCKED);
         }
         return honoured;
     }
@@ -127,220 +156,147 @@ final class CommandGate {
     /**
      * Screens a command against the shell policy.
      *
-     * @param log         where the audit trail goes
-     * @param command     the shell command line, joined as it will be run
-     * @param description what the caller said it is for, or {@code null}
-     * @param force       whether the confirmation was answered in advance
+     * @param log     where the audit trail goes
+     * @param request the command, what it is for, and whether the confirmation was answered in
+     *                advance
      * @return whether to carry on, and who has already said yes
      */
-    static Verdict screen(LoggingCommandSupport log, String command, String description,
-                          boolean requestedForce) {
-        Configuration.SecurityConfig security  = ConfigManager.getInstance().getConfig().getSecurity();
-        SecurityValidator            validator = new SecurityValidator();
-        boolean                      force     = personsForce(log, requestedForce, command);
-
-        if (ReadOnlyGuard.isEnabled()) {
-            log.logSecurityEvent("READ_ONLY_MODE_CHECK", "Command execution in read-only mode", false);
-            ReadOnlyGuard.blocks("run commands");
-            return Verdict.stop(1);
+    Verdict screen(LoggingCommandSupport log, Request request) {
+        Request asked = new Request(request.command(), request.description(),
+                                    personsForce(log, request));
+        Optional<Verdict> refused = refusedUnread(log, asked.command());
+        if (refused.isPresent()) {
+            return refused.get();
         }
+        SecurityValidator.CommandScreening screening = screening(log, asked.command());
+        if (screening.allowed()) {
+            return Verdict.carryOn();
+        }
+        if (screening.personOnly()) {
+            return CommandConsent.askOnlyThePerson(log, asked.command(), screening.reason());
+        }
+        if (!screening.reconsiderable()) {
+            return blocked(screening.reason());
+        }
+        return unreadLine(log, asked, screening.reason());
+    }
 
+    /**
+     * Reads a line with the shell policy, and records what it found.
+     *
+     * <p>One screen, which says what it found rather than only that it found something. The
+     * credential, network, denylist and path rules all live inside it, so this command and the
+     * screen the model's proposals pass through cannot disagree about what may run.</p>
+     *
+     * @param log     where the audit trail goes
+     * @param command the shell command line
+     * @return what the screen found
+     */
+    private SecurityValidator.CommandScreening screening(LoggingCommandSupport log,
+                                                                String command) {
+        SecurityValidator.CommandScreening screening = safeguards.rules().screenCommand(command);
+        log.logSecurityEvent("COMMAND_VALIDATION",
+                "Command validation for: " + command
+                + (screening.allowed() ? "" : " (" + screening.reason() + ")"),
+                outcomeOf(screening));
+        return screening;
+    }
+
+    /**
+     * Refuses a command the screen objected to, which nobody may allow.
+     *
+     * @param reason what the screen found
+     * @return the refusal
+     */
+    private Verdict blocked(String reason) {
+        OutputFormatter.printError("Command blocked by security policy: " + reason);
+        if (safeguards.settings().isSandboxMode()) {
+            OutputFormatter.printInfo("Sandbox mode is enabled. Only safe commands are allowed.");
+        }
+        return Verdict.stop(1);
+    }
+
+    /**
+     * Refuses a command that cannot run at all, before the screen reads it.
+     *
+     * @param log     where the audit trail goes
+     * @param command the shell command line
+     * @return the refusal, or empty when the screen should read the line
+     */
+    private Optional<Verdict> refusedUnread(LoggingCommandSupport log, String command) {
+        if (safeguards.readOnly().isEnabled()) {
+            log.logSecurityEvent("READ_ONLY_MODE_CHECK", "Command execution in read-only mode", SecurityOutcome.BLOCKED);
+            safeguards.readOnly().refuse("run commands");
+            return Optional.of(Verdict.stop(1));
+        }
         String option = optionInPlaceOfProgram(command);
         if (option != null) {
             OutputFormatter.printError("The command starts with the option '" + option
                     + "', and a shell command starts with the program it runs. Name the program "
                     + "first: to pass " + option + " to bash, the command is 'bash " + command.strip()
                     + "'.");
-            return Verdict.stop(1);
+            return Optional.of(Verdict.stop(1));
         }
+        return Optional.empty();
+    }
 
-        // One screen, which says what it found rather than only that it found something. The
-        // credential, network, denylist and path rules all live inside it, so this command and the
-        // screen the model's proposals pass through cannot disagree about what may run.
-        SecurityValidator.CommandScreening screening = validator.screenCommand(command);
-        log.logSecurityEvent("COMMAND_VALIDATION",
-                "Command validation for: " + command
-                + (screening.allowed() ? "" : " (" + screening.reason() + ")"),
-                outcomeOf(screening));
-
-        if (screening.allowed()) {
-            return Verdict.go(false);
-        }
-        if (screening.personOnly()) {
-            return askOnlyThePerson(log, command, screening.reason());
-        }
-        if (!screening.reconsiderable()) {
-            OutputFormatter.printError("Command blocked by security policy: " + screening.reason());
-            if (security.isSandboxMode()) {
-                OutputFormatter.printInfo("Sandbox mode is enabled. Only safe commands are allowed.");
-            }
-            return Verdict.stop(1);
-        }
-
-        // The screen could not read the line rather than objecting to it, so somebody decides.
-        if (CommandApproval.isAllow()) {
+    /**
+     * Decides a line the screen could not read rather than objected to: somebody decides.
+     *
+     * @param log     where the audit trail goes
+     * @param request the command, with a {@code force} that counts only when the person gave it
+     * @param reason  what the screen could not settle
+     * @return whether to carry on
+     */
+    private Verdict unreadLine(LoggingCommandSupport log, Request request, String reason) {
+        if (CommandApproval.isAllow(safeguards.modes())) {
             log.logSecurityEvent("COMMAND_APPROVAL",
-                    "Allowed by the permission mode: " + command + " (" + screening.reason() + ")",
-                    true);
+                    "Allowed by the permission mode: " + request.command() + " (" + reason + ")", SecurityOutcome.ALLOWED);
             OutputFormatter.printInfo("Running without review, since the permission mode is allow: "
-                                      + screening.reason());
-            return Verdict.go(true);
+                                      + reason);
+            return Verdict.approved();
         }
-        if (CommandApproval.isAuto()) {
-            return judged(log, command, description, screening.reason());
+        if (CommandApproval.isAuto(safeguards.modes())) {
+            return CommandConsent.judged(log, request, reason, check);
         }
-        if (force) {
+        if (request.force()) {
             // --force is the user having said yes in advance, which is the same person this would
             // otherwise interrupt.
             OutputFormatter.printWarning("Running an unscreened command because --force was given: "
-                                         + screening.reason());
-        } else if (CommandApproval.aPersonCanBeAsked()) {
-            log.logUserInteraction("CONFIRMATION_REQUIRED",
-                    "Requesting user approval for an unscreened command: " + command);
-            if (!CommandApproval.askThePerson(command, screening.reason())) {
-                log.logUserInteraction("CONFIRMATION_DENIED", "User denied an unscreened command");
-                OutputFormatter.printInfo("Command execution cancelled");
-                return Verdict.stop(ExitCode.INTERRUPTED);
-            }
-            log.logUserInteraction("CONFIRMATION_GRANTED", "User approved an unscreened command");
-        } else {
-            OutputFormatter.printError("Command blocked by security policy: " + screening.reason());
-            OutputFormatter.printInfo(NOBODY_TO_ASK);
-            return Verdict.stop(1);
+                                         + reason);
+            return Verdict.approved();
         }
-        return Verdict.go(true);
+        return CommandConsent.askedAboutUnreadLine(log, request.command(), reason);
     }
 
-    /**
-     * Asks the safety check, and puts a command it does not allow to the person.
-     *
-     * <h2>Why a denial is not the end</h2>
-     *
-     * <p>Under {@code auto} the safety check answers so that the person is not asked about routine
-     * work. Its "no" is the model's doubt, not the person's decision, and refusing on it stopped
-     * work the person would have allowed while they sat watching. The person decides instead,
-     * with the check's reason in front of them. Only when nobody can be asked, as in a worker, is
-     * the denial final.</p>
-     *
-     * <p>What the person answered is printed into the step's output, so the model doing the work
-     * knows the command ran or why it did not.</p>
-     *
-     * @param log         where the audit trail goes
-     * @param command     the shell command line
-     * @param description what the caller said it is for, or {@code null}
-     * @param concern     what the screen could not settle, or {@code null}
-     * @return whether to carry on
-     */
-    private static Verdict judged(LoggingCommandSupport log, String command, String description,
-                                  String concern) {
-        CommandApproval.Decision verdict = CommandApproval.judge(command, description, concern);
-        log.logSecurityEvent("COMMAND_APPROVAL",
-                "Automatic approval for: " + command + " (" + verdict.reason() + ")",
-                verdict.allowed());
-        if (verdict.allowed()) {
-            OutputFormatter.printInfo("Safety check allowed this command: " + verdict.reason());
-            return Verdict.go(true);
-        }
-        if (!CommandApproval.aPersonCanBeAsked()) {
-            OutputFormatter.printError("Command refused by the safety check: " + verdict.reason()
-                                       + ". No one could be asked to allow it instead.");
-            return Verdict.stop(1);
-        }
-        log.logUserInteraction("CONFIRMATION_REQUIRED",
-                "The safety check did not allow, so the person is asked: " + command);
-        if (CommandApproval.askThePerson("The safety check did not allow this: " + verdict.reason()
-                                         + ".", command, "Run it anyway?")) {
-            log.logUserInteraction("CONFIRMATION_GRANTED",
-                    "The person allowed what the safety check did not: " + command);
-            OutputFormatter.printInfo("The safety check did not allow this command ("
-                                      + verdict.reason() + "), and the user allowed it.");
-            return Verdict.go(true);
-        }
-        log.logUserInteraction("CONFIRMATION_DENIED",
-                "The person declined what the safety check did not allow: " + command);
-        OutputFormatter.printInfo("The user declined this command. The safety check's reason: "
-                                  + verdict.reason());
-        return Verdict.stop(ExitCode.INTERRUPTED);
-    }
-
-    /**
-     * Puts a command only the person may allow to the person, whatever else would decide.
-     *
-     * <p>Neither the model under {@code auto} approval nor a {@code --force} given in advance answers
-     * this: the command can discard work that exists nowhere else, so the person sees it first.</p>
-     *
-     * @param log     where the audit trail goes
-     * @param command the shell command line
-     * @param reason  what the screen found
-     * @return whether to carry on
-     */
-    private static Verdict askOnlyThePerson(LoggingCommandSupport log, String command, String reason) {
-        log.logUserInteraction("CONFIRMATION_REQUIRED", "Only the person may allow: " + command);
-        if (CommandApproval.askThePerson("Only you can allow this: " + reason + ".", command,
-                                         "Run it?")) {
-            log.logUserInteraction("CONFIRMATION_GRANTED", "The person allowed: " + command);
-            return Verdict.go(true);
-        }
-        if (!CommandApproval.aPersonCanBeAsked()) {
-            log.logSecurityEvent("PERSON_ONLY_REFUSED", "Nobody could be asked about: " + command, false);
-            OutputFormatter.printError("Command blocked: " + reason + ", and nobody can be asked to "
-                                       + "allow it. Only the user can run it.");
-            return Verdict.stop(1);
-        }
-        log.logUserInteraction("CONFIRMATION_DENIED", "The person declined: " + command);
-        OutputFormatter.printInfo("The user declined this command, which needed their approval "
-                                  + "because " + reason + ".");
-        return Verdict.stop(ExitCode.INTERRUPTED);
-    }
 
     /**
      * Puts the command to whoever decides whether it should run.
      *
-     * @param log             where the audit trail goes
-     * @param command         the shell command line
-     * @param description     what the caller said it is for, or {@code null}
-     * @param force           whether the confirmation was answered in advance
-     * @param alreadyApproved what {@link #screen} reported
+     * @param log      where the audit trail goes
+     * @param request  the command, what it is for, and whether the confirmation was answered in
+     *                 advance
+     * @param screened what {@link #screen} decided, which allowed the command
      * @return whether to carry on
      */
-    static Verdict confirm(LoggingCommandSupport log, String command, String description,
-                           boolean requestedForce, boolean alreadyApproved) {
-        Configuration.SecurityConfig security = ConfigManager.getInstance().getConfig().getSecurity();
-        boolean                      force    = personsForce(log, requestedForce, command);
-        if (!security.isRequireConfirmation() || force || alreadyApproved) {
-            return Verdict.go(alreadyApproved);
+    Verdict confirm(LoggingCommandSupport log, Request request, Verdict screened) {
+        SecurityConfig security = safeguards.settings();
+        boolean                      force    = personsForce(log, request);
+        if (!security.isRequireConfirmation() || force || screened.alreadyApproved()) {
+            return screened.alreadyApproved() ? Verdict.approved() : Verdict.carryOn();
         }
-        if (CommandApproval.isAllow()) {
+        if (CommandApproval.isAllow(safeguards.modes())) {
             // The person said yes in advance to the question this would put to them.
-            return Verdict.go(true);
+            return Verdict.approved();
         }
 
-        if (CommandApproval.isAuto()) {
+        if (CommandApproval.isAuto(safeguards.modes())) {
             // Auto approval exists for the runs nobody is watching. A worker's question reaches no
             // one and was answered "no" by the code that noticed as much, so the step was lost
             // without anyone deciding anything; here the model decides it.
-            return judged(log, command, description, null);
+            return CommandConsent.judged(log, request, null, check);
         }
-
-        log.logUserInteraction("CONFIRMATION_REQUIRED",
-                "Requesting user confirmation for command: " + command);
-        // Asked through CommandApproval rather than the router directly, because an agent step runs
-        // with its output collected: the question had been filed into the step's transcript instead
-        // of drawn on the screen, and the gate then answered "no" on behalf of a user who was
-        // watching the run and was never shown anything.
-        if (!CommandApproval.askThePerson(command, null)) {
-            log.logUserInteraction("CONFIRMATION_DENIED", "User denied command execution");
-            OutputFormatter.printInfo("Command execution cancelled");
-            if (!CommandApproval.aPersonCanBeAsked()) {
-                // The step was lost without anybody deciding anything, which reads as a refusal
-                // nobody made. Name the setting that puts the decision somewhere.
-                OutputFormatter.printInfo(NOBODY_TO_ASK);
-            }
-            // A denied or unobtainable confirmation means the command never ran, which is the same
-            // ending as one the user took back: reported apart from both success and failure.
-            return Verdict.stop(ExitCode.INTERRUPTED);
-        }
-        log.logUserInteraction("CONFIRMATION_GRANTED", "User approved command execution");
-        return Verdict.go(true);
+        return CommandConsent.askedToConfirm(log, request.command());
     }
+
 }

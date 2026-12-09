@@ -1,14 +1,16 @@
 package com.eonmux.cadetcoder.net;
 
-import com.eonmux.cadetcoder.ai.OutputWindow;
-import com.eonmux.cadetcoder.config.ConfigManager;
+import com.eonmux.cadetcoder.ai.RequestSettings;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.config.AiConfig;
 import com.eonmux.cadetcoder.config.Configuration;
-import com.eonmux.cadetcoder.test.PinnedCatalog;
+import com.eonmux.cadetcoder.testing.TestClock;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -29,102 +31,104 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * <h2>What is locked here</h2>
  *
- * <p>That a gateway's Claude gets the ceiling Claude has; that a ceiling the user configured beats
- * anything the catalog says; and that when genuinely nothing is known, the assumption is stated
- * rather than applied in silence.</p>
+ * <p>That the wire asks for the ceiling naming the connector it serves, the model as the request
+ * names it, and the vendor whose protocol it speaks -- which is what lets a gateway's Claude be
+ * looked up as Claude -- and sends the answer; that a ceiling the user configured is sent without
+ * asking; and that a wire told nothing still sends a number every model accepts. Where the answer
+ * comes from is the catalog's business and is stood in for here.</p>
  */
 class TheCeilingSentWhenNoneWasAskedForIsNotAguessTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    /** A model the catalog lists under {@code anthropic}, and the ceiling it publishes. */
-    private static final String CATALOGUED_MODEL   = "claude-sonnet-4-5";
-    private static final String UNCATALOGUED_MODEL = "a-model-no-catalog-knows";
+    private static final String CATALOGUED_MODEL = "claude-sonnet-4-5";
 
-    /** What the catalog publishes for {@link #CATALOGUED_MODEL}. */
-    private static final long PUBLISHED_CEILING = 64_000;
+    /** What the stand-in catalog publishes for every model it is asked about. */
+    private static final int PUBLISHED_CEILING = 64_000;
 
-    private int           originalMaxTokens;
-    private PinnedCatalog catalog;
+    /** Answers as a catalog would for a model it lists, and records each question it is asked. */
+    private static final class CatalogStandIn implements RequiredOutputCeiling {
 
-    @BeforeEach
-    void rememberWhatWasConfigured() {
-        originalMaxTokens = ai().getMaxTokens();
-        ai().setMaxTokens(OutputBudget.UNLIMITED);
-        // Pinned, because models.dev retires a model and the live catalog then publishes nothing
-        // for it; what a gateway is sent compared with the vendor is what these tests are about.
-        catalog = PinnedCatalog.of(Map.of("anthropic", PinnedCatalog.provider(
-                PinnedCatalog.model(CATALOGUED_MODEL, 200_000, PUBLISHED_CEILING))));
+        private final List<List<String>> questions = new ArrayList<>();
+
+        @Override
+        public synchronized int forRequiredCeiling(String providerId, String modelId, String vendorId) {
+            questions.add(List.of(providerId, modelId, vendorId));
+            return PUBLISHED_CEILING;
+        }
+
+        synchronized List<List<String>> questions() {
+            return List.copyOf(questions);
+        }
     }
 
-    @AfterEach
-    void restoreWhatWasConfigured() {
-        catalog.close();
-        ai().setMaxTokens(originalMaxTokens);
-    }
-
-    private static Configuration.AiConfig ai() {
-        return ConfigManager.getInstance().getConfig().getAi();
-    }
-
-    /**
-     * What the Anthropic connector itself is sent for the catalogued model.
-     *
-     * <p>Read through the public entry point rather than the catalog, because the claim every test
-     * below makes is that a gateway is treated the same as the vendor -- and that is a comparison
-     * between two answers of the same method, not between an answer and a number copied out of a
-     * snapshot that will be refreshed.</p>
-     */
-    private static int ceilingForTheVendorsOwnDoor() {
-        return OutputWindow.forRequiredCeiling(
-                AnthropicBackend.DEFAULT_PROVIDER_ID, CATALOGUED_MODEL,
-                AnthropicBackend.DEFAULT_PROVIDER_ID);
-    }
+    private final CatalogStandIn catalog = new CatalogStandIn();
 
     /** The {@code max_tokens} the Messages wire would send for a provider and model. */
-    private static int ceilingSentBy(String providerId, String modelId) throws Exception {
+    private int ceilingSentBy(String providerId, String modelId) throws JsonProcessingException {
+        return ceilingSentBy(providerId, modelId, OutputBudget.UNLIMITED);
+    }
+
+    /** The {@code max_tokens} the Messages wire would send for a request that asked for one. */
+    private int ceilingSentBy(String providerId, String modelId, int asked)
+            throws JsonProcessingException {
+        WireKnowledge wire = new WireKnowledge(SystemPromptOpening.NONE, catalog,
+                                               new PromptCachePolicy(), new StreamRefusals());
+        return ceilingSentBy(BackendSettings.builder(modelId).providerId(providerId).wire(wire), asked);
+    }
+
+    private static int ceilingSentBy(BackendSettings.Builder settings, int asked)
+            throws JsonProcessingException {
         AnthropicBackend backend =
-                new AnthropicBackend(modelId, "https://example.invalid", "key", providerId);
+                new AnthropicBackend(settings.baseUrl("https://example.invalid").apiKey("key")
+                                             .clock(TestClock.standing()).build());
         String json = MAPPER.writeValueAsString(
-                backend.buildBody("system", "user", 0.7f, OutputBudget.UNLIMITED, false));
+                backend.buildBody(new PromptData("system", "user"),
+                                  0.7f, asked, CacheBreakpoints.NONE));
         return MAPPER.readTree(json).get("max_tokens").asInt();
     }
 
     @Test
     void agatewaysClaudeGetsTheCeilingClaudeHas() throws Exception {
-        int published = ceilingForTheVendorsOwnDoor();
-        assertThat(published)
-                .as("the ceiling the catalog publishes for the model")
-                .isEqualTo((int) PUBLISHED_CEILING);
-
         assertThat(ceilingSentBy("commandcode", CATALOGUED_MODEL))
                 .as("the same model reached through a different door is the same model")
-                .isEqualTo(published);
+                .isEqualTo(PUBLISHED_CEILING);
+        assertThat(catalog.questions())
+                .as("the vendor is named, so a connector the catalog does not list is no obstacle")
+                .containsExactly(
+                        List.of("commandcode", CATALOGUED_MODEL, AnthropicBackend.DEFAULT_PROVIDER_ID));
     }
 
     @Test
-    void agatewayThatQualifiesTheModelIdIsStillUnderstood() throws Exception {
+    void agatewayThatQualifiesTheModelIdIsAskedAboutItAsNamed() throws Exception {
         assertThat(ceilingSentBy("openrouter", "anthropic/" + CATALOGUED_MODEL))
-                .isEqualTo(ceilingForTheVendorsOwnDoor());
+                .isEqualTo(PUBLISHED_CEILING);
+        assertThat(catalog.questions()).containsExactly(
+                List.of("openrouter", "anthropic/" + CATALOGUED_MODEL, AnthropicBackend.DEFAULT_PROVIDER_ID));
     }
 
     @Test
     void theAnthropicConnectorItselfIsUnaffected() throws Exception {
-        assertThat(ceilingSentBy("anthropic", CATALOGUED_MODEL))
-                .isEqualTo(ceilingForTheVendorsOwnDoor());
+        assertThat(ceilingSentBy(null, CATALOGUED_MODEL)).isEqualTo(PUBLISHED_CEILING);
+        assertThat(catalog.questions()).containsExactly(List.of(
+                AnthropicBackend.DEFAULT_PROVIDER_ID, CATALOGUED_MODEL, AnthropicBackend.DEFAULT_PROVIDER_ID));
     }
 
     @Test
     void aCeilingTheUserConfiguredBeatsAnythingTheCatalogSays() throws Exception {
-        ai().setMaxTokens(1234);
+        AiConfig ai = new Configuration().getAi();
+        ai.setMaxTokens(1234);
+        int asked = (Integer) RequestSettings.filledIn(Map.of(), ai).get(RequestSettings.MAX_TOKENS);
 
-        assertThat(ceilingSentBy("commandcode", CATALOGUED_MODEL)).isEqualTo(1234);
+        assertThat(ceilingSentBy("commandcode", CATALOGUED_MODEL, asked)).isEqualTo(1234);
+        assertThat(catalog.questions()).isEmpty();
     }
 
     @Test
     void aModelNothingKnowsAnythingAboutStillGetsAusableNumber() throws Exception {
-        assertThat(ceilingSentBy("acme", UNCATALOGUED_MODEL))
+        assertThat(ceilingSentBy(BackendSettings.builder("a-model-no-catalog-knows").providerId("acme"),
+                                 OutputBudget.UNLIMITED))
                 .as("the field is required, so some number has to go out")
-                .isEqualTo(OutputWindow.DEFAULT_TOKENS);
+                .isEqualTo(OutputBudget.ASSUMED_CEILING);
     }
 }

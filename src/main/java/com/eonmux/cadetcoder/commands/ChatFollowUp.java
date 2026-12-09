@@ -1,10 +1,10 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.ai.parsing.AIAction;
 import com.eonmux.cadetcoder.ai.parsing.ParsedResponse;
 import com.eonmux.cadetcoder.commands.IterativeCommand.StepResult;
-import com.eonmux.cadetcoder.OutputFormatter;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -26,6 +26,8 @@ import java.util.regex.Pattern;
  * <p>Both turns hand control back to the state machine -- a recovered action re-enters at
  * {@code execute_single_action}, and so does a follow-up the model asked for. Re-entry is the whole
  * point of these turns, so the machine is what they are written against.</p>
+ *
+ * <p>Not thread-safe: it belongs to one {@link ChatCommand}.</p>
  */
 final class ChatFollowUp {
 
@@ -75,20 +77,16 @@ final class ChatFollowUp {
         if (ChatActions.carriesSuccessMarker(llmResponse)) {
             return theAnswer(context, llmResponse);
         }
-        // Parsed with the SAME multi-tier engine used by analyze_request so a follow-up turn is
-        // interpreted with identical confidence/validation/security logic (rather than the legacy
-        // regex which fabricated a "read" from plain prose).
+        // Parsed with the SAME multi-tier engine the first turn uses, so a follow-up turn is
+        // interpreted with identical confidence, validation and security logic.
         ParsedResponse parsed = chat.parseResponseWithEngine(llmResponse, context.getUserRequest());
 
-        List<ChatCommand.AIAction> actions = actionsIn(parsed);
+        List<AIAction> actions = ChatActions.requestedBy(parsed, chat);
         if (!actions.isEmpty()) {
             // See CompletionChallenge#capturePlan: filed once, on the first reply that proposed
             // work, so a closing question quotes the plan the run began with.
-            CompletionChallenge.capturePlan(context, llmResponse);
-            RefusedAction.noteAnActionRan(context);
-            context.setCurrentAction(actions.get(0));
-            context.setStep("execute_single_action");
-            return chat.executeStep(args, context.toMap(), null);
+            CompletionChallenge.capturePlan(context, llmResponse, chat.settings().ai());
+            return run(args, context, actions.get(0));
         }
         String refused = RefusedAction.reason(parsed);
         if (refused != null) {
@@ -98,6 +96,14 @@ final class ChatFollowUp {
             return correctTheFormat(context, llmResponse);
         }
         return theAnswer(context, llmResponse);
+    }
+
+    /** Runs the action a reply proposed, which re-enters the machine at the action step. */
+    private StepResult run(String[] args, ChatContext context, AIAction action) {
+        RefusedAction.noteAnActionRan(context);
+        context.setCurrentAction(action);
+        context.setStep("execute_single_action");
+        return chat.executeStep(args, context.toMap(), null);
     }
 
     /**
@@ -119,29 +125,41 @@ final class ChatFollowUp {
         // unstructured reply is still a format failure, and must not have a guessed command run for
         // it -- reporting "done" having executed nothing is what made the agent look like it acted.
         if (ChatActions.carriesSuccessMarker(llmResponse)) {
-            context.setFormatRetryCount(0);
-            String answer = ChatActions.withoutThinking(llmResponse);
-            StepResult questioned = CompletionChallenge.questioning(context, answer);
-            if (questioned != null) {
-                return questioned;
-            }
-            OutputFormatter.println(answer);
-            return StepResult.success("", context.toMap());
+            return correctedAnswer(context, llmResponse);
         }
         ParsedResponse parsed = chat.parseResponseWithEngine(llmResponse, context.getUserRequest());
-        List<ChatCommand.AIAction> actions = actionsIn(parsed);
+        List<AIAction> actions = ChatActions.requestedBy(parsed, chat);
         if (!actions.isEmpty()) {
             context.setFormatRetryCount(0);
             // A corrected reply that proposed work files the plan the same as any other first
             // action; see CompletionChallenge#capturePlan.
-            CompletionChallenge.capturePlan(context, llmResponse);
-            RefusedAction.noteAnActionRan(context);
-            context.setCurrentAction(actions.get(0));
-            context.setStep("execute_single_action");
-            return chat.executeStep(args, context.toMap(), null);
+            CompletionChallenge.capturePlan(context, llmResponse, chat.settings().ai());
+            return run(args, context, actions.get(0));
         }
-        // Checked before the ceiling: a corrected reply that the screen refused DID follow the
-        // format, and giving up on its format is how a run ended above a well-formed block.
+        return stillWrong(context, parsed, llmResponse);
+    }
+
+    /** A corrected reply that is the answer, unless uber mode sends it back to be checked. */
+    private StepResult correctedAnswer(ChatContext context, String llmResponse) {
+        context.setFormatRetryCount(0);
+        String     answer     = ChatActions.withoutThinking(llmResponse);
+        StepResult questioned = CompletionChallenge.questioning(context, answer,
+                                                                chat.settings().ai(), chat.jobs());
+        if (questioned != null) {
+            return questioned;
+        }
+        OutputFormatter.println(answer);
+        return StepResult.success("", context.toMap());
+    }
+
+    /**
+     * A corrected reply that proposed nothing that can run: refused, asked again, or given up on.
+     *
+     * <p>The refusal is checked before the ceiling: a corrected reply that the screen refused DID
+     * follow the format, and giving up on its format would end a run above a well-formed block.</p>
+     */
+    private static StepResult stillWrong(ChatContext context, ParsedResponse parsed,
+                                         String llmResponse) {
         String refused = RefusedAction.reason(parsed);
         if (refused != null) {
             return RefusedAction.tellTheModel(context, refused);
@@ -152,19 +170,6 @@ final class ChatFollowUp {
         return FormatRetry.askAgain(context, "Format still incorrect, attempt",
                 FormatRetry.correction("Your format is still wrong.",
                                        "Generate the ACTION block now:"));
-    }
-
-    /**
-     * The actions a parsed reply actually asks for.
-     *
-     * <p>A low-confidence fuzzy or semantic fallback means the model answered in prose rather than
-     * asking for a tool, so nothing is run for it: executing the parser's guess is how a run ends up
-     * reading a file nobody named.</p>
-     */
-    private List<ChatCommand.AIAction> actionsIn(ParsedResponse parsed) {
-        return ChatActions.isFallbackOnly(parsed)
-                ? new ArrayList<>()
-                : ChatActions.runnable(parsed, chat);
     }
 
     /** A reply that meant to be an action but could not be read as one. */
@@ -192,7 +197,8 @@ final class ChatFollowUp {
         // The one place a run that did work ends by answering, and therefore where uber mode has to
         // question it. Checked before anything is logged as final: a claim being sent back is not a
         // final answer, and recording it as one would put two of them in the session history.
-        StepResult questioned = CompletionChallenge.questioning(context, answer);
+        StepResult questioned = CompletionChallenge.questioning(context, answer,
+                                                                chat.settings().ai(), chat.jobs());
         if (questioned != null) {
             return questioned;
         }
@@ -225,43 +231,49 @@ final class ChatFollowUp {
      */
     StepResult afterAFailure(String[] args, ChatContext context, String llmResponse) {
         if (llmResponse == null) {
-            // The step is deliberately left alone: the question has not been answered, so the next
-            // reply has to come back to this same turn rather than be read as what to do instead.
-            return new StepResult(false, "Please choose an option", context.toMap(),
-                                  "Please reply with a new ACTION block, or with 'retry', 'skip' "
-                                  + "or 'stop'.")
-                    .addressedToModel();
+            return askedAgain(context);
         }
         if (ChatActions.carriesSuccessMarker(llmResponse)) {
             return theAnswer(context, llmResponse);
         }
-        // An action block is an answer to the question, and the most useful one there is: a model
+        // An action block answers the question, and is the most useful answer there is: a model
         // that has read the error and written a different command has said "retry, like this".
-        // Read only as one of the three words, it was none of them, so the run skipped the step it
-        // had just been told how to do and asked what to do next instead -- a whole turn spent
-        // discarding the correction.
+        // Read only as one of the three words, it would be none of them, and the correction would
+        // be discarded.
         ParsedResponse parsed = chat.parseResponseWithEngine(llmResponse, context.getUserRequest());
-        List<ChatCommand.AIAction> actions = actionsIn(parsed);
+        List<AIAction> actions = ChatActions.requestedBy(parsed, chat);
         if (!actions.isEmpty()) {
             context.setActionRetryCount(0);
-            RefusedAction.noteAnActionRan(context);
-            context.setCurrentAction(actions.get(0));
-            context.setStep("execute_single_action");
-            return chat.executeStep(args, context.toMap(), null);
+            return run(args, context, actions.get(0));
         }
         String refused = RefusedAction.reason(parsed);
         if (refused != null) {
             return RefusedAction.tellTheModel(context, refused);
         }
+        return chosen(args, context, choiceIn(llmResponse));
+    }
 
-        switch (choiceIn(llmResponse)) {
+    /**
+     * The failure put to the model again. The step is deliberately left alone: the question has not
+     * been answered, so the next reply has to come back to this same turn rather than be read as
+     * what to do instead.
+     */
+    private static StepResult askedAgain(ChatContext context) {
+        return StepResult.continuing("Please choose an option", context.toMap(),
+                              "Please reply with a new ACTION block, or with 'retry', 'skip' "
+                              + "or 'stop'.")
+                .addressedToModel();
+    }
+
+    /** Does what the model chose to do about the failure. */
+    private StepResult chosen(String[] args, ChatContext context, String choice) {
+        switch (choice) {
             case "retry":
                 return retry(args, context);
             case "skip":
                 return moveOn(context, "Action skipped", "The action was skipped. " + WHAT_NEXT);
             case "stop":
-                // A deliberate 'stop' is a clean termination, not a failure: it preserves the
-                // pre-refactor exit code of 0.
+                // A deliberate 'stop' is a clean termination, not a failure, so it exits with 0.
                 return StepResult.success("Execution stopped by user", context.toMap());
             default:
                 return moveOn(context,
@@ -281,8 +293,7 @@ final class ChatFollowUp {
      * because a model asked a three-way question routinely answers in a sentence. A reasoning block
      * is stripped first: it discusses all three words, and matching inside it would pick whichever
      * the model happened to mention first rather than the one it settled on. The pattern matches
-     * across lines, which the original did not -- a reasoning block is almost always multi-line, so
-     * without that the strip did nothing and every such reply was decided by its reasoning.</p>
+     * across lines, because a reasoning block is almost always multi-line.</p>
      *
      * @param llmResponse what the model said
      * @return {@code retry}, {@code skip}, {@code stop}, or the reply itself when it is none of them
@@ -301,31 +312,34 @@ final class ChatFollowUp {
                           "The action failed after " + MAX_ACTION_RETRIES + " retry attempts. "
                           + WHAT_NEXT);
         }
-        ChatCommand.AIAction failed  = context.getFailedAction();
-        String               type    = context.getLastErrorType();
-        String               details = context.getLastErrorDetails();
-
-        if (ActionRecovery.isMendable(failed, type, details)) {
-            chat.logDebug("Error Recovery", "Attempting automatic recovery for " + failed.command);
-            ChatCommand.AIAction mended = recovery.mended(failed, type, details, context);
-            if (mended != null) {
-                chat.logStep("Error Recovery", "Successfully recovered from " + type + " error");
-                OutputFormatter.printInfo(
-                        "Automatically fixed the issue with " + failed.command + " command");
-                context.setCurrentAction(mended);
-            } else {
-                chat.logDebug("Error Recovery",
-                              "Automatic recovery failed, proceeding with normal retry");
-            }
-        }
+        mendIfPossible(context);
         context.setActionRetryCount(attempts + 1);
         context.setStep("execute_single_action");
         return chat.executeStep(args, context.toMap(), null);
     }
 
+    /** Puts the mended action up to be retried, when the failure is one that can be mended. */
+    private void mendIfPossible(ChatContext context) {
+        AIAction failed  = context.getFailedAction();
+        String               type    = context.getLastErrorType();
+        String               details = context.getLastErrorDetails();
+        if (!ActionRecovery.isMendable(failed, type, details)) {
+            return;
+        }
+        chat.logDebug("Error Recovery", "Attempting automatic recovery for " + failed.command());
+        AIAction mended = recovery.mended(failed, type, details, context);
+        if (mended == null) {
+            chat.logDebug("Error Recovery", "Automatic recovery failed, proceeding with normal retry");
+            return;
+        }
+        chat.logStep("Error Recovery", "Successfully recovered from " + type + " error");
+        OutputFormatter.printInfo("Automatically fixed the issue with " + failed.command() + " command");
+        context.setCurrentAction(mended);
+    }
+
     /** Leaves the failed action behind and asks the model what it wants to do instead. */
     private StepResult moveOn(ChatContext context, String outcome, String prompt) {
         context.setStep("next_step");
-        return new StepResult(false, outcome, context.toMap(), prompt).addressedToModel();
+        return StepResult.continuing(outcome, context.toMap(), prompt).addressedToModel();
     }
 }

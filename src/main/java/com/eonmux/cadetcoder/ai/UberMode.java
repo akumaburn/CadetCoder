@@ -1,7 +1,8 @@
 package com.eonmux.cadetcoder.ai;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
+import com.eonmux.cadetcoder.config.AiConfig;
 import com.eonmux.cadetcoder.prompts.PromptResource;
+import com.eonmux.cadetcoder.prompts.PromptTemplateEngine;
 
 import java.util.List;
 
@@ -29,17 +30,17 @@ import java.util.List;
  * survives the questioning ends the run; a claim that does not turns into more work, which is the
  * entire point.</p>
  *
- * <h2>What ends a run, now that nothing counts down</h2>
+ * <h2>What ends a run, and why nothing counts down</h2>
  *
  * <p>There are a fixed few questions and the run ends when the model has answered all of them in a
  * row without doing anything in between. Doing something puts it back at the first one. So the
  * questions are unbounded over a run -- a model that keeps finding work keeps being asked -- while
  * a model with nothing left to do answers its way out in as many turns as there are questions.</p>
  *
- * <p>This replaces a fixed budget of questions per run. A budget ended runs for the wrong reason:
- * it stopped asking after the second claim, so the claims a long run made after that were the ones
- * nobody checked, and those are the claims worth checking. It also meant a run could end with the
- * model having never once answered the closing questions cleanly -- it simply outlasted them.</p>
+ * <p>A fixed budget of questions per run would end runs for the wrong reason: it stops asking after
+ * the second claim, so the claims a long run makes after that are the ones nobody checks, and those
+ * are the claims worth checking. It also lets a run end with the model having never once answered
+ * the closing questions cleanly -- it simply outlasts them.</p>
  *
  * <h2>Why it is off by default</h2>
  *
@@ -101,15 +102,12 @@ public final class UberMode {
     private UberMode() {
     }
 
-    /** @return whether runs are being driven to the end */
-    public static boolean isOn() {
-        try {
-            return ConfigManager.getInstance().getConfig().getAi().isUberMode();
-        } catch (RuntimeException e) {
-            // A configuration this cannot be read from is not a reason to change how a run behaves;
-            // the answer that changes nothing is the safe one.
-            return false;
-        }
+    /**
+     * @param ai the AI settings
+     * @return whether runs are being driven to the end
+     */
+    public static boolean isOn(AiConfig ai) {
+        return ai.isUberMode();
     }
 
     /** @return how many questions a claim has to survive, in a row, for the run to end */
@@ -120,10 +118,12 @@ public final class UberMode {
     /**
      * What the model is told about working this way, for the system prompt.
      *
+     * @param ai      the AI settings, which say whether the mode is on
+     * @param prompts the engine the directive is read from
      * @return the directive, or an empty string when the mode is off or the prompt is absent
      */
-    public static String directive() {
-        return isOn() ? PromptResource.text(PROMPT_NAME) : "";
+    public static String directive(AiConfig ai, PromptTemplateEngine prompts) {
+        return isOn(ai) ? PromptResource.text(prompts, PROMPT_NAME) : "";
     }
 
     /**
@@ -136,10 +136,13 @@ public final class UberMode {
      * until the task is finished describes nothing it is doing.</p>
      *
      * @param commandPrompt what the command tells the model it is doing
+     * @param ai            the AI settings, which say whether the mode is on
+     * @param prompts       the engine the directive is read from
      * @return the prompt to send, unchanged when the mode is off
      */
-    public static String applyTo(String commandPrompt) {
-        String directive = directive();
+    public static String applyTo(String commandPrompt, AiConfig ai,
+                                 PromptTemplateEngine prompts) {
+        String directive = directive(ai, prompts);
         if (directive.isEmpty()) {
             return commandPrompt;
         }
@@ -160,6 +163,27 @@ public final class UberMode {
     }
 
     /**
+     * A run's claim of completion, and what it is checked against.
+     *
+     * @param request what the run was asked for, or {@code null} when it is not known
+     * @param plan    the plan the run filed before any work, or {@code null} when it filed none
+     * @param claim   what the model said when it declared the work finished
+     */
+    public record Claim(String request, String plan, String claim) {
+
+        /**
+         * A claim from a run that filed no plan.
+         *
+         * @param request what the run was asked for, or {@code null} when it is not known
+         * @param claim   what the model said when it declared the work finished
+         * @return the claim
+         */
+        public static Claim unplanned(String request, String claim) {
+            return new Claim(request, null, claim);
+        }
+    }
+
+    /**
      * Everything a run is sent back with when its claim of completion is questioned.
      *
      * <h2>Why the request leads and the claim follows it</h2>
@@ -171,40 +195,26 @@ public final class UberMode {
      * model asked whether it is "really done" agrees; a model asked whether a named claim holds
      * against a named request has to look.</p>
      *
+     * <h2>Why the plan travels with the question</h2>
+     *
+     * <p>The question asks for an account of every item of the plan, and the transcript is no
+     * place to find it -- rewritten by compaction as a run grows, and in any case however many
+     * turns back memory reaches. Asked to account for a plan it cannot see, a run reconstructs one
+     * from what its exploration has turned up, and the reconstruction becomes the work: a session
+     * can spend its whole remainder on a plan item it has just then invented. Quoted verbatim from
+     * what the run filed before its first action, the plan is the scope contract rather than a
+     * recollection the question invites.</p>
+     *
      * @param round       which question in the sequence this is, counting from 1
-     * @param request     what the run was asked for, if it is known
-     * @param claim       what the model said when it declared the work finished
+     * @param claimed     the claim, the request it answers and the plan it was made under
      * @param howToFinish what the model should answer instead if the claim does hold, in the form
      *                    the calling loop actually reads
      * @return the prompt
      */
-    public static String challenge(int round, String request, String claim, String howToFinish) {
-        return challenge(round, request, claim, howToFinish, null);
-    }
-
-    /**
-     * The same challenge, with the plan the run filed carried into it.
-     *
-     * <h2>Why the plan travels with the question</h2>
-     *
-     * <p>The question asks for an account of every item of the plan, and the only copy of that
-     * plan used to live in the transcript -- rewritten by compaction as a run grows, and in any
-     * case however many turns back memory reaches. Asked to account for a plan it could not see, a
-     * run reconstructed one from what its exploration had turned up, and the reconstruction
-     * became the work: one real session spent its whole remainder reconciling documentation a
-     * plan item it had just then invented. Quoted verbatim from what the run filed before its
-     * first action, the plan is the scope contract rather than a recollection the question
-     * invites.</p>
-     *
-     * @param round       which question in the sequence this is, counting from 1
-     * @param request     what the run was asked for, if it is known
-     * @param claim       what the model said when it declared the work finished
-     * @param howToFinish what the model should answer instead if the claim does hold
-     * @param plan        the plan the run filed before any work, or {@code null} when it filed none
-     * @return the prompt
-     */
-    public static String challenge(int round, String request, String claim, String howToFinish,
-                                   String plan) {
+    public static String challenge(int round, Claim claimed, String howToFinish) {
+        String request = claimed.request();
+        String plan    = claimed.plan();
+        String claim   = claimed.claim();
         StringBuilder prompt = new StringBuilder();
         if (request != null && !request.isBlank()) {
             prompt.append("The request was: ").append(request.strip()).append("\n\n");
@@ -236,9 +246,10 @@ public final class UberMode {
      * consecutively, and only a model that has genuinely stopped working can reach it.</p>
      *
      * @param passed how many questions this run has answered since it last did any work
+     * @param ai     the AI settings, which say whether the mode is on
      * @return whether to question the claim now being made
      */
-    public static boolean shouldQuestion(int passed) {
-        return isOn() && passed < QUESTIONS.size();
+    public static boolean shouldQuestion(int passed, AiConfig ai) {
+        return isOn(ai) && passed < QUESTIONS.size();
     }
 }

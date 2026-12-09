@@ -1,6 +1,5 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
 
 import java.util.Map;
 import java.util.Objects;
@@ -14,11 +13,8 @@ public interface IterativeCommand extends CommandRegistry.Command {
     /**
      * The title the run is announced under, or {@code null} to announce nothing.
      *
-     * <p>The executor used to print {@code "Starting iterative execution for " + getClass()
-     * .getSimpleName()} unconditionally, which both leaked the internal Java type name and produced
-     * a second frame for the commands that already announce themselves -- a chat run opened with
-     * {@code Starting iterative execution for ChatCommand} immediately followed by
-     * {@code Processing your request: ...}.</p>
+     * <p>Named by the command rather than by its Java type, and only once: a command that already
+     * announces itself would otherwise open with two frames, the second naming an internal class.</p>
      *
      * <p>The default names the command, which is what the commands with no announcement of their own
      * (analyze, explain, refactor, search) need. A command that prints its own opening line returns
@@ -102,23 +98,24 @@ public interface IterativeCommand extends CommandRegistry.Command {
      *   <li>{@code nextPrompt} may be null, but must not be null when {@code isComplete} is false,
      *       otherwise execution ends with a "no next prompt" warning.</li>
      * </ul>
+     *
+     * <p>Immutable apart from the context map it carries, which belongs to the run that made it; a
+     * result is handed from one step to the next on the run's one thread.</p>
      */
-    class StepResult {
+    final class StepResult {
 
         /**
          * Who a step's next prompt is written for.
          *
          * <p>The executor has to route a prompt to the model or to the person at the terminal, and
-         * it used to decide by reading the prompt: a yes/no, a "please specify", an "option 1". That
-         * cannot work, because a prompt is not only authored text. {@code ChatCommand} builds its
-         * next prompt by embedding the output the last command produced, so a {@code read} or
-         * {@code grep} over a file containing any of those phrases turned the model's own instruction
-         * into a question aimed at the user — an unanswerable one, since the text explaining it was
-         * never shown.</p>
+         * reading the prompt cannot decide it, because a prompt is not only authored text.
+         * {@code ChatCommand} builds its next prompt by embedding the output the last command
+         * produced, so a {@code read} or {@code grep} over a file containing a yes/no or a "please
+         * specify" would turn the model's own instruction into an unanswerable question aimed at the
+         * user.</p>
          *
-         * <p>Whoever writes the prompt knows the answer without guessing, so they say. This mirrors
-         * the fix already applied to {@link #isError()}, which had the same defect in the same shape:
-         * a substring scan of captured output, replaced by an explicit flag with a narrow fallback.</p>
+         * <p>Whoever writes the prompt knows the answer without guessing, so they say -- as
+         * {@link #isError()} is decided by an explicit flag with only a narrow fallback.</p>
          */
         enum Audience {
             /** The prompt states a protocol only the model can satisfy. */
@@ -127,63 +124,77 @@ public interface IterativeCommand extends CommandRegistry.Command {
             USER
         }
 
-        private final boolean             isComplete;
         private final String              output;
         private final Map<String, Object> context;
         private final String              nextPrompt;
-        // null = unspecified -> isError() falls back to a heuristic over output.
-        private final Boolean             error;
+        private final Ending              ending;
         // null = undeclared -> the executor falls back to reading the prompt.
         private final Audience            audience;
-        // A run the user took back: neither a success nor a failure. See interrupted().
-        private final boolean             interrupted;
 
         /**
-         * Creates a step result with an unspecified error state (the executor classifies it via
-         * the heuristic in {@link #isError()}).
+         * Where the run stands after this step, and what it came to when it ended.
          *
-         * @param isComplete whether the iterative execution is complete
+         * <p>One value rather than a completion flag beside an error flag: a run that goes on has not
+         * succeeded or failed yet, and a run the user took back is neither, so of the four
+         * combinations of two flags only some are states a run can be in.</p>
+         */
+        private enum Ending {
+            /** The run goes on with the next prompt. */
+            GOING_ON,
+            /** The run ended without saying how; {@link #isError()} reads the output. */
+            ENDED,
+            /** The run ended and did what it was asked. */
+            SUCCEEDED,
+            /** The run ended and failed. */
+            FAILED,
+            /** The run ended because the user took it back: neither a success nor a failure. */
+            TAKEN_BACK
+        }
+
+        private StepResult(Ending ending, String output, Map<String, Object> context,
+                           String nextPrompt) {
+            this.ending     = ending;
+            this.output     = output;
+            this.context    = Objects.requireNonNull(context, "context cannot be null");
+            this.nextPrompt = nextPrompt;
+            this.audience   = null;
+        }
+
+        /** A copy of {@code base} with its audience replaced. */
+        private StepResult(StepResult base, Audience audience) {
+            this.ending     = base.ending;
+            this.output     = base.output;
+            this.context    = base.context;
+            this.nextPrompt = base.nextPrompt;
+            this.audience   = audience;
+        }
+
+        /**
+         * A step after which the run goes on, with an unspecified error state (the executor
+         * classifies it via the heuristic in {@link #isError()}).
+         *
          * @param output     human-readable output for this step; may be null
          * @param context    the context to propagate to the next step; must not be null
-         * @param nextPrompt the prompt for the next step; may be null, but should be non-null when
-         *                   {@code isComplete} is false
+         * @param nextPrompt the prompt for the next step; should be non-null, or the run ends with a
+         *                   "no next prompt" warning
+         * @return the result
          * @throws NullPointerException if {@code context} is null
          */
-        public StepResult(boolean isComplete, String output, Map<String, Object> context, String nextPrompt) {
-            this(isComplete, output, context, nextPrompt, null);
+        public static StepResult continuing(String output, Map<String, Object> context,
+                                            String nextPrompt) {
+            return new StepResult(Ending.GOING_ON, output, context, nextPrompt);
         }
 
         /**
-         * Creates a step result with an explicit success/error state.
+         * A step that ends the run without saying whether it succeeded; {@link #isError()} reads
+         * the output for a structured sentinel.
          *
-         * @param error {@code Boolean.TRUE} if this step is a failure, {@code Boolean.FALSE} for an
-         *              explicit success, or {@code null} to leave it unspecified (heuristic fallback)
-         * @throws NullPointerException if {@code context} is null
+         * @param output  what the run came to
+         * @param context the context to carry out of the run; must not be null
+         * @return the result
          */
-        public StepResult(boolean isComplete, String output, Map<String, Object> context, String nextPrompt,
-                          Boolean error) {
-            this(isComplete, output, context, nextPrompt, error, null);
-        }
-
-        /**
-         * Creates a step result that also declares who its next prompt is addressed to.
-         *
-         * @param audience {@code null} to leave it undeclared, so the executor reads the prompt
-         */
-        public StepResult(boolean isComplete, String output, Map<String, Object> context, String nextPrompt,
-                          Boolean error, Audience audience) {
-            this(isComplete, output, context, nextPrompt, error, audience, false);
-        }
-
-        private StepResult(boolean isComplete, String output, Map<String, Object> context,
-                           String nextPrompt, Boolean error, Audience audience, boolean interrupted) {
-            this.isComplete  = isComplete;
-            this.output      = output;
-            this.context     = Objects.requireNonNull(context, "context cannot be null");
-            this.nextPrompt  = nextPrompt;
-            this.error       = error;
-            this.audience    = audience;
-            this.interrupted = interrupted;
+        public static StepResult completed(String output, Map<String, Object> context) {
+            return new StepResult(Ending.ENDED, output, context, null);
         }
 
         /**
@@ -192,8 +203,7 @@ public interface IterativeCommand extends CommandRegistry.Command {
          * @return a new result; this one is unchanged
          */
         public StepResult addressedToModel() {
-            return new StepResult(isComplete, output, context, nextPrompt, error, Audience.MODEL,
-                                  interrupted);
+            return new StepResult(this, Audience.MODEL);
         }
 
         /**
@@ -202,8 +212,7 @@ public interface IterativeCommand extends CommandRegistry.Command {
          * @return a new result; this one is unchanged
          */
         public StepResult addressedToUser() {
-            return new StepResult(isComplete, output, context, nextPrompt, error, Audience.USER,
-                                  interrupted);
+            return new StepResult(this, Audience.USER);
         }
 
         /**
@@ -213,14 +222,26 @@ public interface IterativeCommand extends CommandRegistry.Command {
             return audience;
         }
 
-        /** Terminal success result: complete, explicitly not an error, no further prompt. */
+        /**
+         * Terminal success result: complete, explicitly not an error, no further prompt.
+         *
+         * @param output  what the run came to
+         * @param context the context to carry out of the run; must not be null
+         * @return the result
+         */
         public static StepResult success(String output, Map<String, Object> context) {
-            return new StepResult(true, output, context, null, Boolean.FALSE);
+            return new StepResult(Ending.SUCCEEDED, output, context, null);
         }
 
-        /** Terminal failure result: complete, explicitly an error, no further prompt. */
+        /**
+         * Terminal failure result: complete, explicitly an error, no further prompt.
+         *
+         * @param output  why the run failed
+         * @param context the context to carry out of the run; must not be null
+         * @return the result
+         */
         public static StepResult failure(String output, Map<String, Object> context) {
-            return new StepResult(true, output, context, null, Boolean.TRUE);
+            return new StepResult(Ending.FAILED, output, context, null);
         }
 
         /**
@@ -229,50 +250,53 @@ public interface IterativeCommand extends CommandRegistry.Command {
          *
          * <p>Not an error, because nothing went wrong and the reason is not worth printing in red;
          * not a success either, because the task it was given is not done. The executor reports it
-         * as {@link com.eonmux.cadetcoder.ExitCode#INTERRUPTED}, which is what {@code bash} and
-         * {@code workers} have always reported for the same event -- while the steps that used to
-         * build this out of {@link #success} told the shell the agent had finished the job.</p>
+         * as {@link com.eonmux.cadetcoder.util.ExitCode#INTERRUPTED}, which is what {@code bash} and
+         * {@code workers} report for the same event.</p>
          *
          * @param output  what to say about the run that was stopped
          * @param context the context to carry out of the run; must not be null
          * @return a completed result marked as taken back
          */
         public static StepResult interrupted(String output, Map<String, Object> context) {
-            return new StepResult(true, output, context, null, Boolean.FALSE, null, true);
+            return new StepResult(Ending.TAKEN_BACK, output, context, null);
         }
 
+        /** @return whether the run ends with this step */
         public boolean isComplete() {
-            return isComplete;
+            return ending != Ending.GOING_ON;
         }
 
+        /** @return what the step has to say, or {@code null} */
         public String getOutput() {
             return output;
         }
 
+        /** @return the context the next step is taken with */
         public Map<String, Object> getContext() {
             return context;
         }
 
+        /** @return what the next step is asked, or {@code null} when there is none */
         public String getNextPrompt() {
             return nextPrompt;
         }
 
         /**
          * Whether this result represents a failure, used by the executor to choose the process
-         * exit code. An explicit error state (set via {@link #success}, {@link #failure}, or the
-         * 5-argument constructor) is authoritative and should be the source of truth for all new code.
+         * exit code. An explicit error state (set via {@link #success}, {@link #failure} or
+         * {@link #interrupted}) is authoritative and should be the source of truth for all new code.
          *
          * <p>When the error state is unspecified, the fallback is restricted to a structured
-         * {@code ERROR:} sentinel at the start of the output. The previous heuristic substring-scanned
-         * the entire (often command-captured) output for words like "Error"/"failed"/"not found",
-         * which misclassified perfectly successful output as a failure — e.g. a successful grep/read
-         * whose file content merely contains the word "Error", or a listing that mentions a file "not
-         * found" elsewhere. The captured exit code is authoritative for command results; this sentinel
-         * only flags steps that deliberately mark themselves as errors via the {@code ERROR:} prefix.</p>
+         * {@code ERROR:} sentinel at the start of the output. Scanning the whole output for words like
+         * "Error" or "not found" would misclassify successful output -- a grep whose matches merely
+         * contain the word -- as a failure. The captured exit code is authoritative for command
+         * results; this sentinel only flags steps that deliberately mark themselves as errors.</p>
+         *
+         * @return whether this step failed
          */
         public boolean isError() {
-            if (error != null) {
-                return error;
+            if (hasExplicitErrorState()) {
+                return ending == Ending.FAILED;
             }
             if (output == null) {
                 return false;
@@ -293,12 +317,12 @@ public interface IterativeCommand extends CommandRegistry.Command {
          * @return whether the user asked for it to stop
          */
         public boolean isInterrupted() {
-            return interrupted;
+            return ending == Ending.TAKEN_BACK;
         }
 
-        /** Whether an explicit success/error state was provided (vs. relying on the heuristic). */
+        /** @return whether an explicit success or error state was given, rather than read from the output */
         public boolean hasExplicitErrorState() {
-            return error != null;
+            return ending == Ending.SUCCEEDED || ending == Ending.FAILED || ending == Ending.TAKEN_BACK;
         }
     }
 }

@@ -61,20 +61,24 @@ public record HarnessLimits(long compactionTokens, int keepRecentAnswers,
                                  STANDARD_SILENT_REPLIES);
     }
 
+    /** The same limits, compacting a request that would carry more than this many tokens. */
     public HarnessLimits withCompactionTokens(long tokens) {
         return new HarnessLimits(tokens, keepRecentAnswers, maxCallsPerDeliberation,
                                  maxSilentReplies);
     }
 
+    /** The same limits, keeping this many of the latest tool answers through a compaction. */
     public HarnessLimits withKeepRecentAnswers(int answers) {
         return new HarnessLimits(compactionTokens, answers, maxCallsPerDeliberation,
                                  maxSilentReplies);
     }
 
+    /** The same limits, allowing this many calls in a round before it is told to act. */
     public HarnessLimits withMaxCallsPerDeliberation(int calls) {
         return new HarnessLimits(compactionTokens, keepRecentAnswers, calls, maxSilentReplies);
     }
 
+    /** The same limits, stopping a run after this many replies in a row that did nothing. */
     public HarnessLimits withMaxSilentReplies(int replies) {
         return new HarnessLimits(compactionTokens, keepRecentAnswers, maxCallsPerDeliberation,
                                  replies);

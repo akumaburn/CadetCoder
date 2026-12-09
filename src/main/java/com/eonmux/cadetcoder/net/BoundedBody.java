@@ -71,7 +71,9 @@ public final class BoundedBody {
         }
         try {
             return Charset.forName(unquoted);
-        } catch (RuntimeException e) {
+        } catch (IllegalArgumentException unknownOrMalformed) {
+            // IllegalCharsetNameException and UnsupportedCharsetException both land here: a name
+            // this JVM cannot decode is no reason to fail the fetch.
             return StandardCharsets.UTF_8;
         }
     }
@@ -93,62 +95,89 @@ public final class BoundedBody {
             throw new IllegalArgumentException("a bounded read needs a stream, a charset and "
                                                + "somewhere to put the result");
         }
-        CharsetDecoder decoder = charset.newDecoder()
-                                        .onMalformedInput(CodingErrorAction.REPLACE)
-                                        .onUnmappableCharacter(CodingErrorAction.REPLACE);
-        ByteBuffer pending = ByteBuffer.allocate(CHUNK_BYTES);
-        CharBuffer decoded = CharBuffer.allocate(CHUNK_BYTES);
-        byte[]     chunk   = new byte[CHUNK_BYTES];
-
-        long taken = 0;
-        while (taken < limitBytes && pending.hasRemaining()) {
-            int wanted = (int) Math.min(pending.remaining(), limitBytes - taken);
+        Decoding decoding = new Decoding(charset, out);
+        byte[]   chunk    = new byte[CHUNK_BYTES];
+        long     taken    = 0;
+        while (taken < limitBytes && decoding.room() > 0) {
+            int wanted = (int) Math.min(decoding.room(), limitBytes - taken);
             int read   = raw.read(chunk, 0, wanted);
             if (read == -1) {
-                return finish(decoder, pending, decoded, out);
+                decoding.finish();
+                return false;
             }
             taken += read;
-            pending.put(chunk, 0, read);
+            decoding.take(chunk, read);
+        }
+
+        // One byte past the ceiling tells a truncated body from one that happened to end there.
+        if (raw.read() == -1) {
+            decoding.finish();
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * One body being decoded: bytes go in as they are read, characters come out into the caller's
+     * buffer. Confined to the thread reading the body.
+     */
+    private static final class Decoding {
+
+        private final CharsetDecoder decoder;
+        private final ByteBuffer     pending = ByteBuffer.allocate(CHUNK_BYTES);
+        private final CharBuffer     decoded = CharBuffer.allocate(CHUNK_BYTES);
+        private final StringBuilder  out;
+
+        /** Whether the body has ended, which tells the decoder no more bytes will follow. */
+        private boolean ended;
+
+        Decoding(Charset charset, StringBuilder out) {
+            this.decoder = charset.newDecoder()
+                                  .onMalformedInput(CodingErrorAction.REPLACE)
+                                  .onUnmappableCharacter(CodingErrorAction.REPLACE);
+            this.out = out;
+        }
+
+        /** @return how many more bytes the next read may take */
+        int room() {
+            return pending.remaining();
+        }
+
+        /** Decodes a chunk, more of the body possibly following it. */
+        void take(byte[] chunk, int length) {
+            pending.put(chunk, 0, length);
             pending.flip();
-            drain(decoder, pending, decoded, false, out);
+            decodeAvailable();
             // Anything the decoder could not yet make sense of is the start of a character whose
             // remaining bytes are in the next chunk, so it is kept for that chunk to complete.
             pending.compact();
         }
 
-        // One byte past the ceiling tells a truncated body from one that happened to end there.
-        if (raw.read() == -1) {
-            return finish(decoder, pending, decoded, out);
+        /** The body ended on its own, so whatever is left really is the end of it. */
+        void finish() {
+            ended = true;
+            pending.flip();
+            decodeAvailable();
+            while (!decoder.flush(decoded).isUnderflow()) {
+                emit();
+            }
+            emit();
         }
-        return true;
-    }
 
-    /** The body ended on its own, so whatever is left really is the end of it. */
-    private static boolean finish(CharsetDecoder decoder, ByteBuffer pending, CharBuffer decoded,
-                                  StringBuilder out) {
-        pending.flip();
-        drain(decoder, pending, decoded, true, out);
-        while (!decoder.flush(decoded).isUnderflow()) {
-            emit(decoded, out);
+        /** Decodes everything currently readable, making room whenever the character buffer fills. */
+        private void decodeAvailable() {
+            CoderResult result;
+            do {
+                result = decoder.decode(pending, decoded, ended);
+                emit();
+            } while (result.isOverflow());
         }
-        emit(decoded, out);
-        return false;
-    }
 
-    /** Decodes everything currently readable, making room whenever the character buffer fills. */
-    private static void drain(CharsetDecoder decoder, ByteBuffer pending, CharBuffer decoded,
-                              boolean endOfInput, StringBuilder out) {
-        CoderResult result;
-        do {
-            result = decoder.decode(pending, decoded, endOfInput);
-            emit(decoded, out);
-        } while (result.isOverflow());
-    }
-
-    /** Moves what has been decoded so far into the caller's buffer and clears the staging one. */
-    private static void emit(CharBuffer decoded, StringBuilder out) {
-        decoded.flip();
-        out.append(decoded);
-        decoded.clear();
+        /** Moves what has been decoded so far into the caller's buffer and clears the staging one. */
+        private void emit() {
+            decoded.flip();
+            out.append(decoded);
+            decoded.clear();
+        }
     }
 }

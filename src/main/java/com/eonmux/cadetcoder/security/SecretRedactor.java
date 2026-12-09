@@ -21,6 +21,8 @@ import java.util.regex.Pattern;
  * the only rule available is the name-based one, which is why {@link #redactHeader} and
  * {@link #redactArguments} exist beside shape matching. Text that must never be recorded should
  * not be handed to a logger in the first place.</p>
+ *
+ * <p>Stateless and thread-safe.</p>
  */
 public final class SecretRedactor {
 

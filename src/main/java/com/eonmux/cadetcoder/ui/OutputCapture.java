@@ -1,7 +1,5 @@
 package com.eonmux.cadetcoder.ui;
 
-import com.eonmux.cadetcoder.logging.SessionLogger;
-
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
@@ -25,6 +23,8 @@ import java.util.function.Consumer;
  * <p>It is not a general output-suppression mechanism. Code that wants to hide output should not
  * print it. This exists so concurrent work can be told apart, and it deliberately keeps every line
  * rather than dropping any, because a worker's output is the record of what it did.</p>
+ *
+ * <p>Thread-safe: every piece of state is thread-local, so each thread sees only its own sink.</p>
  */
 public final class OutputCapture {
 
@@ -107,7 +107,7 @@ public final class OutputCapture {
     private static java.io.PrintStream bridge(java.io.PrintStream delegate) {
         return OutputRouter.capturingStream(text -> {
             if (offerChunk(text)) {
-                SessionLogger.getInstance().logCommandOutput(text);
+                CollapsedOutput.logAsSaid(text);
                 return;
             }
             delegate.print(text);
@@ -224,17 +224,16 @@ public final class OutputCapture {
      *
      * <p>A capture belongs to a thread, and some work is handed to a thread of its own after the
      * capture is in place -- every interruptible command is, so that an interrupt has something to
-     * interrupt. The new thread starts with no sink, so everything the work printed went to the
-     * console and the caller was handed an empty transcript, unable to tell that from a command
-     * that printed nothing.</p>
+     * interrupt. The new thread starts with no sink, so without this everything the work prints
+     * goes to the console and the caller is handed an empty transcript, unable to tell that from a
+     * command that printed nothing.</p>
      *
      * <p>The two threads share the sink rather than each getting a copy, because the work is one
-     * command and its output is one transcript. They are not reliably sequenced, though, and the
-     * comment here used to say they were: when an interrupt's grace period expires,
-     * {@code CommandRegistry} stops waiting and reports while the command thread is still alive and
-     * still printing through this same sink. A sink handed on by this method is therefore written
-     * by two threads at once and has to be safe to be -- see {@code CapturedRun} for the collector
-     * that is, and for what an unsynchronized one did.</p>
+     * command and its output is one transcript. They are not reliably sequenced, though: when an
+     * interrupt's grace period expires, {@code CommandRegistry} stops waiting and reports while the
+     * command thread is still alive and still printing through this same sink. A sink handed on by
+     * this method is therefore written by two threads at once and has to be safe to be -- see
+     * {@code CapturedRun} for the collector that is, and for what an unsynchronized one does.</p>
      *
      * @param body the work about to be moved to another thread
      * @return the same work, wrapped so it reports to this thread's sink; unchanged when there is
@@ -281,7 +280,7 @@ public final class OutputCapture {
      * @param body what to run
      */
     public static void collectInto(Consumer<String> sink, Runnable body) {
-        collect(sink, body, false);
+        collect(sink, body, Delivery.SINK_ONLY);
     }
 
     /**
@@ -297,21 +296,24 @@ public final class OutputCapture {
      * @param body what to run
      */
     public static void collectAlongside(Consumer<String> sink, Runnable body) {
-        collect(sink, body, true);
+        collect(sink, body, Delivery.SINK_AND_CONSOLE);
     }
 
+    /** Where a collected thread's output goes besides its sink. */
+    private enum Delivery { SINK_ONLY, SINK_AND_CONSOLE }
+
     /**
-     * @param sink      receives every line
-     * @param body      what to run
-     * @param alsoPrint whether the console gets the output too
+     * @param sink     receives every line
+     * @param body     what to run
+     * @param delivery whether the console gets the output too
      */
-    private static void collect(Consumer<String> sink, Runnable body, boolean alsoPrint) {
+    private static void collect(Consumer<String> sink, Runnable body, Delivery delivery) {
         Consumer<String> previousSink    = SINK.get();
         StringBuilder    previousPartial = PARTIAL.get();
         boolean          previousEcho    = ECHOING.get();
         SINK.set(sink);
         PARTIAL.set(new StringBuilder());
-        ECHOING.set(alsoPrint);
+        ECHOING.set(delivery == Delivery.SINK_AND_CONSOLE);
         try {
             body.run();
         } finally {

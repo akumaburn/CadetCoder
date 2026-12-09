@@ -1,7 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 
 import org.junit.After;
@@ -10,16 +9,12 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import com.eonmux.cadetcoder.test.ProjectFolder;
-import org.mockito.MockedStatic;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * The expression that reaches the matcher is the expression the caller typed.
@@ -77,19 +72,14 @@ public class ApatternIsSearchedForAsTheUserWroteItTest {
 
     /** Runs one search over the temporary project and returns what the user would see. */
     private String grep(String... arguments) {
-        try (MockedStatic<ConfigManager> configured = mockStatic(ConfigManager.class)) {
-            ConfigManager manager = mock(ConfigManager.class);
-            Configuration config  = new Configuration();
-            config.getUi().setColorEnabled(false);
-            when(manager.getConfig()).thenReturn(config);
-            configured.when(ConfigManager::getInstance).thenReturn(manager);
+        TestServices services = TestServices.create();
+        services.settings().getUi().setColorEnabled(false);
 
-            String[] args = new String[arguments.length + 2];
-            System.arraycopy(arguments, 0, args, 0, arguments.length);
-            args[arguments.length]     = "-p";
-            args[arguments.length + 1] = project.getRoot().getAbsolutePath();
-            new GrepCommand().execute(args);
-        }
+        String[] args = new String[arguments.length + 2];
+        System.arraycopy(arguments, 0, args, 0, arguments.length);
+        args[arguments.length]     = "-p";
+        args[arguments.length + 1] = project.getRoot().getAbsolutePath();
+        services.command(GrepCommand.class).execute(args);
         return output.getAllOutput();
     }
 

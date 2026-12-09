@@ -1,8 +1,10 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.ai.PromptData;
+import com.eonmux.cadetcoder.ai.request.PromptData;
 import com.eonmux.cadetcoder.test.StubbedProvider;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.testing.TestServices;
 
 import org.junit.After;
 import org.junit.Before;
@@ -35,21 +37,30 @@ public class AqueuedMessageReachesTheNextTurnTest {
     private static final String NOTE = String.join("-", "keep", "every", "edit", "small");
 
     private TestOutputCapture output;
+    private TestServices      services;
+    private QueuedMessages    queued;
 
     @Before
     public void setUp() {
-        QueuedMessages.clear();
         System.setProperty("cadet.interactive", "false");
         output = new TestOutputCapture();
         output.startCapture();
-        QueuedMessages.ownedBy(Thread.currentThread());
     }
 
     @After
     public void tearDown() {
         output.stopCapture();
-        QueuedMessages.clear();
         System.clearProperty("cadet.interactive");
+    }
+
+    /**
+     * Builds the services over {@code model}, with this thread as the one whose run takes the
+     * messages, as the shell's own thread is.
+     */
+    private void runAnsweredBy(StubbedProvider model) {
+        services = TestServices.answeredBy(model);
+        queued   = services.services().queued();
+        queued.ownedBy(Thread.currentThread());
     }
 
     private static QueuedMessages.Line message(String text) {
@@ -69,25 +80,25 @@ public class AqueuedMessageReachesTheNextTurnTest {
         Mockito.when(command.executeStep(Mockito.any(), Mockito.anyMap(), Mockito.anyString()))
                .thenAnswer(call -> {
                    // Sent while the step runs, as a person typing during a command would.
-                   QueuedMessages.add(message("also check the docs"));
-                   return new IterativeCommand.StepResult(false, "the widget is blue",
+                   queued.add(message("also check the docs"));
+                   return IterativeCommand.StepResult.continuing("the widget is blue",
                                                           new HashMap<>(), "What next?");
                })
                .thenReturn(IterativeCommand.StepResult.success("done", new HashMap<>()));
 
-        try (StubbedProvider provider = StubbedProvider.answering("Looked at it.", "Done.")) {
-            new IterativeExecutor().execute(command, args);
+        StubbedProvider provider = StubbedProvider.answering("Looked at it.", "Done.");
+        runAnsweredBy(provider);
+        new IterativeExecutor(services.conversation()).execute(command, args);
 
-            List<String> prompts = userPrompts(provider);
-            assertThat(prompts).hasSize(2);
-            assertThat(prompts.get(0)).doesNotContain("also check the docs");
-            String second = prompts.get(1);
-            assertThat(second).contains("User: also check the docs");
-            assertThat(second.indexOf("User: also check the docs"))
-                    .as("after the step that was running when it was sent")
-                    .isGreaterThan(second.indexOf("Next prompt: What next?"));
-        }
-        assertThat(QueuedMessages.size()).isZero();
+        List<String> prompts = userPrompts(provider);
+        assertThat(prompts).hasSize(2);
+        assertThat(prompts.get(0)).doesNotContain("also check the docs");
+        String second = prompts.get(1);
+        assertThat(second).contains("User: also check the docs");
+        assertThat(second.indexOf("User: also check the docs"))
+                .as("after the step that was running when it was sent")
+                .isGreaterThan(second.indexOf("Next prompt: What next?"));
+        assertThat(queued.size()).isZero();
         assertThat(output.getAllOutput())
                 .contains("Added to the conversation: also check the docs");
     }
@@ -101,45 +112,45 @@ public class AqueuedMessageReachesTheNextTurnTest {
         Mockito.when(command.getInitialPrompt(args)).thenReturn("Look at the widget");
         Mockito.when(command.executeStep(Mockito.any(), Mockito.anyMap(), Mockito.anyString()))
                .thenAnswer(call -> {
-                   QueuedMessages.add(message("also check the docs"));
-                   return new IterativeCommand.StepResult(false, "the widget is blue",
+                   queued.add(message("also check the docs"));
+                   return IterativeCommand.StepResult.continuing("the widget is blue",
                                                           new HashMap<>(), "What next?");
                });
 
-        try (StubbedProvider ignored = StubbedProvider.refusingAt(2, "Looked at it.")) {
-            new IterativeExecutor().execute(command, args);
-        }
+        runAnsweredBy(StubbedProvider.refusingAt(2, "Looked at it."));
+        new IterativeExecutor(services.conversation()).execute(command, args);
 
-        assertThat(QueuedMessages.size()).isZero();
+        assertThat(queued.size()).isZero();
         assertThat(output.getAllOutput())
                 .contains("The run ended before the model read: also check the docs");
     }
 
     @Test
     public void theAgentsClassicLoopTakesTheMessageThroughTheStepContext() {
-        QueuedMessages.add(message(NOTE));
+        StubbedProvider provider = StubbedProvider.answering(LIST_FILES, "TASK COMPLETE: done");
+        runAnsweredBy(provider);
+        queued.add(message(NOTE));
 
-        try (StubbedProvider provider =
-                     StubbedProvider.answering(LIST_FILES, "TASK COMPLETE: done")) {
-            new IterativeExecutor().execute(new AgentCommand(),
-                                            new String[] {"--classic", "-y", "tidy the notes"});
+        new IterativeExecutor(services.conversation()).execute(services.command(AgentCommand.class),
+                                        new String[] {"--classic", "-y", "tidy the notes"});
 
-            assertThat(userPrompts(provider)).isNotEmpty();
-            assertThat(userPrompts(provider).get(0)).contains("- The user said: " + NOTE);
-        }
-        assertThat(QueuedMessages.size()).isZero();
+        assertThat(userPrompts(provider)).isNotEmpty();
+        assertThat(userPrompts(provider).get(0)).contains("- The user said: " + NOTE);
+        assertThat(queued.size()).isZero();
     }
 
     @Test
     public void theAgentsHistoryKeepsAMessageInItsPlaceAmongTheActions() throws Exception {
-        AgentState state = new AgentState("tidy the notes", 0, System::currentTimeMillis);
-        state.addExecutedAction(AgentActions.from(LIST_FILES, ignored -> { }), 0, "notes.md");
+        AgentState state = new AgentState("tidy the notes", 0, ManualTicker.standing());
+        state.addExecutedAction(AgentActions.from(LIST_FILES), 0, "notes.md");
         state.addMessage("only touch the notes");
-        state.addExecutedAction(AgentActions.from(LIST_FILES, ignored -> { }), 0, "notes.md");
+        state.addExecutedAction(AgentActions.from(LIST_FILES), 0, "notes.md");
         Map<String, Object> context = new HashMap<>();
+        TestServices        around  = TestServices.create();
 
-        String prompt = AgentPrompts.user(state, context, Mockito.mock(
-                com.eonmux.cadetcoder.context.ContextEngine.class));
+        String prompt = AgentPrompts.user(state, context, new AgentPrompts.Surroundings(
+                Mockito.mock(com.eonmux.cadetcoder.context.ContextEngine.class),
+                around.harness().project().repository(), around.background().notices()));
 
         int message = prompt.indexOf("The user said: only touch the notes");
         assertThat(message).isGreaterThan(prompt.indexOf("- ls"));
@@ -150,10 +161,10 @@ public class AqueuedMessageReachesTheNextTurnTest {
     /** A resumed classic run is told what the person said, where they said it. */
     @Test
     public void aResumedClassicRunKeepsTheMessagesInTheirPlace() {
-        AgentState state = new AgentState("tidy the notes", 0, System::currentTimeMillis);
-        state.addExecutedAction(AgentActions.from(LIST_FILES, ignored -> { }), 0, "notes.md");
+        AgentState state = new AgentState("tidy the notes", 0, ManualTicker.standing());
+        state.addExecutedAction(AgentActions.from(LIST_FILES), 0, "notes.md");
         state.addMessage("only touch the notes");
-        state.addExecutedAction(AgentActions.from(LIST_FILES, ignored -> { }), 0, "notes.md");
+        state.addExecutedAction(AgentActions.from(LIST_FILES), 0, "notes.md");
 
         List<String> kept = AgentResumeNote.actionsOf(state);
 

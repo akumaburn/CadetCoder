@@ -1,16 +1,20 @@
 package com.eonmux.cadetcoder.build;
 
-import com.eonmux.cadetcoder.OutputFormatter;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileSystemNotFoundException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.security.CodeSource;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
@@ -37,8 +41,6 @@ public final class SelfUpdate {
     /** The asset name every release of this program publishes its jar under. */
     public static final String JAR_ASSET = "cadet-latest.jar";
 
-    private static final String CHECKSUM_ASSET = JAR_ASSET + ".sha256";
-
     private SelfUpdate() {
     }
 
@@ -50,11 +52,15 @@ public final class SelfUpdate {
      */
     public static Path currentJar() {
         try {
-            Path location = Path.of(SelfUpdate.class.getProtectionDomain().getCodeSource()
-                                            .getLocation().toURI());
+            CodeSource source = SelfUpdate.class.getProtectionDomain().getCodeSource();
+            if (source == null || source.getLocation() == null) {
+                return null;
+            }
+            Path location = Path.of(source.getLocation().toURI());
             return Files.isRegularFile(location) && location.toString().endsWith(".jar")
                    ? location.toAbsolutePath() : null;
-        } catch (Exception | LinkageError unreadableLocation) {
+        } catch (URISyntaxException | IllegalArgumentException | FileSystemNotFoundException
+                 | SecurityException unreadableLocation) {
             return null;
         }
     }
@@ -67,47 +73,114 @@ public final class SelfUpdate {
      * @return the exit code for the calling command: {@code 0} installed, {@code 1} not
      */
     public static int install(Release release, Path target) {
-        Path directory = target.toAbsolutePath().getParent();
-        Path backup    = target.resolveSibling(target.getFileName() + ".bak");
-        Path download  = null;
         try {
+            return new Installation(target).attempt(release);
+        } catch (IOException | IllegalArgumentException | SecurityException | LinkageError failed) {
+            // A LinkageError is a class of this program that can no longer be loaded from the jar
+            // being replaced.
+            OutputFormatter.printError("The update did not install: " + failed.getMessage());
+            return 1;
+        }
+    }
+
+    /**
+     * One attempt at replacing one jar, and what it has to undo if it fails part of the way.
+     *
+     * <p>Not thread-safe: one attempt runs on the thread that asked for the update.</p>
+     */
+    private static final class Installation {
+
+        private final Path target;
+        private final Path directory;
+        private final Path backup;
+
+        /** The download not yet moved into place, which a failure deletes; null once it is. */
+        private Path download;
+
+        Installation(Path target) {
+            this.target    = target;
+            this.directory = target.toAbsolutePath().getParent();
+            this.backup    = target.resolveSibling(target.getFileName() + ".bak");
+        }
+
+        /**
+         * Runs the installation, putting the working jar back first whatever stops it part of the
+         * way, so the failure is reported over a program that still starts.
+         *
+         * @return the exit code: {@code 0} installed, {@code 1} not
+         * @throws IOException if the download or the swap fails
+         */
+        int attempt(Release release) throws IOException {
+            boolean ended = false;
+            try {
+                int exitCode = run(release);
+                ended = true;
+                return exitCode;
+            } finally {
+                if (!ended) {
+                    undo();
+                }
+            }
+        }
+
+        private int run(Release release) throws IOException {
             OutputFormatter.printInfo("Downloading " + release.tag() + " from " + release.jarUrl());
             download = Files.createTempFile(directory, "cadet-update", ".jar");
             long size = downloadTo(release.jarUrl(), download);
-
-            String expected = release.sha256Url() == null ? null : downloadText(release.sha256Url());
-            if (expected != null) {
-                String actual = sha256(download);
-                if (!expected.trim().toLowerCase().startsWith(actual)) {
-                    OutputFormatter.printError("The downloaded jar does not match the checksum the"
-                                               + " release published; installing nothing.");
-                    return 1;
-                }
-                OutputFormatter.printInfo("Checksum verified (" + actual.substring(0, 12) + "...).");
+            if (!checksumMatches(release)) {
+                OutputFormatter.printError("The downloaded jar does not match the checksum the"
+                                           + " release published; installing nothing.");
+                return 1;
             }
-
-            // The old jar is the only copy of a working program, so it is moved aside before the
-            // new one takes its place, and moved back if the replacement cannot happen -- the one
-            // state this must never leave behind is a missing jar where the program lives.
-            Files.deleteIfExists(backup);
-            Files.move(target, backup, StandardCopyOption.ATOMIC_MOVE);
-            try {
-                Files.move(download, target, StandardCopyOption.ATOMIC_MOVE);
-            } catch (java.nio.file.AtomicMoveNotSupportedException fallback) {
-                // A filesystem that cannot promise the atomic move still gets the completed
-                // download rather than a truncated one; the window between the two moves is the
-                // only cost.
-                Files.move(download, target, StandardCopyOption.REPLACE_EXISTING);
-            }
-            download = null; // Moved into place, not to be cleaned up here.
-
+            swapIntoPlace();
             OutputFormatter.printSuccess("Updated to " + release.tag() + " (build "
                                          + release.commitShort() + ", " + size + " bytes).");
             OutputFormatter.printInfo("The previous build is kept at " + backup + "; the update"
                                       + " takes effect the next time you start cadet.");
             return 0;
-        } catch (IOException | RuntimeException | LinkageError failedSomewhere) {
-            // Whatever failed, put the working jar back first and say why afterwards.
+        }
+
+        /**
+         * Compares the download with the checksum the release publishes, when it publishes one.
+         *
+         * @return whether the download may take the old jar's place
+         */
+        private boolean checksumMatches(Release release) throws IOException {
+            if (release.sha256Url() == null) {
+                return true;
+            }
+            String expected = downloadText(release.sha256Url());
+            String actual   = sha256(download);
+            if (!expected.trim().toLowerCase().startsWith(actual)) {
+                return false;
+            }
+            OutputFormatter.printInfo("Checksum verified (" + actual.substring(0, 12) + "...).");
+            return true;
+        }
+
+        /**
+         * Moves the old jar aside and the download onto its place.
+         *
+         * <p>The old jar is the only copy of a working program, so it is moved aside before the
+         * new one takes its place, and moved back if the replacement cannot happen -- the one
+         * state this must never leave behind is a missing jar where the program lives.</p>
+         */
+        private void swapIntoPlace() throws IOException {
+            Files.deleteIfExists(backup);
+            Files.move(target, backup, StandardCopyOption.ATOMIC_MOVE);
+            try {
+                Files.move(download, target, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException fallback) {
+                // A filesystem that cannot promise the atomic move still gets the completed
+                // download rather than a truncated one; the window between the two moves is the
+                // only cost.
+                Files.move(download, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+            download = null;
+        }
+
+        /** Puts the working jar back if it is gone, and throws away any half-download. */
+        private void undo() {
             try {
                 if (!Files.exists(target) && Files.exists(backup)) {
                     Files.move(backup, target, StandardCopyOption.ATOMIC_MOVE);
@@ -116,16 +189,15 @@ public final class SelfUpdate {
                 OutputFormatter.printError("The previous build could not be restored from "
                                            + backup + "; move it back by hand.");
             }
-            if (download != null) {
-                try {
-                    Files.deleteIfExists(download);
-                } catch (IOException ignored) {
-                    // The half-download is worthless; failing to delete it is not worth reporting
-                    // over the failure that got here first.
-                }
+            if (download == null) {
+                return;
             }
-            OutputFormatter.printError("The update did not install: " + failedSomewhere.getMessage());
-            return 1;
+            try {
+                Files.deleteIfExists(download);
+            } catch (IOException ignored) {
+                // The half-download is worthless; failing to delete it is not worth reporting
+                // over the failure that got here first.
+            }
         }
     }
 

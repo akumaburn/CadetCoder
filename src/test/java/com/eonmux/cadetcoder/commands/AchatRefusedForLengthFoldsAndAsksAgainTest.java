@@ -1,12 +1,11 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.ai.PromptData;
-import com.eonmux.cadetcoder.ai.metrics.TokenCalibration;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.ai.request.PromptData;
 import com.eonmux.cadetcoder.net.LLMErrorMapper;
+import com.eonmux.cadetcoder.net.ProviderExchange;
 import com.eonmux.cadetcoder.test.StubbedProvider;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
 
 import org.junit.After;
 import org.junit.Before;
@@ -40,18 +39,17 @@ public class AchatRefusedForLengthFoldsAndAsksAgainTest {
 
     private static final int WINDOW = 1_000_000;
 
-    private TestOutputCapture      output;
-    private Configuration.AiConfig ai;
-    private int                    originalContextTokens;
+    private TestOutputCapture output;
+    private StubbedProvider   provider;
+    private TestServices      services;
 
     @Before
     public void setUp() {
         System.setProperty("cadet.interactive", "false");
-        TokenCalibration.clear();
-        ai                    = ConfigManager.getInstance().getConfig().getAi();
-        originalContextTokens = ai.getContextTokens();
+        provider = refusingLongPrompts();
+        services = TestServices.answeredBy(provider);
         // A window the estimate never comes near, so only the provider's refusal can fold.
-        ai.setContextTokens(WINDOW);
+        services.settings().getAi().setContextTokens(WINDOW);
         output = new TestOutputCapture();
         output.startCapture();
     }
@@ -59,8 +57,6 @@ public class AchatRefusedForLengthFoldsAndAsksAgainTest {
     @After
     public void tearDown() {
         output.stopCapture();
-        ai.setContextTokens(originalContextTokens);
-        TokenCalibration.clear();
         System.clearProperty("cadet.interactive");
     }
 
@@ -69,7 +65,7 @@ public class AchatRefusedForLengthFoldsAndAsksAgainTest {
         AtomicInteger turn = new AtomicInteger();
         return StubbedProvider.answeringWith(request -> {
             if (request.getUserPrompt().length() > REFUSED_ABOVE) {
-                throw LLMErrorMapper.fromStatus("local", "qwen", null, 400,
+                throw LLMErrorMapper.fromStatus(ProviderExchange.to("local", "qwen", null), 400,
                         "{\"error\":{\"message\":\"This model's maximum context length is "
                         + WINDOW + " tokens. However, you requested 0 output tokens and your"
                         + " prompt contains at least " + (WINDOW + 1) + " input tokens.\"}}",
@@ -88,8 +84,7 @@ public class AchatRefusedForLengthFoldsAndAsksAgainTest {
         Mockito.when(command.executeStep(Mockito.any(), Mockito.anyMap(), Mockito.anyString()))
                .thenAnswer(call -> step.incrementAndGet() > steps
                        ? IterativeCommand.StepResult.success("done", new HashMap<>())
-                       : new IterativeCommand.StepResult(false,
-                               "part " + step.get() + "\n" + "log line\n".repeat(700),
+                       : IterativeCommand.StepResult.continuing("part " + step.get() + "\n" + "log line\n".repeat(700),
                                new HashMap<>(), "What next?"));
         return command;
     }
@@ -97,19 +92,17 @@ public class AchatRefusedForLengthFoldsAndAsksAgainTest {
     @Test
     public void theTranscriptIsFoldedOnTheProvidersCountAndTheTurnAskedAgain() {
         String[] args = {"read"};
-        try (StubbedProvider provider = refusingLongPrompts()) {
-            int exit = new IterativeExecutor().execute(longSteps(args, 12), args);
+        int exit = new IterativeExecutor(services.conversation()).execute(longSteps(args, 12), args);
 
-            List<String> prompts = provider.asked().stream()
-                                           .map(PromptData::getUserPrompt).toList();
-            int refused = indexOfFirstRefused(prompts);
-            assertThat(refused).as("the run grew past what the provider takes").isPositive();
-            assertThat(prompts.get(refused + 1))
-                    .as("asked again with the transcript folded")
-                    .contains("omitted to stay within the model's context window")
-                    .hasSizeLessThan(prompts.get(refused).length());
-            assertThat(exit).as("the run went on to finish").isZero();
-        }
+        List<String> prompts = provider.asked().stream()
+                                       .map(PromptData::getUserPrompt).toList();
+        int refused = indexOfFirstRefused(prompts);
+        assertThat(refused).as("the run grew past what the provider takes").isPositive();
+        assertThat(prompts.get(refused + 1))
+                .as("asked again with the transcript folded")
+                .contains("omitted to stay within the model's context window")
+                .hasSizeLessThan(prompts.get(refused).length());
+        assertThat(exit).as("the run went on to finish").isZero();
         assertThat(output.getAllOutput())
                 .contains("The prompt was too long for the model. Context compacted:");
     }
@@ -122,12 +115,10 @@ public class AchatRefusedForLengthFoldsAndAsksAgainTest {
         Mockito.when(command.supportsIterativeExecution(args)).thenReturn(true);
         Mockito.when(command.getInitialPrompt(args)).thenReturn("x".repeat(REFUSED_ABOVE + 1));
 
-        try (StubbedProvider provider = refusingLongPrompts()) {
-            int exit = new IterativeExecutor().execute(command, args);
+        int exit = new IterativeExecutor(services.conversation()).execute(command, args);
 
-            assertThat(provider.asked()).hasSize(1);
-            assertThat(exit).isNotZero();
-        }
+        assertThat(provider.asked()).hasSize(1);
+        assertThat(exit).isNotZero();
         assertThat(output.getAllOutput()).contains("longer than the model's context window");
     }
 

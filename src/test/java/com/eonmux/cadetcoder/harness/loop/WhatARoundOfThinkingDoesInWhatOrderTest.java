@@ -5,12 +5,15 @@ import com.eonmux.cadetcoder.harness.budget.BudgetLimits;
 import com.eonmux.cadetcoder.harness.commit.CommitPolicy;
 import com.eonmux.cadetcoder.harness.env.Corridor;
 import com.eonmux.cadetcoder.harness.tools.ToolSession;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.testing.TestClock;
 
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -55,14 +58,17 @@ public class WhatARoundOfThinkingDoesInWhatOrderTest {
     @Rule
     public TemporaryFolder folder = new TemporaryFolder();
 
+    /** The time a run's allowance is measured on, which passes only as a reasoner thinks. */
+    private final ManualTicker ticker = ManualTicker.standing();
+
     private ToolSession open(Corridor world, BudgetLimits limits) throws Exception {
         Path at = folder.newFolder("run" + System.nanoTime()).toPath();
-        return ToolSession.open(world, at, new Budget(limits), CommitPolicy.standard());
+        return ToolSession.open(world, at, new Budget(limits, TestClock.standing(), ticker), CommitPolicy.standard());
     }
 
     private static Harness harness(ToolSession session, RunStop stop, Reasoner... reasoners) {
-        return new Harness(session, List.of(reasoners), HarnessLimits.standard(), RunWatch.silent(),
-                           stop);
+        return new Harness(session, List.of(reasoners), HarnessLimits.standard(),
+                           Oversight.watchedBy(RunWatch.silent()).stoppedWhen(stop));
     }
 
     /**
@@ -96,14 +102,14 @@ public class WhatARoundOfThinkingDoesInWhatOrderTest {
     }
 
     /** A reasoner that reads the world a fixed number of times, slowly, and then says it is done. */
-    private static final class Slowly implements Reasoner {
+    private final class Slowly implements Reasoner {
 
-        private final int  reads;
-        private final long pause;
+        private final int      reads;
+        private final Duration pause;
 
         private int asked;
 
-        private Slowly(int reads, long pause) {
+        private Slowly(int reads, Duration pause) {
             this.reads = reads;
             this.pause = pause;
         }
@@ -115,17 +121,13 @@ public class WhatARoundOfThinkingDoesInWhatOrderTest {
 
         @Override
         public Reply think(String system, Transcript transcript) {
-            try {
-                Thread.sleep(pause);
-            } catch (InterruptedException stopped) {
-                Thread.currentThread().interrupt();
-            }
+            ticker.advance(pause);
             return new Reply(asked++ < reads ? LOOK : "DONE: read enough", 1L, 1L);
         }
     }
 
     /**
-     * The clock has to be read inside a round as well as between them.
+     * The time allowance has to be checked inside a round as well as between them.
      *
      * <p>A round ends at the first thing that happens to the world, so a round in which nothing
      * happens does not end. Reading costs no action, and until the call cap is reached it costs no
@@ -136,7 +138,7 @@ public class WhatARoundOfThinkingDoesInWhatOrderTest {
     public void arunThatKeepsReadingStillRunsOutOfTheTimeItWasGiven() throws Exception {
         BudgetLimits deadline = new BudgetLimits(BudgetLimits.UNLIMITED, BudgetLimits.UNLIMITED,
                                                  120L, BudgetLimits.UNLIMITED);
-        Slowly       agent    = new Slowly(40, 25L);
+        Slowly       agent    = new Slowly(40, Duration.ofMillis(25));
 
         RunResult result = harness(open(new Corridor(), deadline), RunStop.never(), agent).run();
 

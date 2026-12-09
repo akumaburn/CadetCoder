@@ -19,6 +19,8 @@ package com.eonmux.cadetcoder.util;
  * directory somebody really has. {@code ~otheruser} is left alone as well: this expands the home
  * directory this process is running as, and inventing another user's is a guess about a machine's
  * account layout.</p>
+ *
+ * <p>Stateless, and safe to use from any thread.</p>
  */
 public final class UserPath {
 

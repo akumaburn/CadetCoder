@@ -1,9 +1,9 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.security.PermissionMode;
-import com.eonmux.cadetcoder.security.PermissionModes;
+import com.eonmux.cadetcoder.config.PermissionMode;
 import com.eonmux.cadetcoder.test.ProjectFolder;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -29,12 +29,16 @@ public class AmultieditCountsTheLinesItChangedTest {
     public TemporaryFolder folder = new ProjectFolder();
 
     private TestOutputCapture output;
+    private ReadBeforeEdit    reads;
+    private MultiEditCommand  multiedit;
 
     @Before
     public void startWithNothingRead() {
-        ReadBeforeEdit.forgetEverything();
         // The count is the subject, not who approves the edit, so nobody is asked.
-        PermissionModes.choose(PermissionMode.ALLOW);
+        TestServices services = TestServices.create();
+        services.services().permissions().choose(PermissionMode.ALLOW);
+        reads     = services.reads();
+        multiedit = services.command(MultiEditCommand.class);
         output = new TestOutputCapture();
         output.startCapture();
     }
@@ -42,8 +46,6 @@ public class AmultieditCountsTheLinesItChangedTest {
     @After
     public void releaseOutput() {
         output.stopCapture();
-        ReadBeforeEdit.forgetEverything();
-        PermissionModes.choose(null);
     }
 
     @Test
@@ -54,9 +56,9 @@ public class AmultieditCountsTheLinesItChangedTest {
         }
         Path file = folder.newFile("script.sh").toPath();
         Files.writeString(file, body.toString());
-        ReadBeforeEdit.sawContents(file);
+        reads.sawContents(file);
 
-        int exitCode = ModelDispatch.run("multiedit", () -> new MultiEditCommand().execute(
+        int exitCode = ModelDispatch.run("multiedit", () -> multiedit.execute(
                 new String[] {
                         file.toString(),
                         "EDIT_START\nOLD: # header\nNEW: # header\n# needs DROP privileges\n"

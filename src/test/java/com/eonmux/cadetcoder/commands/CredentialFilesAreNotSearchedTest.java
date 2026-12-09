@@ -1,7 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import org.junit.After;
 import org.junit.Before;
@@ -9,16 +8,12 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import com.eonmux.cadetcoder.test.ProjectFolder;
-import org.mockito.MockedStatic;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * {@code grep} prints file contents, so it answers to the credential denylist like {@code read}.
@@ -41,7 +36,9 @@ public class CredentialFilesAreNotSearchedTest {
 
     @Before
     public void setUp() {
-        grep   = new GrepCommand();
+        TestServices services = TestServices.create();
+        services.settings().getUi().setColorEnabled(false);
+        grep   = services.command(GrepCommand.class);
         output = new TestOutputCapture();
         output.startCapture();
     }
@@ -64,15 +61,7 @@ public class CredentialFilesAreNotSearchedTest {
      * @return the command's combined output
      */
     private String search(String pattern) {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            ConfigManager manager = mock(ConfigManager.class);
-            Configuration config  = new Configuration();
-            config.getUi().setColorEnabled(false);
-            when(manager.getConfig()).thenReturn(config);
-            configMock.when(ConfigManager::getInstance).thenReturn(manager);
-
-            grep.execute(new String[] {pattern, "-p", projectFolder.getRoot().getAbsolutePath()});
-        }
+        grep.execute(new String[] {pattern, "-p", projectFolder.getRoot().getAbsolutePath()});
         return output.getAllOutput();
     }
 

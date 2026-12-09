@@ -1,9 +1,10 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.harness.cadet.RunRecord;
-import com.eonmux.cadetcoder.harness.cadet.RunSummary;
+import com.eonmux.cadetcoder.harness.env.StepOutcome;
 import com.eonmux.cadetcoder.harness.ledger.Ledger;
 import com.eonmux.cadetcoder.harness.ledger.Transition;
+import com.eonmux.cadetcoder.harness.run.RunRecord;
+import com.eonmux.cadetcoder.harness.run.RunSummary;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import org.junit.After;
 import org.junit.Before;
@@ -14,7 +15,9 @@ import org.junit.rules.TemporaryFolder;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -38,6 +41,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class PastRunsCanBeReadFromTheCommandLineTest {
 
+    /** When the transitions this test records are written down. */
+    private static final Instant WRITTEN_AT = Instant.parse("2026-03-01T09:00:00Z");
+
     @Rule
     public TemporaryFolder project = new TemporaryFolder();
 
@@ -47,26 +53,12 @@ public class PastRunsCanBeReadFromTheCommandLineTest {
     @Before
     public void setUp() {
         output = new TestOutputCapture();
-        runs   = new RunsIn(project.getRoot().toPath());
+        runs   = new RunsCommand(() -> project.getRoot().toPath());
     }
 
     @After
     public void tearDown() {
         output.restore();
-    }
-
-    /** The command, pointed at the project a test made rather than at the working directory. */
-    private static final class RunsIn extends RunsCommand {
-        private final Path where;
-
-        private RunsIn(Path where) {
-            this.where = where;
-        }
-
-        @Override
-        protected Path project() {
-            return where;
-        }
     }
 
     private RunRecord record(String name) throws IOException {
@@ -194,7 +186,7 @@ public class PastRunsCanBeReadFromTheCommandLineTest {
         RunRecord record = finished("20260101-100000-a", "make the parser reject an empty block");
         Ledger    ledger = new Ledger(record.ledger());
         ledger.append(Transition.proposal(0, Map.of("pos", 1), Map.of("run", "mvn test"),
-                                          Map.of("pos", 2), Map.of(), Map.of()));
+                                          StepOutcome.of(Map.of("pos", 2))), WRITTEN_AT);
 
         assertThat(runs.execute(new String[] {"ledger", "20260101-100000-a"})).isZero();
 
@@ -228,6 +220,18 @@ public class PastRunsCanBeReadFromTheCommandLineTest {
         runs.execute(new String[] {"show", "20260101-100000-a"});
 
         assertThat(output.getAllOutput()).contains("the empty-block case is in ParserTest");
+    }
+
+    @Test
+    public void theProjectReadIsTheOneTheCommandIsRunIn() throws IOException {
+        AtomicReference<Path> where = new AtomicReference<>(project.newFolder("elsewhere").toPath());
+        RunsCommand           later = new RunsCommand(where::get);
+        finished("20260101-100000-a", "make the parser reject an empty block");
+
+        where.set(project.getRoot().toPath());
+
+        assertThat(later.execute(new String[0])).isZero();
+        assertThat(output.getAllOutput()).contains("make the parser reject an empty block");
     }
 
     @Test

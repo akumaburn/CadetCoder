@@ -1,6 +1,9 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.ai.ModelAccess;
 import com.eonmux.cadetcoder.ai.metrics.TokenEstimator;
+import com.eonmux.cadetcoder.config.CompactionConfig;
+import com.eonmux.cadetcoder.testing.TestServices;
 
 import org.junit.jupiter.api.Test;
 
@@ -18,6 +21,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  * the reader -- often a model, deciding what to do next -- something that is not so.</p>
  */
 class AcountIsOfWhatHappenedNotOfWhatWasPlannedTest {
+
+    /** Services under the shipped settings, whose model and compaction rules measure the fold. */
+    private static final TestServices SERVICES = TestServices.create();
+
+    private static final ModelAccess                    MODEL      = SERVICES.model();
+    private static final CompactionConfig COMPACTION = SERVICES.settings().getCompaction();
 
     // ------------------------------------------------------------------ StepOutput
 
@@ -75,7 +84,7 @@ class AcountIsOfWhatHappenedNotOfWhatWasPlannedTest {
      */
     private static List<String> aLongRun() {
         int          entry      = 2_000;
-        int          needed     = com.eonmux.cadetcoder.ai.PromptBudget.tokens() * 3;
+        int          needed     = MODEL.budget().tokens(MODEL.ai()) * 3;
         int          entries    = Math.max(60, needed / TokenEstimator.estimate("x".repeat(entry)));
         List<String> transcript = new ArrayList<>();
         for (int i = 0; i < entries; i++) {
@@ -96,7 +105,7 @@ class AcountIsOfWhatHappenedNotOfWhatWasPlannedTest {
         List<String> transcript = aLongRun();
         int          before     = transcript.size();
 
-        assertThat(new TranscriptCompactor().compactIfNeeded(transcript, "system", true))
+        assertThat(new TranscriptCompactor(MODEL, COMPACTION).compactIfNeeded(transcript, "system"))
                 .as("this transcript is well over any sane budget")
                 .isNotNull();
 
@@ -110,7 +119,7 @@ class AcountIsOfWhatHappenedNotOfWhatWasPlannedTest {
     void thefoldMarkerAgreesWithTheSummaryTheSameCallReturns() {
         List<String> transcript = aLongRun();
 
-        String summary = new TranscriptCompactor().compactIfNeeded(transcript, "system", true);
+        String summary = new TranscriptCompactor(MODEL, COMPACTION).compactIfNeeded(transcript, "system");
 
         assertThat(String.valueOf(statedInMarker(transcript)))
                 .as("one fold, one number: the marker and %s", summary)

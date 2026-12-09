@@ -1,10 +1,10 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.ExitCode;
-import com.eonmux.cadetcoder.ai.PromptData;
-import com.eonmux.cadetcoder.session.SessionManager;
+import com.eonmux.cadetcoder.ai.request.PromptData;
 import com.eonmux.cadetcoder.test.StubbedProvider;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
+import com.eonmux.cadetcoder.util.ExitCode;
 
 import org.junit.After;
 import org.junit.Before;
@@ -38,7 +38,6 @@ public class EachChatTurnRepeatsTheTurnBeforeItTest {
 
     @Before
     public void setUp() {
-        SessionManager.getInstance().clearResumePoint();
         output = new TestOutputCapture();
         output.startCapture();
     }
@@ -46,15 +45,17 @@ public class EachChatTurnRepeatsTheTurnBeforeItTest {
     @After
     public void tearDown() {
         output.stopCapture();
-        SessionManager.getInstance().clearResumePoint();
     }
 
     private static List<PromptData> askedDuring(String... replies) {
-        try (StubbedProvider provider = StubbedProvider.answering(replies)) {
-            assertThat(new ChatCommand().execute(new String[] {"list", "the", "files"}))
-                    .isEqualTo(ExitCode.OK);
-            return provider.asked();
-        }
+        StubbedProvider provider = StubbedProvider.answering(replies);
+        assertThat(chatAnsweredBy(provider).execute(new String[] {"list", "the", "files"}))
+                .isEqualTo(ExitCode.OK);
+        return provider.asked();
+    }
+
+    private static ChatCommand chatAnsweredBy(StubbedProvider provider) {
+        return TestServices.answeredBy(provider).command(ChatCommand.class);
     }
 
     @Test
@@ -78,12 +79,10 @@ public class EachChatTurnRepeatsTheTurnBeforeItTest {
         // A chat started without a request asks for one, and the answer becomes the request. The
         // answer belongs in the transcript before the request it led to; recorded after it, every
         // later prompt showed the answer out of place, after the reply to it.
-        List<PromptData> asked;
-        try (StubbedProvider provider = StubbedProvider.answering(
-                "Ask what they need.", "list the files", LIST_FILES, "SUCCESS: listed")) {
-            assertThat(new ChatCommand().execute(new String[] {})).isEqualTo(ExitCode.OK);
-            asked = provider.asked();
-        }
+        StubbedProvider provider = StubbedProvider.answering(
+                "Ask what they need.", "list the files", LIST_FILES, "SUCCESS: listed");
+        assertThat(chatAnsweredBy(provider).execute(new String[] {})).isEqualTo(ExitCode.OK);
+        List<PromptData> asked = provider.asked();
 
         String last = asked.get(asked.size() - 1).getUserPrompt();
         assertThat(last.indexOf("LLM: list the files"))

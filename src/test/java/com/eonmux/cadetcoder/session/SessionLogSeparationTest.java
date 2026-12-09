@@ -1,15 +1,14 @@
 package com.eonmux.cadetcoder.session;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
 import com.eonmux.cadetcoder.logging.SessionLogger;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import org.mockito.MockedStatic;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -17,13 +16,10 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * Regression coverage for keeping {@link SessionLogger} artefacts out of the session-state
- * directory that {@link SessionManager} scans.
+ * directory that {@link SessionStore} scans.
  * <p>
  * Both components used to write plain {@code .json} files into {@code <baseDir>/sessions/}
  * with incompatible schemas, which is what broke {@code --continue} / {@code --resume}. The
@@ -47,27 +43,21 @@ public class SessionLogSeparationTest {
 
     private final ObjectMapper mapper = new ObjectMapper();
 
-    private MockedStatic<ConfigManager> configMock;
+    private TestServices                services;
     private Configuration               config;
     private Path                        sessionsDir;
     private Path                        logsDir;
 
     @Before
     public void setUp() throws Exception {
-        resetSingletons();
+        forgetTheSessionLogger();
 
         sessionsDir = tempFolder.getRoot().toPath().resolve("sessions");
         logsDir     = sessionsDir.resolve("logs");
         Files.createDirectories(sessionsDir);
 
-        config = new Configuration();
-        config.setBaseDir(tempFolder.getRoot().getAbsolutePath());
-
-        ConfigManager mockConfigManager = mock(ConfigManager.class);
-        when(mockConfigManager.getConfig()).thenReturn(config);
-
-        configMock = mockStatic(ConfigManager.class);
-        configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
+        services = TestServices.create(tempFolder.getRoot().toPath());
+        config   = services.settings();
     }
 
     @After
@@ -78,10 +68,7 @@ public class SessionLogSeparationTest {
                 logger.shutdown();
             }
         } finally {
-            if (configMock != null) {
-                configMock.close();
-            }
-            resetSingletons();
+            forgetTheSessionLogger();
         }
     }
 
@@ -91,14 +78,10 @@ public class SessionLogSeparationTest {
         return (SessionLogger) instance.get(null);
     }
 
-    private void resetSingletons() throws Exception {
+    private void forgetTheSessionLogger() throws Exception {
         java.lang.reflect.Field loggerInstance = SessionLogger.class.getDeclaredField("instance");
         loggerInstance.setAccessible(true);
         loggerInstance.set(null, null);
-
-        java.lang.reflect.Field managerInstance = SessionManager.class.getDeclaredField("instance");
-        managerInstance.setAccessible(true);
-        managerInstance.set(null, null);
     }
 
     private Path writeSessionArchive(String sessionId, long lastModified) throws Exception {
@@ -138,7 +121,7 @@ public class SessionLogSeparationTest {
         assertThat(logger.getStructuredLogFile().getParent()).isEqualTo(logsDir);
         assertThat(Files.exists(logger.getStructuredLogFile())).isTrue();
 
-        // Nothing that SessionManager scans was created in the sessions directory itself.
+        // Nothing that SessionStore scans was created in the sessions directory itself.
         assertThat(listJson(sessionsDir)).isEmpty();
         assertThat(listLogs(sessionsDir)).isEmpty();
     }
@@ -167,7 +150,7 @@ public class SessionLogSeparationTest {
 
         // ... and the real session archive stayed put and is still restorable.
         assertThat(Files.exists(sessionsDir.resolve("session-real.json"))).isTrue();
-        SessionState recent = SessionManager.getInstance().getMostRecentSession();
+        SessionState recent = services.session().getMostRecentSession();
         assertThat(recent).isNotNull();
         assertThat(recent.getSessionId()).isEqualTo("session-real");
         assertThat(recent.getConversationHistory()).containsExactly("marker:session-real");
@@ -243,7 +226,9 @@ public class SessionLogSeparationTest {
         quiet.shutdown();
         assertThat(Files.readString(quietLog)).contains(SessionLogger.SESSION_ENDED_COMMANDS_ONLY);
 
-        resetSingletons();
+        forgetTheSessionLogger();
+        // A later run is a session of its own, and its log is named after it.
+        services.session().startNewSession();
         SessionLogger talking = SessionLogger.getInstance();
         Path talkingLog = talking.getSessionLogFile();
         talking.logUserInput("rename the parser");

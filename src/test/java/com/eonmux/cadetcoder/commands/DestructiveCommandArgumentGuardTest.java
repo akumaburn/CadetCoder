@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import org.junit.After;
 import org.junit.Before;
@@ -33,7 +34,7 @@ public class DestructiveCommandArgumentGuardTest {
 
     @Test
     public void undoRefusesStrayWordsInsteadOfDiscardingTheWorkingTree() {
-        int exitCode = new UndoCommand().execute(
+        int exitCode = TestServices.create().command(UndoCommand.class).execute(
                 new String[] {"the", "last", "thing", "I", "did"});
 
         assertThat(exitCode).isEqualTo(1);
@@ -47,7 +48,7 @@ public class DestructiveCommandArgumentGuardTest {
 
     @Test
     public void pushRefusesStrayWordsInsteadOfPushing() {
-        int exitCode = new PushCommand().execute(new String[] {"to", "origin"});
+        int exitCode = TestServices.create().command(PushCommand.class).execute(new String[] {"to", "origin"});
 
         assertThat(exitCode).isEqualTo(1);
         String output = outputCapture.getAllOutput();

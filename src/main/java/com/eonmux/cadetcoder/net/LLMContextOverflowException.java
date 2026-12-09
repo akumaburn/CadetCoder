@@ -15,7 +15,7 @@ import java.util.regex.Pattern;
  * loop that keeps a transcript can fold it and ask again. A plain {@link LLMBadRequestException}
  * cannot be told apart from a wrong model name, which no fold mends.</p>
  */
-public class LLMContextOverflowException extends LLMBadRequestException {
+public final class LLMContextOverflowException extends LLMBadRequestException {
 
     private static final long serialVersionUID = 1L;
 
@@ -43,32 +43,28 @@ public class LLMContextOverflowException extends LLMBadRequestException {
 
     private final int promptTokens;
 
-    LLMContextOverflowException(String provider, String model, String endpoint, int statusCode,
-                                String bodyExcerpt, int promptTokens) {
-        super(withExcerpt(buildMessage(provider, model, statusCode, promptTokens), bodyExcerpt),
-              provider, model, endpoint, statusCode, bodyExcerpt);
+    /**
+     * @param exchange     the refused exchange, carrying its status and the excerpt the message quotes
+     * @param promptTokens the tokens the provider counted, or {@code 0} when it gave none
+     */
+    LLMContextOverflowException(ProviderExchange exchange, int promptTokens) {
+        super(withExcerpt(buildMessage(exchange, promptTokens), exchange.bodyExcerpt()), exchange);
         this.promptTokens = Math.max(0, promptTokens);
     }
 
     /**
      * Reads a refusal as one over the prompt's length, when it is one.
      *
-     * @param provider   the connector that refused
-     * @param model      the model asked
-     * @param endpoint   the endpoint asked
-     * @param statusCode the HTTP status
-     * @param body       the whole response body
-     * @param excerpt    the part of it the message quotes
+     * @param exchange the refused exchange, carrying its status and the excerpt the message quotes
+     * @param body     the whole response body
      * @return the failure, or {@code null} when the body names some other reason
      */
-    static LLMContextOverflowException readFrom(String provider, String model, String endpoint,
-                                                int statusCode, String body, String excerpt) {
+    static LLMContextOverflowException readFrom(ProviderExchange exchange, String body) {
         String lower = body == null ? "" : body.toLowerCase(Locale.ROOT);
-        if (statusCode != TOO_LARGE && WORDINGS.stream().noneMatch(lower::contains)) {
+        if (exchange.statusCode() != TOO_LARGE && WORDINGS.stream().noneMatch(lower::contains)) {
             return null;
         }
-        return new LLMContextOverflowException(provider, model, endpoint, statusCode, excerpt,
-                                               countIn(lower));
+        return new LLMContextOverflowException(exchange, countIn(lower));
     }
 
     /** @return the tokens the provider said the prompt has at least; {@code 0} when it gave none */
@@ -91,11 +87,11 @@ public class LLMContextOverflowException extends LLMBadRequestException {
         return 0;
     }
 
-    private static String buildMessage(String provider, String model, int statusCode,
-                                       int promptTokens) {
-        return "Provider '" + providerLabel(provider) + "' refused the request for"
+    private static String buildMessage(ProviderExchange exchange, int promptTokens) {
+        String model = exchange.model();
+        return "Provider '" + providerLabel(exchange.provider()) + "' refused the request for"
                 + (modelPhrase(model).isEmpty() ? " the configured model" : modelPhrase(model))
-                + " (HTTP " + statusCode + ") because the prompt"
+                + " (HTTP " + exchange.statusCode() + ") because the prompt"
                 + (promptTokens > 0 ? String.format(Locale.ROOT, " (%,d tokens)", promptTokens)
                                     : "")
                 + " is longer than the model's context window.";

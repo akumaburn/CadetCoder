@@ -46,21 +46,25 @@ public record CommitPolicy(int maxBlindActions, int maxActionsPerCommit, Unteste
                                 UntestedRule.AFTER, true, IrreversibleRule.CERTIFIED, false, null);
     }
 
+    /** The same policy, allowing at most this many actions in one commit. */
     public CommitPolicy withMaxActionsPerCommit(int actions) {
         return new CommitPolicy(maxBlindActions, actions, untested, requireGreen, irreversible,
                                 costlyRequiresModel, approval);
     }
 
+    /** The same policy, with this rule for a plan that reaches what the ledger has not tested. */
     public CommitPolicy withUntested(UntestedRule rule) {
         return new CommitPolicy(maxBlindActions, maxActionsPerCommit, rule, requireGreen,
                                 irreversible, costlyRequiresModel, approval);
     }
 
+    /** The same policy, with this rule for an action that cannot be taken back. */
     public CommitPolicy withIrreversible(IrreversibleRule rule) {
         return new CommitPolicy(maxBlindActions, maxActionsPerCommit, untested, requireGreen, rule,
                                 costlyRequiresModel, approval);
     }
 
+    /** The same policy, asking this hook before anything it has to approve. */
     public CommitPolicy withApproval(Approval hook) {
         return new CommitPolicy(maxBlindActions, maxActionsPerCommit, untested, requireGreen,
                                 irreversible, costlyRequiresModel, hook);

@@ -1,8 +1,8 @@
 package com.eonmux.cadetcoder.net;
 
-import com.eonmux.cadetcoder.ai.PromptData;
-import com.eonmux.cadetcoder.ai.PromptImage;
-import com.eonmux.cadetcoder.ai.providers.AuthScheme;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.ai.request.PromptImage;
+import com.eonmux.cadetcoder.testing.TestClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -63,10 +63,11 @@ public class ArequestWithApictureAndNoWordsIsStillSentTest {
     @SuppressWarnings("unchecked")
     void chatCompletionsSendsThePictureAloneRatherThanAnEmptyTextPart() {
         OpenAICompatibleBackend backend = new OpenAICompatibleBackend(
-                "gpt-x", "https://example.invalid/v1", "key", AuthScheme.BEARER, Map.of(), Map.of());
+                settings("gpt-x").baseUrl("https://example.invalid/v1").apiKey("key")
+                                 .authScheme(AuthScheme.BEARER).build());
 
         for (String nothing : new String[] {"", null}) {
-            List<Map<String, Object>> messages = backend.buildMessages(wordless(nothing), false);
+            List<Map<String, Object>> messages = backend.buildMessages(wordless(nothing), InlineCacheMarker.NONE);
 
             List<Map<String, Object>> parts =
                     (List<Map<String, Object>>) messages.get(messages.size() - 1).get("content");
@@ -81,11 +82,14 @@ public class ArequestWithApictureAndNoWordsIsStillSentTest {
     @SuppressWarnings("unchecked")
     void anthropicSendsThePictureAloneRatherThanAnEmptyTextBlock() {
         AnthropicBackend backend =
-                new AnthropicBackend("claude-x", "https://example.invalid/v1", "key");
+                new AnthropicBackend(
+                        settings("claude-x").baseUrl("https://example.invalid/v1")
+                                            .apiKey("key").build());
 
         for (String nothing : new String[] {"", null}) {
             Map<String, Object> body =
-                    backend.buildBody("sys", nothing, List.of(picture), 0.2f, 1024, false);
+                    backend.buildBody(new PromptData("sys", nothing).withImages(List.of(picture)),
+                            0.2f, 1024, CacheBreakpoints.NONE);
 
             List<Map<String, Object>> messages = (List<Map<String, Object>>) body.get("messages");
             List<Map<String, Object>> content =
@@ -106,9 +110,12 @@ public class ArequestWithApictureAndNoWordsIsStillSentTest {
     @SuppressWarnings("unchecked")
     void anthropicMarksThePictureItselfWhenThereIsNoTextToMark() {
         AnthropicBackend backend =
-                new AnthropicBackend("claude-x", "https://example.invalid/v1", "key");
+                new AnthropicBackend(
+                        settings("claude-x").baseUrl("https://example.invalid/v1")
+                                            .apiKey("key").build());
 
-        Map<String, Object> body = backend.buildBody("sys", "", List.of(picture), 0.2f, 1024, true);
+        Map<String, Object> body = backend.buildBody(new PromptData("sys", "").withImages(List.of(picture)),
+                0.2f, 1024, CacheBreakpoints.PLACED);
 
         List<Map<String, Object>> messages = (List<Map<String, Object>>) body.get("messages");
         List<Map<String, Object>> content  = (List<Map<String, Object>>) messages.get(0).get("content");
@@ -123,14 +130,17 @@ public class ArequestWithApictureAndNoWordsIsStillSentTest {
     @SuppressWarnings("unchecked")
     void bedrockBuildsAbodyInsteadOfThrowingOutOfTheBuilder() {
         AmazonBedrockBackend backend =
-                new AmazonBedrockBackend("model-x", null, "us-east-1", "bearer", null);
+                new AmazonBedrockBackend(
+                        settings("model-x").region("us-east-1").apiKey("bearer").build());
 
         for (String nothing : new String[] {"", null}) {
-            assertThatCode(() -> backend.buildBody("sys", nothing, List.of(picture), 0.2f, 1024, false))
+            assertThatCode(() -> backend.buildBody(new PromptData("sys", nothing).withImages(List.of(picture)),
+                    0.2f, 1024, CacheBreakpoints.NONE))
                     .doesNotThrowAnyException();
 
             Map<String, Object> body =
-                    backend.buildBody("sys", nothing, List.of(picture), 0.2f, 1024, false);
+                    backend.buildBody(new PromptData("sys", nothing).withImages(List.of(picture)),
+                            0.2f, 1024, CacheBreakpoints.NONE);
             List<Map<String, Object>> messages = (List<Map<String, Object>>) body.get("messages");
             List<Map<String, Object>> content =
                     (List<Map<String, Object>>) messages.get(0).get("content");
@@ -162,5 +172,10 @@ public class ArequestWithApictureAndNoWordsIsStillSentTest {
     void googleStillSendsAnEmptyTurnRatherThanAnEmptyPartsArray() {
         assertThat(GoogleGenerativeAIBackend.userParts(new PromptData("sys", "")))
                 .containsExactly(Map.of("text", ""));
+    }
+
+    /** @return the settings of a backend for {@code model}, on a clock that stands still */
+    private static BackendSettings.Builder settings(String model) {
+        return BackendSettings.builder(model).clock(TestClock.standing());
     }
 }

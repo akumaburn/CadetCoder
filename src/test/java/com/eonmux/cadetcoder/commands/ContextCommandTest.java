@@ -23,12 +23,12 @@ public class ContextCommandTest {
     public TemporaryFolder tempFolder = new TemporaryFolder();
     private       ContextCommand               command;
     private       MockedStatic<ProjectContext> mockedProjectContext;
-    private       ProjectContext               mockProjectContext;
+    private final ProjectContext               mockProjectContext = mock(ProjectContext.class);
     private Path tempDir;
 
     @Before
     public void setUp() {
-        command = new ContextCommand();
+        command = new ContextCommand(() -> mockProjectContext);
         System.setOut(new PrintStream(outputStream));
         System.setErr(new PrintStream(errorStream));
 
@@ -39,10 +39,8 @@ public class ContextCommandTest {
             throw new RuntimeException(e);
         }
 
-        // Mock ProjectContext
-        mockProjectContext   = mock(ProjectContext.class);
+        // The default file is written by a static method; stubbed so no test writes CADET.md
         mockedProjectContext = mockStatic(ProjectContext.class);
-        mockedProjectContext.when(ProjectContext::getInstance).thenReturn(mockProjectContext);
     }
 
     @After
@@ -298,17 +296,16 @@ public class ContextCommandTest {
     }
 
     @Test
-    public void testExceptionHandling() {
+    public void anUnexpectedFaultReachesTheDispatchBoundary() {
         // Arrange
-        when(mockProjectContext.hasProjectContext()).thenThrow(new RuntimeException("Test error"));
+        when(mockProjectContext.hasProjectContext()).thenThrow(new IllegalStateException("Test error"));
 
         // Act
-        int result = command.execute(new String[] {"show"});
+        IllegalStateException thrown =
+                assertThrows(IllegalStateException.class, () -> command.execute(new String[] {"show"}));
 
         // Assert
-        assertEquals(1, result);
-        String output = outputStream.toString() + errorStream;
-        assertTrue(output.contains("Error managing context: Test error"));
+        assertEquals("Test error", thrown.getMessage());
     }
 
     @Test
@@ -330,7 +327,7 @@ public class ContextCommandTest {
     @Test
     public void testCallMethodWithAction() throws Exception {
         // Arrange
-        ContextCommand cmdWithParams = new ContextCommand();
+        ContextCommand cmdWithParams = new ContextCommand(() -> mockProjectContext);
         var            actionField   = ContextCommand.class.getDeclaredField("action");
         actionField.setAccessible(true);
         actionField.set(cmdWithParams, "reload");

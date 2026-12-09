@@ -9,7 +9,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * Recovery only pays for itself if what it hands back can be parsed.
  *
- * <p>{@code ErrorRecoveryManager} pulled the COMMAND/ARGS/REASON lines out of an ACTION block and
+ * <p>{@code ReplyRecovery} pulled the COMMAND/ARGS/REASON lines out of an ACTION block and
  * interpolated them into a JSON string with {@code String.format}. Nothing was escaped. A double
  * quote is not exotic in an ARGS line -- {@code grep "TODO" --include="*.java"} has four of them,
  * and every write of a Java string literal has two -- and one of them ends the JSON string early,
@@ -31,7 +31,7 @@ public class RecoveredJsonIsWellFormedTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private static JsonNode recoverAndParse(String response) throws Exception {
-        ErrorRecoveryManager.RecoveryResult result = new ErrorRecoveryManager().attemptRecovery(
+        ReplyRecovery.RecoveryResult result = new ReplyRecovery().attemptRecovery(
                 response, new ParsingContext.Builder("fix the bug").build(), "no action found");
 
         assertThat(result.isSuccess()).as("the ACTION block is right there to be extracted").isTrue();
@@ -92,7 +92,7 @@ public class RecoveredJsonIsWellFormedTest {
     /** The inference strategy builds its JSON by hand too, and is fed paths from the user's text. */
     @Test
     public void anInferredActionIsWellFormedJson() throws Exception {
-        ErrorRecoveryManager.RecoveryResult result = new ErrorRecoveryManager().attemptRecovery(
+        ReplyRecovery.RecoveryResult result = new ReplyRecovery().attemptRecovery(
                 "I could not work out what to do.",
                 new ParsingContext.Builder("please read src/Main.java for me").build(),
                 "no action found");

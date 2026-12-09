@@ -1,6 +1,5 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
-import com.eonmux.cadetcoder.commands.ChatCommand;
 import org.junit.Test;
 
 import java.lang.reflect.Field;
@@ -26,8 +25,8 @@ public class TheArgumentsArriveInTheOrderTheyWereWrittenTest {
 
     private final ActionBlockParser parser = new ActionBlockParser();
 
-    private String[] argsOf(ChatCommand.AIAction action) throws Exception {
-        Field field = ChatCommand.AIAction.class.getDeclaredField("arguments");
+    private String[] argsOf(AIAction action) throws Exception {
+        Field field = AIAction.class.getDeclaredField("arguments");
         field.setAccessible(true);
         return (String[]) field.get(action);
     }

@@ -6,7 +6,7 @@
 
     <groupId>com.eonmux</groupId>
     <artifactId>CadetCoder</artifactId>
-    <version>1.5.3-SNAPSHOT</version>
+    <version>1.6-SNAPSHOT</version>
 
     <name>CadetCoder</name>
     <description>AI-powered coding assistant for the terminal.</description>
@@ -133,14 +133,6 @@
             <version>2.17.1</version>
         </dependency>
 
-        <!-- **Added Dependencies for Git Integration** -->
-        <!-- JGit API is already included above -->
-        <dependency>
-            <groupId>org.reflections</groupId>
-            <artifactId>reflections</artifactId>
-            <version>0.10.2</version>
-        </dependency>
-        
         <!-- Test Dependencies -->
         <dependency>
             <groupId>org.junit.jupiter</groupId>
@@ -158,6 +150,13 @@
             <groupId>org.junit.vintage</groupId>
             <artifactId>junit-vintage-engine</artifactId>
             <version>5.10.2</version>
+            <scope>test</scope>
+        </dependency>
+        <!-- For testing.FreshProcessState, which every test class starts from. -->
+        <dependency>
+            <groupId>org.junit.platform</groupId>
+            <artifactId>junit-platform-launcher</artifactId>
+            <version>1.10.2</version>
             <scope>test</scope>
         </dependency>
         <dependency>
@@ -286,9 +285,10 @@ printf 'build.repo=%s\n' "$repo";
                 <version>3.2.5</version>
                 <configuration>
                     <parallel>none</parallel>
-                    <!-- Deterministic class order: tests share a single reused fork and some
-                         rely on global static state (e.g. Configuration.defaultBaseDir), so the
-                         default non-deterministic "filesystem" order was a latent flakiness source. -->
+                    <!-- Deterministic class order: every test class runs in one reused fork, where
+                         the process-wide logging and console state lives. FreshProcessState resets
+                         that state before each class; a fixed order also makes any effect one class
+                         has on the next repeatable. -->
                     <runOrder>alphabetical</runOrder>
                     <threadCount>1</threadCount>
                     <reuseForks>true</reuseForks>
@@ -298,15 +298,14 @@ printf 'build.repo=%s\n' "$repo";
                     <!--
                         Tests get their own home directory, under target/.
 
-                        Configuration.defaultBaseDir is derived from user.home at class-load, and
-                        several commands resolve caches, sessions and logs from it directly. Left
-                        alone the suite therefore read and wrote the developer's real ~/.cadet: it
-                        appended to their log, rewrote their session.json and models cache, and
-                        (through a since-fixed leak) built a second configuration tree at
-                        ~/.config/cadet. A test run must not be able to touch either.
+                        The default configuration directory, ~/.cadet, is derived from user.home,
+                        and caches, sessions and logs are resolved under it. Left alone the suite
+                        would read and write the developer's real ~/.cadet: append to their log,
+                        rewrite their session.json and models cache. A test run must not be able
+                        to touch it.
 
-                        Set here rather than per-test because the default is captured when
-                        Configuration is first loaded, which is before any @Before can run.
+                        Set here rather than per-test so that no test, and nothing a test starts,
+                        can reach the real directory, whatever it resolves its paths from.
                     -->
                     <systemPropertyVariables>
                         <user.home>${project.build.directory}/test-home</user.home>
@@ -392,7 +391,61 @@ printf 'build.repo=%s\n' "$repo";
                     </execution>
                 </executions>
             </plugin>
-            
+
+            <!--
+              The design rules of pmd/guidelines.xml, held at verify: any violation fails the
+              build. The ruleset covers production code only, so test sources are left out. The
+              PMD engine is pinned rather than taken from the plugin's default so that the rules
+              mean the same thing on every machine that builds.
+            -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-pmd-plugin</artifactId>
+                <version>3.28.0</version>
+                <configuration>
+                    <rulesets>
+                        <ruleset>${project.basedir}/pmd/guidelines.xml</ruleset>
+                    </rulesets>
+                    <targetJdk>17</targetJdk>
+                    <includeTests>false</includeTests>
+                    <linkXRef>false</linkXRef>
+                    <printFailingErrors>true</printFailingErrors>
+                    <failOnViolation>true</failOnViolation>
+                    <failurePriority>5</failurePriority>
+                </configuration>
+                <dependencies>
+                    <dependency>
+                        <groupId>net.sourceforge.pmd</groupId>
+                        <artifactId>pmd-core</artifactId>
+                        <version>7.30.0</version>
+                    </dependency>
+                    <dependency>
+                        <groupId>net.sourceforge.pmd</groupId>
+                        <artifactId>pmd-java</artifactId>
+                        <version>7.30.0</version>
+                    </dependency>
+                    <dependency>
+                        <groupId>net.sourceforge.pmd</groupId>
+                        <artifactId>pmd-javascript</artifactId>
+                        <version>7.30.0</version>
+                    </dependency>
+                    <dependency>
+                        <groupId>net.sourceforge.pmd</groupId>
+                        <artifactId>pmd-jsp</artifactId>
+                        <version>7.30.0</version>
+                    </dependency>
+                </dependencies>
+                <executions>
+                    <execution>
+                        <id>guidelines</id>
+                        <phase>verify</phase>
+                        <goals>
+                            <goal>check</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+
             <!-- JaCoCo for code coverage -->
             <plugin>
                 <groupId>org.jacoco</groupId>

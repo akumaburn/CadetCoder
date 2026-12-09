@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.harness.certify;
 
+import com.eonmux.cadetcoder.harness.env.StepOutcome;
 import com.eonmux.cadetcoder.harness.ledger.Ledger;
 import com.eonmux.cadetcoder.harness.ledger.Transition;
 import com.eonmux.cadetcoder.harness.model.WorldModel;
@@ -9,7 +10,6 @@ import com.eonmux.cadetcoder.harness.spec.Violation;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 /**
  * The one way a model becomes something the agent is entitled to act on.
@@ -46,23 +46,24 @@ public final class Certification {
      * @return what the replay established
      */
     public static Certificate certify(WorldModel model, Ledger ledger) {
-        return certify(model, ledger, false);
+        return certify(model, ledger, Grounding.LENIENT);
     }
 
     /**
      * Replays the whole ledger through a model, choosing how much drift a run can afford.
      *
-     * @param model           the theory to test
-     * @param ledger          everything that really happened
-     * @param strictGrounding whether a rule and a representation that disagree is fatal rather than
-     *                        merely reported -- what a run about to commit something irreversible asks for
+     * @param model     the theory to test
+     * @param ledger    everything that really happened
+     * @param grounding whether a rule and a representation that disagree is fatal rather than
+     *                  merely reported -- strict is what a run about to commit something
+     *                  irreversible asks for
      * @return what the replay established
      */
-    public static Certificate certify(WorldModel model, Ledger ledger, boolean strictGrounding) {
+    public static Certificate certify(WorldModel model, Ledger ledger, Grounding grounding) {
         long   started = System.nanoTime();
         String head    = ledger.head();
         int    length  = ledger.size();
-        Replay replay  = new Replay(model.fresh(), strictGrounding);
+        Replay replay  = new Replay(model.fresh(), grounding);
         for (Transition transition : ledger.all()) {
             replay.take(transition);
         }
@@ -86,7 +87,7 @@ public final class Certification {
      *         could not say where it was
      */
     public static List<Object> states(WorldModel model, Ledger ledger) {
-        Replay replay = new Replay(model.fresh(), false);
+        Replay replay = new Replay(model.fresh(), Grounding.LENIENT);
         for (Transition transition : ledger.all()) {
             replay.take(transition);
         }
@@ -96,23 +97,22 @@ public final class Certification {
     /**
      * Checks one step that was actually taken, while there is still time to stop.
      *
-     * @param model     the model that made the prediction
-     * @param state     where the model thought the world was
-     * @param action    what was done
-     * @param obsAfter  what really happened
-     * @param flags     the verdicts the environment reported
+     * @param model    the model that made the prediction
+     * @param state    where the model thought the world was
+     * @param action   what was done
+     * @param happened what really happened, with the verdicts the environment reported
      * @return the state the model reaches, and whether reality agreed with it
      */
     public static LiveCheck checkLive(WorldModel model, Object state, Object action,
-                                      Object obsAfter, Map<String, Object> flags) {
+                                      StepOutcome happened) {
         Object            next       = model.step(state, action);
         Object            prediction = model.predict(next);
-        PredictionOutcome outcome    = Prediction.check(prediction, obsAfter);
+        PredictionOutcome outcome    = Prediction.check(prediction, happened.observation());
         List<String>      violations = new ArrayList<>();
         for (Violation violation : outcome.violations()) {
             violations.add(violation.render());
         }
-        for (Violation violation : Flags.check(model, next, flags == null ? Map.of() : flags)) {
+        for (Violation violation : Flags.check(model, next, happened.flags())) {
             violations.add(violation.render());
         }
         return new LiveCheck(next, prediction, violations.isEmpty(), violations);

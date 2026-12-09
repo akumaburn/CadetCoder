@@ -3,7 +3,6 @@ package com.eonmux.cadetcoder.ai.parsing;
 import com.eonmux.cadetcoder.ai.parsing.toolcalls.ToolCall;
 import com.eonmux.cadetcoder.ai.parsing.toolcalls.ToolCalls;
 
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -16,10 +15,10 @@ import java.util.regex.Pattern;
  *
  * <p>The system prompt asks for an ACTION block, and a model that was trained to call tools reaches
  * past it for the notation its own vendor taught it -- DSML, invoke tags, a JSON call behind a
- * marker, a Harmony channel header. Nothing read those, so a reply naming the command, its
- * arguments and the types of its arguments was refused as a format error, re-prompted twice and the
- * run ended. The remedy is not to ask harder. A call written in a documented notation says what to
- * run at least as precisely as the block does, and the only thing missing was a reader.</p>
+ * marker, a Harmony channel header. Left unread, a reply naming the command, its arguments and the
+ * types of its arguments is refused as a format error, re-prompted twice and the run ends. The
+ * remedy is not to ask harder. A call written in a documented notation says what to run at least
+ * as precisely as the block does, and all it needs is a reader.</p>
  *
  * <h2>Why this outranks the XML and inference strategies</h2>
  *
@@ -28,7 +27,7 @@ import java.util.regex.Pattern;
  * parser that guesses. It sits below the ACTION block only because the block is the format actually
  * asked for, and a reply carrying both meant the block.</p>
  */
-public class ToolCallParser implements ParsingStrategy {
+public final class ToolCallParser implements ParsingStrategy {
 
     /**
      * Confidence for a call read out of a documented notation.
@@ -61,15 +60,10 @@ public class ToolCallParser implements ParsingStrategy {
     @Override
     public ParsedResponse parse(String response, ParsingContext context) {
         long startTime = System.currentTimeMillis();
-
         if (response == null || response.trim().isEmpty()) {
-            return new ParsedResponse.Builder(ParsedResponse.ParseResult.EMPTY_RESPONSE,
-                                              ParsedResponse.ParsingStrategy.TOOL_CALL, response)
-                .addError("Empty or null response")
-                .setProcessingTime(System.currentTimeMillis() - startTime)
-                .build();
+            return ParsedResponse.emptyResponse(ParsedResponse.ParsingStrategy.TOOL_CALL, response,
+                                                startTime);
         }
-
         List<ToolCall> calls = ToolCalls.readFrom(response);
         if (calls.isEmpty()) {
             return new ParsedResponse.Builder(ParsedResponse.ParseResult.FORMAT_ERROR,
@@ -79,20 +73,14 @@ public class ToolCallParser implements ParsingStrategy {
                 .build();
         }
 
-        String           reasoning = reasoningIn(response);
-        List<ParsedAction> actions = new ArrayList<>();
-        for (ToolCall call : calls) {
-            actions.add(actionFor(call, reasoning, context));
-        }
-
-        ParsedResponse.Builder built = new ParsedResponse.Builder(
-                ParsedResponse.ParseResult.SUCCESS,
-                ParsedResponse.ParsingStrategy.TOOL_CALL, response);
-        for (ParsedAction action : actions) {
-            built.addAction(action);
-        }
-        return built
-            .setConfidence(averageConfidence(actions))
+        String             reasoning = reasoningIn(response);
+        List<ParsedAction> actions   = calls.stream()
+            .map(call -> actionFor(call, reasoning, context))
+            .toList();
+        return new ParsedResponse.Builder(ParsedResponse.ParseResult.SUCCESS,
+                                          ParsedResponse.ParsingStrategy.TOOL_CALL, response)
+            .addActions(actions)
+            .setConfidence(ActionValidation.averageConfidence(actions))
             .addMetadata("tool_call_syntax", calls.get(0).syntax())
             .setProcessingTime(System.currentTimeMillis() - startTime)
             .build();
@@ -107,15 +95,20 @@ public class ToolCallParser implements ParsingStrategy {
      * @return the action, valid or not; an invalid one is scored below the acceptance threshold
      */
     private ParsedAction actionFor(ToolCall call, String reasoning, ParsingContext context) {
+        CalledCommand       called     = commandFor(call.name(), context);
+        String              command    = called.command();
         Map<String, Object> parameters = new LinkedHashMap<>(call.arguments());
-        String              command    = commandFor(call.name(), parameters, context);
+        if (called.subcommand() != null) {
+            parameters.putIfAbsent("subcommand", called.subcommand());
+        }
 
-        ParsedAction.ValidationResult validation = validate(command, parameters, context);
+        ParsedAction.ValidationResult validation =
+                ActionValidation.ofWrittenAction(command, parameters, context);
         return new ParsedAction.Builder(command)
             .setParameters(parameters)
             .setReasoning(reasoning.isEmpty() ? "Called " + call.name() : reasoning)
-            .setConfidence(withValidationApplied(validation))
-            .setValidation(validation, validationMessage(validation, command))
+            .setConfidence(ActionValidation.penalized(BASE_CONFIDENCE, validation))
+            .setValidation(validation, ActionValidation.messageFor(validation, command))
             .addMetadata("parser", "tool_call")
             .addMetadata("tool_call_syntax", call.syntax())
             .addMetadata("tool_name", call.name())
@@ -136,30 +129,35 @@ public class ToolCallParser implements ParsingStrategy {
      * nothing answers to into one that something does. That is evidence about this installation's
      * commands rather than a guess about how the model spells things.</p>
      *
-     * @param toolName   the tool name the model wrote
-     * @param parameters the call's arguments, which gain the subcommand when the name is split
-     * @param context    what the engine knows about this turn
-     * @return the command to dispatch
+     * @param toolName the tool name the model wrote
+     * @param context  what the engine knows about this turn
+     * @return the command to dispatch, and the subcommand when the name was split
      */
-    private static String commandFor(String toolName, Map<String, Object> parameters,
-                                     ParsingContext context) {
+    private static CalledCommand commandFor(String toolName, ParsingContext context) {
         if (context.getAvailableCommands().isEmpty() || context.isCommandAvailable(toolName)) {
-            return toolName;
+            return new CalledCommand(toolName, null);
         }
         // A tool name is written the way an identifier is written, so a command spelled as one word
         // is offered as two: todo_write, multi_read, web-search. Joining them back is only done when
         // the result is a command that exists.
         String joined = NAME_SEPARATOR.matcher(toolName.trim()).replaceAll("");
         if (!joined.equals(toolName) && context.isCommandAvailable(joined)) {
-            return joined;
+            return new CalledCommand(joined, null);
         }
         String[] parts = NAME_SEPARATOR.split(toolName.trim(), 2);
         if (parts.length < 2 || parts[1].isBlank() || !context.isCommandAvailable(parts[0])) {
-            return toolName;
+            return new CalledCommand(toolName, null);
         }
-        parameters.putIfAbsent("subcommand", parts[1].trim());
-        return parts[0];
+        return new CalledCommand(parts[0], parts[1].trim());
     }
+
+    /**
+     * The command a tool name resolves to.
+     *
+     * @param command    the command to dispatch
+     * @param subcommand the subcommand the name carried, or {@code null} when it carried none
+     */
+    private record CalledCommand(String command, String subcommand) {}
 
     /**
      * The prose a reply carried before its first call.
@@ -215,66 +213,6 @@ public class ToolCallParser implements ParsingStrategy {
     private static boolean startsWithJson(String prose) {
         String trimmed = prose.trim();
         return trimmed.startsWith("{") || trimmed.startsWith("[");
-    }
-
-    /**
-     * @param command    the command the call names
-     * @param parameters its arguments
-     * @param context    what the engine knows about this turn
-     * @return whether the action can be run as written
-     */
-    private static ParsedAction.ValidationResult validate(String command,
-                                                          Map<String, Object> parameters,
-                                                          ParsingContext context) {
-        if (!context.getAvailableCommands().isEmpty() && !context.isCommandAvailable(command)) {
-            return ParsedAction.ValidationResult.INVALID_COMMAND;
-        }
-        if (FilePathRule.requiresPath(command) && !FilePathRule.isSatisfiedBy(parameters)) {
-            return ParsedAction.ValidationResult.INVALID_PARAMETERS;
-        }
-        return ParsedAction.ValidationResult.VALID;
-    }
-
-    /**
-     * Scales the base confidence by the validation outcome, as the other structured parsers do: a
-     * call that names a command nothing answers to must land below the engine's acceptance threshold
-     * so the turn is re-prompted rather than dispatched.
-     *
-     * @param validation the validation outcome
-     * @return the confidence to record on the action
-     */
-    private static double withValidationApplied(ParsedAction.ValidationResult validation) {
-        switch (validation) {
-            case INVALID_COMMAND:
-                return BASE_CONFIDENCE * 0.3;
-            case INVALID_PARAMETERS:
-                return BASE_CONFIDENCE * 0.5;
-            case SECURITY_RISK:
-                return BASE_CONFIDENCE * 0.2;
-            case REQUIRES_INFERENCE:
-                return BASE_CONFIDENCE * 0.7;
-            default:
-                return BASE_CONFIDENCE;
-        }
-    }
-
-    private static String validationMessage(ParsedAction.ValidationResult validation, String command) {
-        switch (validation) {
-            case INVALID_COMMAND:
-                return "Command '" + command + "' is not available";
-            case INVALID_PARAMETERS:
-                return "Missing or invalid parameters for command '" + command + "'";
-            default:
-                return null;
-        }
-    }
-
-    private static double averageConfidence(List<ParsedAction> actions) {
-        double total = 0.0;
-        for (ParsedAction action : actions) {
-            total += action.getConfidence();
-        }
-        return total / actions.size();
     }
 
     @Override

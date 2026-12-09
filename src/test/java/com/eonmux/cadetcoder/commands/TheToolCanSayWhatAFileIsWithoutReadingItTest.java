@@ -1,24 +1,23 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
 
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import org.mockito.MockedStatic;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * The {@code stat} command.
@@ -36,6 +35,9 @@ import static org.mockito.Mockito.when;
  * a missing file is reported as missing rather than as an error with no name in it.</p>
  */
 public class TheToolCanSayWhatAFileIsWithoutReadingItTest {
+
+    /** A zone that is not UTC, so a time written in any other zone is told apart. */
+    private static final Clock TOKYO = Clock.fixed(Instant.EPOCH, ZoneId.of("Asia/Tokyo"));
 
     @Rule
     public TemporaryFolder project = new TemporaryFolder();
@@ -64,15 +66,10 @@ public class TheToolCanSayWhatAFileIsWithoutReadingItTest {
     }
 
     private int stat(String... args) {
-        try (MockedStatic<ConfigManager> configured = mockStatic(ConfigManager.class)) {
-            ConfigManager manager = mock(ConfigManager.class);
-            Configuration config  = new Configuration();
-            config.getUi().setColorEnabled(false);
-            config.getSecurity().setAllowOutsideProject(true);
-            when(manager.getConfig()).thenReturn(config);
-            configured.when(ConfigManager::getInstance).thenReturn(manager);
-            return new StatCommand().execute(args);
-        }
+        TestServices services = TestServices.create();
+        services.settings().getUi().setColorEnabled(false);
+        services.settings().getSecurity().setAllowOutsideProject(true);
+        return new StatCommand(services.services().safeguards(), TOKYO).execute(args);
     }
 
     private String shown() {
@@ -105,10 +102,13 @@ public class TheToolCanSayWhatAFileIsWithoutReadingItTest {
     @Test
     public void whenItWasLastWrittenIsReported() throws Exception {
         write("notes.txt", "text\n");
+        Files.setLastModifiedTime(project.getRoot().toPath().resolve("notes.txt"),
+                                  FileTime.from(Instant.parse("2026-03-01T09:00:00Z")));
 
         stat("notes.txt");
 
-        assertThat(shown()).containsIgnoringCase("modified");
+        assertThat(shown()).as("written at nine in the morning UTC, in the clock's zone of Tokyo")
+                           .contains("modified 2026-03-01 18:00:00");
     }
 
     @Test

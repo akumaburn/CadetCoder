@@ -1,15 +1,19 @@
 package com.eonmux.cadetcoder.integration;
 
-import com.eonmux.cadetcoder.CommandRegistry;
+import com.eonmux.cadetcoder.testing.TestSurroundings;
 import com.eonmux.cadetcoder.Main;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.session.SessionManager;
+import com.eonmux.cadetcoder.commands.CommandRegistry;
+import com.eonmux.cadetcoder.config.CadetHome;
+import com.eonmux.cadetcoder.session.SessionStore;
+import com.eonmux.cadetcoder.session.TodoItem;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.*;
-import org.junit.rules.TemporaryFolder;
 import com.eonmux.cadetcoder.test.ProjectFolder;
+import org.junit.rules.TemporaryFolder;
 
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
+import java.nio.file.Path;
 import java.nio.file.*;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -22,16 +26,15 @@ public class CommandIntegrationTest {
     @Rule
     public TemporaryFolder tempFolder = new ProjectFolder();
 
+    private TestServices          services;
     private CommandRegistry       registry;
     private ByteArrayOutputStream outputStream;
     private PrintStream           originalOut;
     private PrintStream           originalErr;
     private String                originalUserHome;
-    private String                originalBaseDir;
 
     @Before
     public void setUp() throws Exception {
-        registry     = new CommandRegistry();
         outputStream = new ByteArrayOutputStream();
         originalOut  = System.out;
         originalErr  = System.err;
@@ -42,34 +45,12 @@ public class CommandIntegrationTest {
         originalUserHome = System.getProperty("user.home");
         System.setProperty("user.home", tempFolder.getRoot().getAbsolutePath());
 
-        // Saved, so tearDown can put back exactly what was there. Reconstructing it is what went
-        // wrong before: the value put back was "<user.home>/.config/cadet", which is not the
-        // default -- Configuration uses "<user.home>/.cadet" -- so every later test in the fork
-        // built its config tree somewhere the application never looks.
-        originalBaseDir = com.eonmux.cadetcoder.config.Configuration.defaultBaseDir;
-        com.eonmux.cadetcoder.config.Configuration.defaultBaseDir =
-                tempFolder.getRoot().getAbsolutePath() + "/.cadet";
-
-        // Reset singletons
-        resetSingletons();
+        services = TestServices.create(cadetHome());
+        registry = services.registry();
     }
 
-    private void resetSingletons() throws Exception {
-        // Reset ConfigManager
-        java.lang.reflect.Field configInstance = ConfigManager.class.getDeclaredField("instance");
-        configInstance.setAccessible(true);
-        configInstance.set(null, null);
-
-        // Reset SessionManager
-        java.lang.reflect.Field sessionInstance = SessionManager.class.getDeclaredField("instance");
-        sessionInstance.setAccessible(true);
-        sessionInstance.set(null, null);
-
-        // Reset ProjectContext
-        java.lang.reflect.Field contextInstance =
-                com.eonmux.cadetcoder.context.ProjectContext.class.getDeclaredField("instance");
-        contextInstance.setAccessible(true);
-        contextInstance.set(null, null);
+    private Path cadetHome() {
+        return tempFolder.getRoot().toPath().resolve(".cadet");
     }
 
     @After
@@ -77,7 +58,6 @@ public class CommandIntegrationTest {
         System.setOut(originalOut);
         System.setErr(originalErr);
         System.setProperty("user.home", originalUserHome);
-        com.eonmux.cadetcoder.config.Configuration.defaultBaseDir = originalBaseDir;
     }
 
     @Test
@@ -181,32 +161,27 @@ public class CommandIntegrationTest {
 
     @Test
     public void testSessionWorkflow() throws Exception {
-        SessionManager sessionManager = SessionManager.getInstance();
+        SessionStore sessionStore = services.session();
 
         // Add some data to session
-        sessionManager.addToConversationHistory("Test conversation");
-        sessionManager.setTodoList(java.util.List.of(
-                new com.eonmux.cadetcoder.commands.TodoReadCommand.TodoItem(
-                        "1", "Finish the workflow",
-                        com.eonmux.cadetcoder.commands.TodoReadCommand.TodoItem.Status.PENDING,
-                        com.eonmux.cadetcoder.commands.TodoReadCommand.TodoItem.Priority.HIGH)));
+        sessionStore.addToConversationHistory("Test conversation");
+        sessionStore.setTodoList(java.util.List.of(
+                new TodoItem("1", "Finish the workflow", TodoItem.Status.PENDING,
+                             TodoItem.Priority.HIGH)));
 
         // Save session
-        String sessionId = sessionManager.getCurrentSessionId();
-        sessionManager.saveSessionToHistory();
+        String sessionId = sessionStore.getCurrentSessionId();
+        sessionStore.saveSessionToHistory();
 
-        // Clear current session
-        resetSingletons();
-
-        // Load session by ID
-        SessionManager newManager = SessionManager.getInstance();
+        // Load session by ID, in a later run over the same directory
+        SessionStore newManager = TestServices.create(cadetHome()).session();
         boolean        loaded     = newManager.loadSessionById(sessionId);
         assertThat(loaded).isTrue();
 
         // Verify data was restored
         assertThat(newManager.getConversationHistory()).contains("Test conversation");
         assertThat(newManager.getTodoList())
-                .extracting(com.eonmux.cadetcoder.commands.TodoReadCommand.TodoItem::getContent)
+                .extracting(TodoItem::getContent)
                 .contains("Finish the workflow");
     }
 
@@ -297,7 +272,7 @@ public class CommandIntegrationTest {
     @Test
     public void testMainWithFlags() throws Exception {
         // Test with --help
-        Main                main = new Main();
+        Main                main = new Main(new CadetHome(cadetHome()), TestSurroundings.offline());
         picocli.CommandLine cmd  = new picocli.CommandLine(main);
 
         outputStream.reset();

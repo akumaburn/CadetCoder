@@ -1,9 +1,10 @@
 package com.eonmux.cadetcoder.net;
 
-import com.eonmux.cadetcoder.ai.PromptData;
 import com.eonmux.cadetcoder.ai.providers.ProviderConnector;
 import com.eonmux.cadetcoder.ai.providers.ProviderRegistry;
+import com.eonmux.cadetcoder.ai.request.PromptData;
 
+import com.eonmux.cadetcoder.testing.TestClock;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -63,7 +64,8 @@ public class AGatewayIsNotTheVendorItResellsTest {
 
     @Test
     public void abackendBuiltForAGatewayNamesTheGateway() {
-        ProviderConnector commandcode = ProviderRegistry.getInstance().get("commandcode");
+        ProviderConnector commandcode = new ProviderRegistry().get("commandcode")
+                                                         .onClock(TestClock.standing());
 
         LLMBackend backend = commandcode.createBackend("claude-haiku-4-5-20251001", "key",
                                                        Map.of("baseURL", UNREACHABLE));
@@ -74,7 +76,8 @@ public class AGatewayIsNotTheVendorItResellsTest {
 
     @Test
     public void theAnthropicConnectorStillNamesItself() {
-        ProviderConnector anthropic = ProviderRegistry.getInstance().get("anthropic");
+        ProviderConnector anthropic = new ProviderRegistry().get("anthropic")
+                                                       .onClock(TestClock.standing());
 
         LLMBackend backend = anthropic.createBackend("claude-sonnet-4-5", "key",
                                                     Map.of("baseURL", UNREACHABLE));
@@ -84,17 +87,23 @@ public class AGatewayIsNotTheVendorItResellsTest {
 
     @Test
     public void abackendBuiltWithNoConnectorNamedIsStillAnthropic() {
-        // The three-argument constructor every existing caller uses.
-        assertThat(providerBlamedBy(new AnthropicBackend("claude-sonnet-4-5", UNREACHABLE, "key")))
+        // Settings that name no connector, as a backend built outside a connector has.
+        assertThat(providerBlamedBy(new AnthropicBackend(
+                BackendSettings.builder("claude-sonnet-4-5").baseUrl(UNREACHABLE).apiKey("key")
+                               .clock(TestClock.standing()).build())))
                 .isEqualTo("anthropic");
     }
 
     @Test
     public void ablankConnectorNameIsNotUsedAsOne() {
         // A provider reported as '' would name nothing at all in the message that has to explain it.
-        assertThat(providerBlamedBy(new AnthropicBackend("m", UNREACHABLE, "key", "  ")))
+        assertThat(providerBlamedBy(new AnthropicBackend(
+                BackendSettings.builder("m").baseUrl(UNREACHABLE).apiKey("key").providerId(" ")
+                               .clock(TestClock.standing()).build())))
                 .isEqualTo("anthropic");
-        assertThat(providerBlamedBy(new AnthropicBackend("m", UNREACHABLE, "key", null)))
+        assertThat(providerBlamedBy(new AnthropicBackend(
+                BackendSettings.builder("m").baseUrl(UNREACHABLE).apiKey("key").providerId(null)
+                               .clock(TestClock.standing()).build())))
                 .isEqualTo("anthropic");
     }
 }

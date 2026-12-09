@@ -1,16 +1,10 @@
 package com.eonmux.cadetcoder.util;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.IndexingConfig;
 
-import org.junit.After;
 import org.junit.Test;
-import org.mockito.MockedStatic;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * What {@code indexing.excludePatterns} says is skipped is skipped by every walk, not four of them.
@@ -29,28 +23,10 @@ import static org.mockito.Mockito.when;
  */
 public class OneExcludeListGovernsEveryProjectWalkTest {
 
-    @After
-    public void tearDown() {
-        ProjectTreeWalk.forgetConfiguredExclusions();
-    }
-
-    private static ConfigManager managerExcluding(String... patterns) {
-        ConfigManager manager = mock(ConfigManager.class);
-        Configuration config  = new Configuration();
-        Configuration.IndexingConfig indexing = new Configuration.IndexingConfig();
-        indexing.setExcludePatterns(patterns);
-        config.setIndexing(indexing);
-        when(manager.getConfig()).thenReturn(config);
-        return manager;
-    }
-
     private static boolean prunedWith(String name, String... patterns) {
-        ProjectTreeWalk.forgetConfiguredExclusions();
-        ConfigManager manager = managerExcluding(patterns);
-        try (MockedStatic<ConfigManager> configured = mockStatic(ConfigManager.class)) {
-            configured.when(ConfigManager::getInstance).thenReturn(manager);
-            return ProjectTreeWalk.isPrunedName(name);
-        }
+        IndexingConfig indexing = new IndexingConfig();
+        indexing.setExcludePatterns(patterns);
+        return new ProjectTreeWalk(indexing).isPrunedName(name);
     }
 
     @Test
@@ -97,6 +73,6 @@ public class OneExcludeListGovernsEveryProjectWalkTest {
     public void theShippedListIsWhatIsSkippedWhenNobodyHasChosen() {
         assertThat(ProjectTreeWalk.buildOutputDirectories())
                 .containsExactlyInAnyOrderElementsOf(
-                        java.util.Set.of(new Configuration.IndexingConfig().getExcludePatterns()));
+                        java.util.Set.of(new IndexingConfig().getExcludePatterns()));
     }
 }

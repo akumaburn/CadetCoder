@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.net;
 
-import com.eonmux.cadetcoder.ai.PromptData;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.testing.TestClock;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.After;
 import org.junit.Before;
@@ -43,11 +44,8 @@ public class LlamaServerBackendTest {
         System.setProperty(RetryPolicy.MAX_DELAY_MS_PROPERTY, "5");
 
         // Create backend with mocked HttpClient
-        llamaServerBackend = new LlamaServerBackend(MODEL_NAME, API_ENDPOINT) {
-            {
-                this.httpClient = mockHttpClient;
-            }
-        };
+        llamaServerBackend = new LlamaServerBackend(MODEL_NAME, API_ENDPOINT,
+                                                    new BackendLink(mockHttpClient, TestClock.standing()));
     }
 
     @After
@@ -64,7 +62,8 @@ public class LlamaServerBackendTest {
         String apiEndpoint = "http://192.168.1.100:8080";
 
         // When
-        LlamaServerBackend backend = new LlamaServerBackend(modelName, apiEndpoint);
+        LlamaServerBackend backend = new LlamaServerBackend(modelName, apiEndpoint,
+                                                            BackendLink.shared(TestClock.standing()));
 
         // Then
         assertThat(backend.getModelName()).isEqualTo(modelName);
@@ -74,7 +73,8 @@ public class LlamaServerBackendTest {
     @Test
     public void constructor_WithNullEndpoint_NotAvailable() {
         // When
-        LlamaServerBackend backend = new LlamaServerBackend(MODEL_NAME, null);
+        LlamaServerBackend backend = new LlamaServerBackend(MODEL_NAME, null,
+                                                            BackendLink.shared(TestClock.standing()));
 
         // Then
         assertThat(backend.isAvailable()).isFalse();
@@ -83,7 +83,8 @@ public class LlamaServerBackendTest {
     @Test
     public void constructor_WithEmptyEndpoint_NotAvailable() {
         // When
-        LlamaServerBackend backend = new LlamaServerBackend(MODEL_NAME, "");
+        LlamaServerBackend backend = new LlamaServerBackend(MODEL_NAME, "",
+                                                            BackendLink.shared(TestClock.standing()));
 
         // Then
         assertThat(backend.isAvailable()).isFalse();

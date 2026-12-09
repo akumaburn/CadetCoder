@@ -1,19 +1,18 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
-import com.eonmux.cadetcoder.ExitCode;
-import com.eonmux.cadetcoder.OutputFormatter;
-import com.eonmux.cadetcoder.ai.CommandApproval;
+import com.eonmux.cadetcoder.ai.parsing.AIAction;
+import com.eonmux.cadetcoder.security.Safeguards;
 import com.eonmux.cadetcoder.security.SecretRedactor;
-import com.eonmux.cadetcoder.security.SecurityValidator;
 import com.eonmux.cadetcoder.ui.CapturedRun;
 import com.eonmux.cadetcoder.ui.CommandOutputVisibility;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.ui.ProgramOutput;
+import com.eonmux.cadetcoder.util.ExitCode;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.List;
+import java.util.Optional;
 
 /**
  * Running one action the model proposed, and bringing back what it did.
@@ -33,24 +32,32 @@ import java.util.List;
  * yes while the question was written into the swallowed buffer, so a nested {@code edit} put a bare
  * {@code &gt;&gt;&gt;} on the shell and waited forever for an answer to a question nobody saw.</p>
  *
- * <h2>Why the action is copied first</h2>
+ * <h2>Why the proposed action is never rewritten</h2>
  *
- * <p>Path substitution and path sanitisation both rewrite arguments. The parsed action is what the
- * loop guard hashes to recognise repetition, so rewriting it in place would let a recorded signature
- * drift from the action that was actually proposed, and repetition would stop being visible.</p>
+ * <p>Path substitution rewrites arguments. The proposed action is what the loop guard hashes to
+ * recognise repetition, so rewriting it would let a recorded signature drift from the action that
+ * was actually proposed, and repetition would stop being visible. Every repair here makes a new
+ * action instead.</p>
+ *
+ * <p>Thread-safe as far as this class goes: it holds no state of its own between runs.</p>
  */
 final class ActionRun {
 
     private final LoggingCommandSupport log;
     private final ActionPaths           paths;
+    /** The run's safety policy, which an action's paths and shell commands are put to. */
+    private final Safeguards            safeguards;
 
     /**
-     * @param log   where to record what ran, what it produced, and why anything was refused
-     * @param paths what repairs the paths in an action and remembers the ones that worked
+     * @param log        where to record what ran, what it produced, and why anything was refused
+     * @param paths      what repairs the paths in an action and remembers the ones that worked
+     * @param safeguards the run's safety policy, which an action's paths and shell commands are
+     *                   put to
      */
-    ActionRun(LoggingCommandSupport log, ActionPaths paths) {
-        this.log   = log;
-        this.paths = paths;
+    ActionRun(LoggingCommandSupport log, ActionPaths paths, Safeguards safeguards) {
+        this.log        = log;
+        this.paths      = paths;
+        this.safeguards = safeguards;
     }
 
     /**
@@ -61,16 +68,14 @@ final class ActionRun {
      * @param registry what actually dispatches the command
      * @return what it came to
      */
-    ActionOutcome run(ChatCommand.AIAction proposed, ChatContext context, CommandRegistry registry) {
-        ChatCommand.AIAction action = new ChatCommand.AIAction(
-                proposed.command,
-                proposed.arguments != null ? proposed.arguments.clone() : null,
-                proposed.explanation);
+    ActionOutcome run(AIAction proposed, ChatContext context, CommandRegistry registry) {
+        AIAction action = proposed;
         try {
-            ActionOutcome refusal = screened(action, context);
+            ActionOutcome refusal = screened(action);
             if (refusal != null) {
                 return refusal;
             }
+            action = paths.substituteFoundPaths(action, context);
             PathCheck path = screenedPaths(action);
             if (path.refusal() != null) {
                 return path.refusal();
@@ -79,12 +84,12 @@ final class ActionRun {
             if (shellRefusal != null) {
                 return shellRefusal;
             }
-            if ("agent".equals(action.command)) {
-                // The agent command takes one task description, not a list of words.
-                action.arguments = new String[] {String.join(" ", action.arguments)};
-            }
-            return path.access().running(() -> dispatch(action, context, registry));
-        } catch (Exception e) {
+            action = asDispatched(action);
+            AIAction dispatched = action;
+            return path.access().running(() -> dispatch(dispatched, context, registry));
+        } catch (RuntimeException e) {
+            // The boundary of one model-proposed command: whatever it throws is reported to the
+            // model as a failed action rather than ending the run.
             return failed(action, e);
         }
     }
@@ -94,19 +99,26 @@ final class ActionRun {
      *
      * @return why it was refused, or {@code null} when it may proceed
      */
-    private ActionOutcome screened(ChatCommand.AIAction action, ChatContext context) {
-        if (action.command == null || action.command.isEmpty()) {
+    private ActionOutcome screened(AIAction action) {
+        String command = action.command();
+        if (command == null || command.isEmpty()) {
             return refused("Error: Command cannot be empty", "Command Validation",
                            ActionOutcome.VALIDATION, "empty_command");
         }
         if (!argumentsAreUsable(action)) {
-            return refused("Error: Invalid or missing arguments for command: " + action.command,
+            return refused("Error: Invalid or missing arguments for command: " + command,
                            "Command Validation", ActionOutcome.VALIDATION,
-                           "invalid_arguments_for_" + action.command);
+                           "invalid_arguments_for_" + command);
         }
-
-        paths.substituteFoundPaths(action, context);
         return null;
+    }
+
+    /** The action as its command takes it: the agent command takes one task description. */
+    private static AIAction asDispatched(AIAction action) {
+        if (!"agent".equals(action.command())) {
+            return action;
+        }
+        return action.withArguments(new String[] {String.join(" ", action.arguments())});
     }
 
     /**
@@ -114,37 +126,48 @@ final class ActionRun {
      * the file rules refuse; see {@link FileQuestion}.
      *
      * <p>Only the arguments that actually ARE paths are checked, per {@link PathArgument} -- never
-     * argv[0] of every "file operation". {@code grep}'s and {@code glob}'s argv[0] is a PATTERN, so
-     * the old blanket gate tested a regex for existence ("File not found: SessionManager").</p>
+     * argv[0] of every "file operation". {@code grep}'s and {@code glob}'s argv[0] is a PATTERN, and
+     * a gate over every argv[0] would test a regex for existence ("File not found:
+     * SessionStore").</p>
      *
      * <h2>Why the path is not rewritten</h2>
      *
-     * <p>A path that passes the access check reaches the command as it was written. It used to be
-     * "sanitised" afterwards: every {@code ..} was deleted from the text and the rest normalized.
-     * The access check already refuses traversal, so that added no protection. It only changed
-     * which file was meant -- {@code a..b.txt} became {@code ab.txt} -- and {@code .} normalized to
-     * an empty path, so {@code ls .} reached {@code ls} as {@code ls ""}.</p>
+     * <p>A path that passes the access check reaches the command as it was written. "Sanitising" it
+     * afterwards -- deleting every {@code ..} and normalizing the rest -- would add no protection,
+     * because the access check already refuses traversal. It would only change which file was meant
+     * -- {@code a..b.txt} would become {@code ab.txt} -- and {@code .} would normalize to an empty
+     * path, so {@code ls .} would reach {@code ls} as {@code ls ""}.</p>
      */
-    private PathCheck screenedPaths(ChatCommand.AIAction action) {
-        FileQuestion.Answer answer = FileQuestion.put(action.command, action.arguments, log);
+    private PathCheck screenedPaths(AIAction action) {
+        String[]            arguments = action.arguments();
+        FileQuestion.Answer answer    = new FileQuestion(safeguards).put(action.command(), arguments,
+                                                                         log);
         if (answer.refused()) {
             return PathCheck.refusing(refused(answer.refusal(), "Security Validation",
                     ActionOutcome.SECURITY,
                     answer.declined() ? "file_access_declined" : "file_access_denied"));
         }
-        if ("read".equals(action.command) && action.arguments.length > 0) {
-            String first = action.arguments[0];
-            Path   path  = Paths.get(first);
-            if (!Files.exists(path)) {
-                return PathCheck.refusing(refused("Error: File not found: " + first,
-                        "File Operation", ActionOutcome.FILE_NOT_FOUND, "file_not_found"));
-            }
-            if (!Files.isReadable(path)) {
-                return PathCheck.refusing(refused("Error: Permission denied reading file: " + first,
-                        "File Operation", ActionOutcome.PERMISSION, "file_not_readable"));
+        if ("read".equals(action.command()) && arguments.length > 0) {
+            ActionOutcome unreadable = unreadable(arguments[0]);
+            if (unreadable != null) {
+                return PathCheck.refusing(unreadable);
             }
         }
         return new PathCheck(null, answer);
+    }
+
+    /** Why the file a {@code read} names cannot be read, or {@code null} when it can. */
+    private ActionOutcome unreadable(String first) {
+        Path path = Paths.get(first);
+        if (!Files.exists(path)) {
+            return refused("Error: File not found: " + first,
+                    "File Operation", ActionOutcome.FILE_NOT_FOUND, "file_not_found");
+        }
+        if (!Files.isReadable(path)) {
+            return refused("Error: Permission denied reading file: " + first,
+                    "File Operation", ActionOutcome.PERMISSION, "file_not_readable");
+        }
+        return null;
     }
 
     /**
@@ -160,76 +183,20 @@ final class ActionRun {
         }
     }
 
-    /**
-     * A {@code bash} action, checked against the shell policy.
-     *
-     * <p>The command is NOT silently rewritten: {@code BashCommand} screens it again before running,
-     * so executing a sanitised variant -- different from what the model requested -- would only mask
-     * intent and run something nobody approved.</p>
-     *
-     * <p>A refusal the screen is UNSURE about is left to the gate rather than settled here, because
-     * that is the case somebody is asked about: the model in the {@code auto} permission mode, the
-     * person at the terminal in {@code ask}, and nobody in {@code allow}, where it goes ahead. Settling it in
-     * advance would mean neither was ever asked. It is refused here only when nobody can be asked,
-     * and what the screen refuses outright -- a line with no program, or one sandbox mode forbids
-     * -- is always refused here, where the reason reaches the model one turn earlier and costs no
-     * process. A command only the person may allow, such as a force push or one that runs
-     * {@code sudo}, is left to the gate only when the person can be asked.</p>
-     */
-    private ActionOutcome screenedShellCommand(ChatCommand.AIAction action) {
-        SecurityValidator validator = new SecurityValidator();
-        for (String shellCommand : shellCommandsIn(action)) {
-            SecurityValidator.CommandScreening screening = validator.screenCommand(shellCommand);
-            if (screening.allowed()) {
-                continue;
-            }
-            if (screening.personOnly() ? CommandApproval.aPersonCanBeAsked()
-                                       : screening.reconsiderable()
-                                         && CommandApproval.aDecisionCanBeMade()) {
-                continue;
-            }
-            return refused("Error: Command execution not allowed: " + screening.reason(),
-                           "Security Validation", ActionOutcome.SECURITY,
-                           "command_execution_denied");
-        }
-        return null;
-    }
-
-    /**
-     * The shell command an action would run, whichever way it means to run it.
-     *
-     * <p>Both ways are screened, and both are read the way the command that runs them reads them,
-     * so this command's own options -- a model that writes {@code bash -f awk ...} or
-     * {@code job start -d "the build" mvn test} passes some -- are not mistaken for the program
-     * about to run. A background job is if anything the one worth screening most carefully: nobody
-     * waits for it and it runs for as long as it likes.</p>
-     *
-     * <p>One {@code job} action can start several commands, one per line, and every one of them is
-     * screened: a screen shown only the first would let the rest through unread.</p>
-     *
-     * @param action what the model asked for
-     * @return the command lines it would run, in order; empty when it runs no shell command
-     */
-    static List<String> shellCommandsIn(ChatCommand.AIAction action) {
-        if (action.arguments == null || action.arguments.length == 0) {
-            return List.of();
-        }
-        String verb = CommandAliases.canonicalize(action.command);
-        if ("bash".equals(verb)) {
-            String command = BashCommand.read(action.arguments).command();
-            return command == null ? List.of() : List.of(command);
-        }
-        if ("job".equals(verb)) {
-            return JobCommand.startedCommands(action.arguments);
-        }
-        return List.of();
+    /** The refusal of an action whose shell command the policy refuses; see {@link ActionShellScreen}. */
+    private ActionOutcome screenedShellCommand(AIAction action) {
+        return ActionShellScreen.refusalOf(action, safeguards)
+                .map(reason -> refused("Error: Command execution not allowed: " + reason,
+                                       "Security Validation", ActionOutcome.SECURITY,
+                                       "command_execution_denied"))
+                .orElse(null);
     }
 
     /** One refusal, said the same way to the log and to the model. */
     private ActionOutcome refused(String message, String operation, String errorType,
                                   String errorDetails) {
         log.logWarning(operation, message);
-        return new ActionOutcome(false, message, errorType, errorDetails);
+        return ActionOutcome.failed(message, errorType, errorDetails);
     }
 
     /**
@@ -244,10 +211,10 @@ final class ActionRun {
      * {@link ModelDispatch#STARTS_A_LOOP} refuses when a model asks for it by name. The model is
      * told the command does not exist instead, which is a thing it can act on.</p>
      */
-    private ActionOutcome dispatch(ChatCommand.AIAction action, ChatContext context,
+    private ActionOutcome dispatch(AIAction action, ChatContext context,
                                    CommandRegistry registry) {
-        CapturedRun.Result run = CapturedRun.of(() -> ModelDispatch.run(action.command,
-                () -> registry.executeCommand(action.command, action.arguments, false)));
+        CapturedRun.Result run = CapturedRun.of(() -> ModelDispatch.run(action.command(),
+                () -> registry.executeRegistered(action.command(), action.arguments())));
 
         String captured = run.output();
 
@@ -260,22 +227,29 @@ final class ActionRun {
 
         if (run.exitCode() == 0) {
             paths.trackFoundFiles(action, context);
-            return new ActionOutcome(true, CommandOutputBudget.forPrompt(captured));
+            return ActionOutcome.succeeded(CommandOutputBudget.forPrompt(captured));
         }
-        if (run.exitCode() == ExitCode.INTERRUPTED) {
-            // Somebody stopped this on purpose. Reported as an ordinary failure, it came back to the
-            // model as an action to retry, skip or work around -- so a run the user had just
-            // interrupted spent its next step deciding how to get around the interruption.
-            return new ActionOutcome(false,
+        return failedRun(run.exitCode(), captured);
+    }
+
+    /**
+     * A command that ran and returned something other than success.
+     *
+     * <p>An interrupt is said to be one. Reported as an ordinary failure, it came back to the model
+     * as an action to retry, skip or work around -- so a run the user had just interrupted spent its
+     * next step deciding how to get around the interruption.</p>
+     */
+    private static ActionOutcome failedRun(int exitCode, String captured) {
+        if (exitCode == ExitCode.INTERRUPTED) {
+            return ActionOutcome.failed(
                     CommandOutputBudget.forPrompt(captured)
                     + System.lineSeparator()
                     + "This was stopped by the person running CadetCoder, not by a fault. Do not "
                     + "retry it or work around it.",
                     ActionOutcome.EXECUTION, "interrupted_by_user");
         }
-        return new ActionOutcome(false, CommandOutputBudget.forPrompt(captured),
-                                 ActionOutcome.EXECUTION,
-                                 "non_zero_exit_code_" + run.exitCode());
+        return ActionOutcome.failed(CommandOutputBudget.forPrompt(captured),
+                                    ActionOutcome.EXECUTION, "non_zero_exit_code_" + exitCode);
     }
 
     /**
@@ -286,11 +260,11 @@ final class ActionRun {
      * console nor the model. {@link ChatActions#announce} states it before the command runs, which is
      * where it is useful.</p>
      */
-    private void record(ChatCommand.AIAction action, int exitCode, String captured) {
+    private void record(AIAction action, int exitCode, String captured) {
         log.logDebug("Command Output", String.format("COMMAND: %s",
-                action.command + " " + String.join(" ", action.arguments)));
+                action.command() + " " + String.join(" ", action.arguments())));
         log.logDebug("Command Output", String.format("EXIT_CODE: %d", exitCode));
-        log.logDebug("Command Output", String.format("REASON: %s", action.explanation));
+        log.logDebug("Command Output", String.format("REASON: %s", action.explanation()));
         if (captured.isEmpty()) {
             log.logDebug("Command Output", "OUTPUT: <no output>");
             return;
@@ -303,126 +277,48 @@ final class ActionRun {
     }
 
     /**
-     * The outcome of an action that threw, classified by what was thrown.
-     *
-     * <p>The kind matters because the loop acts on it: a file that is not there can be looked for, a
-     * refused one cannot. Classifying from the exception type rather than its message means a
-     * reworded message cannot change what happens next.</p>
+     * The outcome of an action that threw, classified by what was thrown; see
+     * {@link ActionFailureKind}.
      */
-    private ActionOutcome failed(ChatCommand.AIAction action, Exception e) {
-        String errorType    = ActionOutcome.UNKNOWN;
-        String errorDetails = "exception";
-
-        if (e instanceof java.io.FileNotFoundException) {
-            errorType    = ActionOutcome.FILE_NOT_FOUND;
-            errorDetails = "file_not_found";
-        } else if (e instanceof java.nio.file.AccessDeniedException) {
-            errorType    = ActionOutcome.PERMISSION;
-            errorDetails = "access_denied";
-        } else if (e instanceof SecurityException) {
-            errorType    = ActionOutcome.SECURITY;
-            errorDetails = "security_violation";
-        } else if (e instanceof IllegalArgumentException) {
-            errorType    = ActionOutcome.VALIDATION;
-            errorDetails = "invalid_arguments";
-        } else if (e instanceof java.io.IOException) {
-            errorType    = ActionOutcome.EXECUTION;
-            errorDetails = "io_error";
-        } else if (e instanceof java.lang.reflect.InvocationTargetException && e.getCause() != null) {
-            // Reflection hides the real failure, so the cause is what names this one.
-            errorType    = ActionOutcome.EXECUTION;
-            errorDetails = "invocation_error_" + e.getCause().getClass().getSimpleName();
-        } else if (e instanceof java.util.concurrent.TimeoutException) {
-            errorType    = ActionOutcome.EXECUTION;
-            errorDetails = "timeout";
-        } else if (e instanceof UnsupportedOperationException) {
-            errorType    = ActionOutcome.EXECUTION;
-            errorDetails = "unsupported_operation";
-        } else if (e instanceof java.text.ParseException) {
-            errorType    = ActionOutcome.SYNTAX;
-            errorDetails = "parse_error";
-        }
+    private ActionOutcome failed(AIAction action, Exception e) {
+        ActionFailureKind kind = ActionFailureKind.of(e);
 
         log.logDebug("Command Output", String.format("COMMAND: %s",
-                action.command + " " + String.join(" ", action.arguments)));
+                action.command() + " " + String.join(" ", action.arguments())));
         log.logDebug("Command Output", "STATUS: EXCEPTION");
-        log.logDebug("Command Output", String.format("REASON: %s", action.explanation));
-        log.logDebug("Command Output", String.format("ERROR_TYPE: %s", errorType));
-        log.logDebug("Command Output", String.format("ERROR_DETAILS: %s", errorDetails));
+        log.logDebug("Command Output", String.format("REASON: %s", action.explanation()));
+        log.logDebug("Command Output", String.format("ERROR_TYPE: %s", kind.errorType()));
+        log.logDebug("Command Output", String.format("ERROR_DETAILS: %s", kind.errorDetails()));
         log.logDebug("Command Output", String.format("ERROR: %s", e.getMessage()));
         log.logDebug("Command Output", "OUTPUT: <exception occurred during execution>");
 
-        OutputFormatter.printError("Failed to execute " + action.command + ": " + e.getMessage());
+        OutputFormatter.printError("Failed to execute " + action.command() + ": " + e.getMessage());
         // Masked, because this is the one copy of the message that is not. The console copy above
         // goes through the formatter and the debug copy through the logger, both of which redact;
         // this one is written straight into the transcript the model reads and sends back, and a
         // provider's 401 body or a failing command's message is exactly where a key turns up.
-        return new ActionOutcome(false, SecretRedactor.redact("Error: " + e.getMessage()),
-                                 errorType, errorDetails);
+        return ActionOutcome.failed(SecretRedactor.redact("Error: " + e.getMessage()),
+                                    kind.errorType(), kind.errorDetails());
     }
 
     /**
-     * Whether an action carries the arguments its command needs.
-     *
-     * <p>{@code grep} is deliberately absent from the path checks: its first positional is the search
-     * pattern, and its path is an option.</p>
+     * Whether an action carries the arguments its command needs; see {@link ActionArgumentRules}.
      *
      * @param action the action to judge
      * @return {@code true} when the command can be dispatched as written
      */
-    boolean argumentsAreUsable(ChatCommand.AIAction action) {
-        if (action == null || action.command == null || action.command.isEmpty()) {
+    boolean argumentsAreUsable(AIAction action) {
+        if (action == null || action.command() == null || action.command().isEmpty()) {
             return false;
         }
-        String   command = action.command;
-        String[] args    = action.arguments;
-
-        if (needsAnArgument(command) && (args == null || args.length == 0)) {
-            return complain(command + " command requires at least one argument");
-        }
-        // grep takes one positional pattern plus optional --path/--include/--exclude OPTIONS, so a
-        // valid grep is exactly the pattern, present and non-empty.
-        if ("grep".equals(command)
-            && (args == null || args.length < 1 || args[0] == null || args[0].trim().isEmpty())) {
-            return complain("grep command requires a non-empty search pattern");
-        }
-        if ("write".equals(command) && (args == null || args.length < 2)) {
-            return complain("write command requires at least two arguments: file and content");
-        }
-        // An edit is driven by its REQUEST, which is all of argv joined into one sentence. A blank
-        // request would send the model nothing to act on -- but it is not a path, and is not
-        // described or validated as one.
-        if ("edit".equals(command) && args != null && args.length > 0
-            && (args[0] == null || args[0].trim().isEmpty())) {
-            return complain("edit command requires a non-empty edit request");
-        }
-        if (("read".equals(command) || "find".equals(command))
-            && args != null && args.length > 0
-            && (args[0] == null || args[0].trim().isEmpty())) {
-            return complain("File path cannot be empty for " + command + " command");
-        }
-        return true;
+        Optional<String> problem = ActionArgumentRules.problemWith(action.command(),
+                                                                   action.arguments());
+        problem.ifPresent(this::complain);
+        return problem.isEmpty();
     }
 
-    /** The commands that can do nothing at all without an argument. */
-    private static boolean needsAnArgument(String command) {
-        switch (command) {
-            case "read":
-            case "write":
-            case "edit":
-            case "grep":
-            case "find":
-            case "search":
-            case "glob":
-                return true;
-            default:
-                return false;
-        }
-    }
-
-    /** Says why the arguments will not do, and answers "they will not do". */
-    private boolean complain(String why) {
+    /** Says why the arguments will not do. */
+    private void complain(String why) {
         log.logWarning("Command Validation", why);
-        return false;
     }
 }

@@ -11,21 +11,19 @@ import java.util.Set;
  *
  * <h2>Why one class holds this</h2>
  *
- * <p>Four parsers each kept a private copy of this rule, and the four copies disagreed. The same
- * reply was therefore judged differently depending on which strategy happened to parse it:
- * {@code multiread} without a path was refused by the action-block parser and accepted by the XML
- * and JSON ones, {@code multiedit} without a path was refused by three and accepted by the semantic
- * parser, and an action whose path arrived under {@code filename} was reported by the XML parser as
- * needing inference while {@link ParsedAction#getFilePath()} -- the method the dispatcher calls
- * before running it -- read that path without difficulty. A verdict that depends on the notation the
- * model chose is not a verdict about the action.</p>
+ * <p>Four parsers need this rule, and private copies of it drift apart. The same reply is then
+ * judged differently depending on which strategy happens to parse it: {@code multiread} without a
+ * path refused by one parser and accepted by another, or an action whose path arrives under
+ * {@code filename} reported as needing inference while {@link ParsedAction#getFilePath()} -- the
+ * method the dispatcher calls before running it -- reads that path without difficulty. A verdict
+ * that depends on the notation the model chose is not a verdict about the action.</p>
  *
  * <h2>Why the question is the dispatcher's question</h2>
  *
  * <p>Whether an action names a file is answered by asking what the dispatcher will read, rather than
- * by a list of spellings kept alongside it. The private copies each listed three or four keys, none
- * of them {@code filename}, {@code files} or {@code paths}, so an action the dispatcher would have
- * run with a perfectly good path was reported as having none.</p>
+ * by a list of spellings kept alongside it. A list of three or four keys that misses
+ * {@code filename}, {@code files} or {@code paths} reports an action the dispatcher would run with a
+ * perfectly good path as having none.</p>
  */
 public final class FilePathRule {
 

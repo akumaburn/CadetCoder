@@ -1,6 +1,9 @@
 package com.eonmux.cadetcoder.harness.tools;
 
 import com.eonmux.cadetcoder.harness.belief.Belief;
+import com.eonmux.cadetcoder.harness.belief.Claim;
+
+import java.util.List;
 
 /**
  * What the agent holds, what it has given up, and what it is still asking.
@@ -19,9 +22,12 @@ final class BeliefTools {
 
     /** Records something now held to be true, with the transitions that convinced the agent. */
     static String add(ToolSession session, ToolArgs args) {
-        Belief belief = session.beliefs().claim(args.text("text"), session.ledger().size(),
-                                                args.integers("evidence"), args.texts("tags"),
-                                                args.text("supersedes", null));
+        String        text       = args.text("text");
+        List<Integer> evidence   = args.integers("evidence");
+        List<String>  tags       = args.texts("tags");
+        String        supersedes = args.text("supersedes", null);
+        Belief        belief     = session.beliefs().claim(new Claim(text, evidence, tags),
+                                                           session.ledger().size(), supersedes);
         return "held " + belief.id() + ": " + belief.text();
     }
 

@@ -1,10 +1,10 @@
 package com.eonmux.cadetcoder.net;
 
-import java.util.LinkedHashSet;
+import com.eonmux.cadetcoder.ai.parsing.toolcalls.ToolCalls;
+
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 
 /**
  * Reads the reply text out of a Chat Completions response.
@@ -81,7 +81,7 @@ public final class ChatCompletionContent {
      */
     public static Optional<String> firstChoiceText(Map<String, ?> response) {
         Map<?, ?> message = firstMessage(response);
-        if (message == null) {
+        if (message.isEmpty()) {
             return Optional.empty();
         }
         String content = textOf(message.get("content"));
@@ -99,19 +99,20 @@ public final class ChatCompletionContent {
         if ("length".equals(finishReason(response))) {
             return Optional.empty();
         }
-        for (String field : new String[]{"reasoning_content", "reasoning"}) {
-            String reasoning = textOf(message.get(field));
-            if (reasoning != null && !reasoning.isBlank()) {
-                return Optional.of(reasoning);
-            }
-        }
-        String toolCalls = toolCallText(message);
-        if (!toolCalls.isEmpty()) {
-            return Optional.of(toolCalls);
-        }
+        Optional<String> instead = reasoningOrToolCalls(message);
         // A present but blank content is still an answer: the model chose to say nothing, and a
         // caller that asked a yes/no question of a terse model gets that verbatim today.
-        return content != null ? Optional.of(content) : Optional.empty();
+        return instead.isPresent() || content == null ? instead : Optional.of(content);
+    }
+
+    /** What a message without content says instead: its reasoning, or its tool calls as text. */
+    private static Optional<String> reasoningOrToolCalls(Map<?, ?> message) {
+        String reasoning = firstReasoning(message);
+        if (reasoning != null) {
+            return Optional.of(reasoning);
+        }
+        String toolCalls = toolCallText(message);
+        return toolCalls.isEmpty() ? Optional.empty() : Optional.of(toolCalls);
     }
 
     /**
@@ -121,39 +122,7 @@ public final class ChatCompletionContent {
      * @return a detail string that always begins with {@link #NO_CONTENT}
      */
     public static String absenceDetail(Map<String, ?> response) {
-        Map<?, ?> message = firstMessage(response);
-        String    reason  = finishReason(response);
-        if ("length".equals(reason)) {
-            // Named separately because the two want the same action for different reasons, and a
-            // user who is told only "output limit" on a reasoning model will raise the limit by a
-            // little and hit it again. A model that thinks before it answers charges the thinking
-            // to the same budget, so the answer needs room for both.
-            return NO_CONTENT + (hasReasoning(message)
-                    ? ": the model spent its whole output budget thinking and never reached an"
-                      + " answer (finish_reason: length). A reasoning model charges its reasoning"
-                      + " to the same budget. Raise ai.maxTokens, or set it to 0 to ask for no"
-                      + " ceiling at all"
-                    : ": the model reached its output limit before it wrote any"
-                      + " (finish_reason: length). Raise ai.maxTokens, or set it to 0 to ask for"
-                      + " no ceiling at all");
-        }
-        if ("content_filter".equals(reason)) {
-            return NO_CONTENT + ": the provider filtered the reply (finish_reason: content_filter)";
-        }
-        if (message != null && message.get("tool_calls") instanceof List<?> calls
-            && !calls.isEmpty()) {
-            // Reached only when the calls named no tool; one that did was handed back as text.
-            return NO_CONTENT + ": the model answered with a tool call that names no tool";
-        }
-        StringBuilder detail = new StringBuilder(NO_CONTENT);
-        String        fields = fieldNames(message);
-        if (!fields.isEmpty()) {
-            detail.append(": the message carried ").append(fields).append(" and no text");
-        }
-        if (reason != null) {
-            detail.append(" (finish_reason: ").append(reason).append(')');
-        }
-        return detail.toString();
+        return ReplyAbsence.describe(firstMessage(response), finishReason(response));
     }
 
     /**
@@ -173,16 +142,8 @@ public final class ChatCompletionContent {
      */
     private static String toolCallText(Map<?, ?> message) {
         return message.get("tool_calls") instanceof List<?> calls
-                ? com.eonmux.cadetcoder.ai.parsing.toolcalls.ToolCalls.textFor(calls)
+                ? ToolCalls.textFor(calls)
                 : "";
-    }
-
-    /**
-     * @param message the first choice's message, may be {@code null}
-     * @return whether it carries a reasoning field with text in it
-     */
-    private static boolean hasReasoning(Map<?, ?> message) {
-        return firstReasoning(message) != null;
     }
 
     /**
@@ -196,20 +157,17 @@ public final class ChatCompletionContent {
      * @param response the parsed response body
      * @return the reasoning text, or {@link Optional#empty()} when none was reported
      */
-    public static java.util.Optional<String> firstChoiceReasoning(Map<String, ?> response) {
-        return java.util.Optional.ofNullable(firstReasoning(firstMessage(response)));
+    public static Optional<String> firstChoiceReasoning(Map<String, ?> response) {
+        return Optional.ofNullable(firstReasoning(firstMessage(response)));
     }
 
     /**
      * The reasoning beside this message, or {@code null} when it carries none.
      *
-     * @param message the message map, may be {@code null}
+     * @param message the message map, empty when there is none
      * @return the non-blank reasoning text, or {@code null}
      */
-    private static String firstReasoning(Map<?, ?> message) {
-        if (message == null) {
-            return null;
-        }
+    static String firstReasoning(Map<?, ?> message) {
         for (String field : new String[]{"reasoning_content", "reasoning"}) {
             String text = textOf(message.get(field));
             if (text != null && !text.isBlank()) {
@@ -219,30 +177,23 @@ public final class ChatCompletionContent {
         return null;
     }
 
-    /** The first choice's message, or {@code null} when the response does not carry one. */
+    /** The first choice's message, or an empty map when the response does not carry one. */
     private static Map<?, ?> firstMessage(Map<String, ?> response) {
-        if (!hasChoices(response)) {
-            return null;
-        }
-        List<?> choices = (List<?>) response.get("choices");
-        if (choices.get(0) instanceof Map<?, ?> choice
-            && choice.get("message") instanceof Map<?, ?> message) {
-            return message;
-        }
-        return null;
+        return firstChoice(response).get("message") instanceof Map<?, ?> message ? message : Map.of();
     }
 
     /** The first choice's {@code finish_reason}, or {@code null} when it reports none. */
     private static String finishReason(Map<String, ?> response) {
-        if (!hasChoices(response)) {
-            return null;
+        return firstChoice(response).get("finish_reason") instanceof String reason && !reason.isBlank()
+               ? reason : null;
+    }
+
+    /** The first choice, or an empty map when the response does not carry one. */
+    private static Map<?, ?> firstChoice(Map<String, ?> response) {
+        if (hasChoices(response) && ((List<?>) response.get("choices")).get(0) instanceof Map<?, ?> choice) {
+            return choice;
         }
-        List<?> choices = (List<?>) response.get("choices");
-        if (choices.get(0) instanceof Map<?, ?> choice
-            && choice.get("finish_reason") instanceof String reason && !reason.isBlank()) {
-            return reason;
-        }
-        return null;
+        return Map.of();
     }
 
     /**
@@ -283,20 +234,5 @@ public final class ChatCompletionContent {
             return text;
         }
         return null;
-    }
-
-    /** The message's own field names, minus the ones that say nothing about the absence. */
-    private static String fieldNames(Map<?, ?> message) {
-        if (message == null || message.isEmpty()) {
-            return "";
-        }
-        Set<String> names = new LinkedHashSet<>();
-        for (Object key : message.keySet()) {
-            String name = String.valueOf(key);
-            if (!"role".equals(name)) {
-                names.add(name);
-            }
-        }
-        return names.isEmpty() ? "" : String.join(", ", names);
     }
 }

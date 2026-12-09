@@ -1,8 +1,8 @@
 package com.eonmux.cadetcoder.net;
 
-import com.eonmux.cadetcoder.ai.PromptData;
-import com.eonmux.cadetcoder.ai.PromptImage;
-import com.eonmux.cadetcoder.ai.providers.AuthScheme;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.ai.request.PromptImage;
+import com.eonmux.cadetcoder.testing.TestClock;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -62,10 +62,13 @@ public class EachProviderIsSentThePictureInItsOwnShapeTest {
     @SuppressWarnings("unchecked")
     void anthropicSendsAbase64SourceBlockBeforeTheText() {
         AnthropicBackend backend =
-                new AnthropicBackend("claude-x", "https://example.invalid/v1", "key");
+                new AnthropicBackend(
+                        settings("claude-x").baseUrl("https://example.invalid/v1")
+                                            .apiKey("key").build());
 
         Map<String, Object> body =
-                backend.buildBody("sys", "what is this", List.of(picture), 0.2f, 1024, false);
+                backend.buildBody(new PromptData("sys", "what is this").withImages(List.of(picture)),
+                        0.2f, 1024, CacheBreakpoints.NONE);
 
         List<Map<String, Object>> messages = (List<Map<String, Object>>) body.get("messages");
         List<Map<String, Object>> content  = (List<Map<String, Object>>) messages.get(0).get("content");
@@ -82,9 +85,11 @@ public class EachProviderIsSentThePictureInItsOwnShapeTest {
     @Test
     void anthropicKeepsPlainStringContentWhenThereIsNoPicture() {
         AnthropicBackend backend =
-                new AnthropicBackend("claude-x", "https://example.invalid/v1", "key");
+                new AnthropicBackend(
+                        settings("claude-x").baseUrl("https://example.invalid/v1")
+                                            .apiKey("key").build());
 
-        Map<String, Object> body = backend.buildBody("sys", "hello", List.of(), 0.2f, 1024, false);
+        Map<String, Object> body = backend.buildBody(new PromptData("sys", "hello"), 0.2f, 1024, CacheBreakpoints.NONE);
 
         List<?> messages = (List<?>) body.get("messages");
         assertThat(((Map<?, ?>) messages.get(0)).get("content")).isEqualTo("hello");
@@ -94,10 +99,13 @@ public class EachProviderIsSentThePictureInItsOwnShapeTest {
     @SuppressWarnings("unchecked")
     void anthropicStillMarksTheTextBlockForCachingWithApictureInFrontOfIt() {
         AnthropicBackend backend =
-                new AnthropicBackend("claude-x", "https://example.invalid/v1", "key");
+                new AnthropicBackend(
+                        settings("claude-x").baseUrl("https://example.invalid/v1")
+                                            .apiKey("key").build());
 
         Map<String, Object> body =
-                backend.buildBody("sys", "what is this", List.of(picture), 0.2f, 1024, true);
+                backend.buildBody(new PromptData("sys", "what is this").withImages(List.of(picture)),
+                        0.2f, 1024, CacheBreakpoints.PLACED);
 
         List<Map<String, Object>> messages = (List<Map<String, Object>>) body.get("messages");
         List<Map<String, Object>> content  = (List<Map<String, Object>>) messages.get(0).get("content");
@@ -110,10 +118,11 @@ public class EachProviderIsSentThePictureInItsOwnShapeTest {
     @SuppressWarnings("unchecked")
     void chatCompletionsSendsAdataUrlPartBecauseTheFileIsOnThisMachine() {
         OpenAICompatibleBackend backend = new OpenAICompatibleBackend(
-                "gpt-x", "https://example.invalid/v1", "key", AuthScheme.BEARER, Map.of(), Map.of());
+                settings("gpt-x").baseUrl("https://example.invalid/v1").apiKey("key")
+                                 .authScheme(AuthScheme.BEARER).build());
 
         List<Map<String, Object>> messages = backend.buildMessages(
-                new PromptData("sys", "what is this", "plain").withImages(List.of(picture)), false);
+                new PromptData("sys", "what is this", "plain").withImages(List.of(picture)), InlineCacheMarker.NONE);
 
         Map<String, Object>       user  = messages.get(messages.size() - 1);
         List<Map<String, Object>> parts = (List<Map<String, Object>>) user.get("content");
@@ -127,10 +136,11 @@ public class EachProviderIsSentThePictureInItsOwnShapeTest {
     @Test
     void chatCompletionsKeepsPlainStringContentWhenThereIsNoPicture() {
         OpenAICompatibleBackend backend = new OpenAICompatibleBackend(
-                "gpt-x", "https://example.invalid/v1", "key", AuthScheme.BEARER, Map.of(), Map.of());
+                settings("gpt-x").baseUrl("https://example.invalid/v1").apiKey("key")
+                                 .authScheme(AuthScheme.BEARER).build());
 
         List<Map<String, Object>> messages =
-                backend.buildMessages(new PromptData("sys", "hello", "plain"), false);
+                backend.buildMessages(new PromptData("sys", "hello", "plain"), InlineCacheMarker.NONE);
 
         assertThat(messages.get(messages.size() - 1).get("content")).isEqualTo("hello");
     }
@@ -164,10 +174,12 @@ public class EachProviderIsSentThePictureInItsOwnShapeTest {
     @SuppressWarnings("unchecked")
     void bedrockNamesTheFormatOnItsOwnAndPutsTheBytesUnderSource() {
         AmazonBedrockBackend backend =
-                new AmazonBedrockBackend("model-x", null, "us-east-1", "bearer", null);
+                new AmazonBedrockBackend(
+                        settings("model-x").region("us-east-1").apiKey("bearer").build());
 
         Map<String, Object> body =
-                backend.buildBody("sys", "what is this", List.of(picture), 0.2f, 1024, false);
+                backend.buildBody(new PromptData("sys", "what is this").withImages(List.of(picture)),
+                        0.2f, 1024, CacheBreakpoints.NONE);
 
         List<Map<String, Object>> messages = (List<Map<String, Object>>) body.get("messages");
         List<Map<String, Object>> content  = (List<Map<String, Object>>) messages.get(0).get("content");
@@ -182,10 +194,12 @@ public class EachProviderIsSentThePictureInItsOwnShapeTest {
     @SuppressWarnings("unchecked")
     void bedrockPutsThePictureInsideThePartAcachePointCovers() {
         AmazonBedrockBackend backend =
-                new AmazonBedrockBackend("model-x", null, "us-east-1", "bearer", null);
+                new AmazonBedrockBackend(
+                        settings("model-x").region("us-east-1").apiKey("bearer").build());
 
         Map<String, Object> body =
-                backend.buildBody("sys", "what is this", List.of(picture), 0.2f, 1024, true);
+                backend.buildBody(new PromptData("sys", "what is this").withImages(List.of(picture)),
+                        0.2f, 1024, CacheBreakpoints.PLACED);
 
         List<Map<String, Object>> messages = (List<Map<String, Object>>) body.get("messages");
         List<Map<String, Object>> content  = (List<Map<String, Object>>) messages.get(0).get("content");
@@ -200,7 +214,7 @@ public class EachProviderIsSentThePictureInItsOwnShapeTest {
     @SuppressWarnings("unchecked")
     void thelegacyOpenAiBodyCarriesThePictureInTheSameShape() {
         // This body used to be concatenated as a string, so it could carry text and nothing else.
-        OpenAIBackend backend = new OpenAIBackend("gpt-x", "https://example.invalid", "key");
+        OpenAIBackend backend = new OpenAIBackend("gpt-x", "https://example.invalid", "key", sharedLink());
 
         Map<String, Object> body = backend.buildBody(
                 new PromptData("sys", "what is this", "plain").withImages(List.of(picture)),
@@ -218,7 +232,7 @@ public class EachProviderIsSentThePictureInItsOwnShapeTest {
     @SuppressWarnings("unchecked")
     void thelocalServerBodyCarriesThePictureInTheSameShape() {
         // llama-server implements the same endpoint and serves image parts to a multimodal model.
-        LlamaServerBackend backend = new LlamaServerBackend("local-x", "http://127.0.0.1:8080");
+        LlamaServerBackend backend = new LlamaServerBackend("local-x", "http://127.0.0.1:8080", sharedLink());
 
         Map<String, Object> body = backend.buildBody(
                 new PromptData("sys", "what is this", "plain").withImages(List.of(picture)),
@@ -236,7 +250,7 @@ public class EachProviderIsSentThePictureInItsOwnShapeTest {
         // A quote, a backslash, a newline and a control character in one prompt: the body has to
         // parse, and the text has to come back out exactly as it went in.
         String awkward = "say \"hi\"\\ \n\u0007 done";
-        OpenAIBackend backend = new OpenAIBackend("gpt-x", "https://example.invalid", "key");
+        OpenAIBackend backend = new OpenAIBackend("gpt-x", "https://example.invalid", "key", sharedLink());
 
         String json = new ObjectMapper()
                 .writeValueAsString(
@@ -254,7 +268,8 @@ public class EachProviderIsSentThePictureInItsOwnShapeTest {
     void aloggedCopyOfTheBodyLeavesThePictureBytesOut() {
         // The payload is redacted, measured and written to a file that outlives the session.
         List<Map<String, Object>> messages = ChatCompletionMessages.elided(
-                new PromptData("sys", "what is this", "plain").withImages(List.of(picture)), false);
+                new PromptData("sys", "what is this", "plain").withImages(List.of(picture)), InlineCacheMarker.NONE,
+                SystemPromptOpening.NONE);
 
         List<Map<String, Object>> parts =
                 (List<Map<String, Object>>) messages.get(messages.size() - 1).get("content");
@@ -267,19 +282,25 @@ public class EachProviderIsSentThePictureInItsOwnShapeTest {
 
     @Test
     void everyWireShippedHereNamesTheFormatsItsApiDocuments() {
-        assertThat(new AnthropicBackend("claude-x", "https://example.invalid/v1", "key")
+        assertThat(new AnthropicBackend(
+                settings("claude-x").baseUrl("https://example.invalid/v1").apiKey("key")
+                                    .build())
                            .imageMediaTypes())
                 .containsExactlyInAnyOrder("image/png", "image/jpeg", "image/gif", "image/webp");
-        assertThat(new OpenAICompatibleBackend("gpt-x", "https://example.invalid/v1", "key",
-                                               AuthScheme.BEARER, Map.of(), Map.of())
+        assertThat(new OpenAICompatibleBackend(
+                settings("gpt-x").baseUrl("https://example.invalid/v1").apiKey("key")
+                                 .authScheme(AuthScheme.BEARER).build())
                            .imageMediaTypes())
                 .containsExactlyInAnyOrder("image/png", "image/jpeg", "image/gif", "image/webp");
-        assertThat(new AmazonBedrockBackend("model-x", null, "us-east-1", "bearer", null)
+        assertThat(new AmazonBedrockBackend(
+                settings("model-x").region("us-east-1").apiKey("bearer").build())
                            .imageMediaTypes())
                 .containsExactlyInAnyOrder("image/png", "image/jpeg", "image/gif", "image/webp");
-        assertThat(new OpenAIBackend("gpt-x", "https://example.invalid", "key").imageMediaTypes())
+        assertThat(new OpenAIBackend("gpt-x", "https://example.invalid", "key", sharedLink())
+                           .imageMediaTypes())
                 .containsExactlyInAnyOrder("image/png", "image/jpeg", "image/gif", "image/webp");
-        assertThat(new LlamaServerBackend("local-x", "http://127.0.0.1:8080").imageMediaTypes())
+        assertThat(new LlamaServerBackend("local-x", "http://127.0.0.1:8080", sharedLink())
+                           .imageMediaTypes())
                 .containsExactlyInAnyOrder("image/png", "image/jpeg", "image/gif", "image/webp");
     }
 
@@ -292,7 +313,8 @@ public class EachProviderIsSentThePictureInItsOwnShapeTest {
      */
     @Test
     void geminiIsTheOneWireThatTakesNoGif() {
-        assertThat(new GoogleGenerativeAIBackend("gemini-x", null, "key").imageMediaTypes())
+        assertThat(new GoogleGenerativeAIBackend(settings("gemini-x").apiKey("key")
+                                                                     .build()).imageMediaTypes())
                 .containsExactlyInAnyOrder("image/png", "image/jpeg", "image/webp",
                                            "image/heic", "image/heif")
                 .doesNotContain("image/gif");
@@ -325,5 +347,15 @@ public class EachProviderIsSentThePictureInItsOwnShapeTest {
         };
 
         assertThat(silent.imageMediaTypes()).isEmpty();
+    }
+
+    /** @return the settings of a backend for {@code model}, on a clock that stands still */
+    private static BackendSettings.Builder settings(String model) {
+        return BackendSettings.builder(model).clock(TestClock.standing());
+    }
+
+    /** @return the client every backend shares, on a clock that stands still */
+    private static BackendLink sharedLink() {
+        return BackendLink.shared(TestClock.standing());
     }
 }

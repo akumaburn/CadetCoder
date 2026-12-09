@@ -1,16 +1,11 @@
 package com.eonmux.cadetcoder.commands;
 
 import com.eonmux.cadetcoder.agents.WorkerPool;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.PerformanceConfig;
 
 import org.junit.Test;
-import org.mockito.MockedStatic;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * The numbers the model is given are the numbers the tool will enforce.
@@ -24,18 +19,11 @@ import static org.mockito.Mockito.when;
 public class TheCatalogQuotesTheLimitsThatActuallyApplyTest {
 
     private static String catalogWith(int threads, boolean parallel) {
-        ConfigManager manager = mock(ConfigManager.class);
-        Configuration config  = new Configuration();
-        Configuration.PerformanceConfig performance = new Configuration.PerformanceConfig();
+        PerformanceConfig performance = new PerformanceConfig();
         performance.setThreads(threads);
         performance.setParallelProcessing(parallel);
-        config.setPerformance(performance);
-        when(manager.getConfig()).thenReturn(config);
-
-        try (MockedStatic<ConfigManager> configured = mockStatic(ConfigManager.class)) {
-            configured.when(ConfigManager::getInstance).thenReturn(manager);
-            return CommandCatalog.coreCommands();
-        }
+        // The catalog only reads the pool's limits; nothing is run, so no scope ever ends.
+        return CommandCatalog.forThisAgent(new WorkerPool(performance, scope -> { }));
     }
 
     @Test
@@ -61,14 +49,8 @@ public class TheCatalogQuotesTheLimitsThatActuallyApplyTest {
 
     @Test
     public void aworkersCatalogSaysTheSameLimits() {
-        ConfigManager manager = mock(ConfigManager.class);
-        when(manager.getConfig()).thenReturn(new Configuration());
-        try (MockedStatic<ConfigManager> configured = mockStatic(ConfigManager.class)) {
-            configured.when(ConfigManager::getInstance).thenReturn(manager);
-
-            assertThat(CommandCatalog.workerCommands())
-                    .as("a worker is not offered `workers`, so it is not told about its limits")
-                    .doesNotContain("run at a time");
-        }
+        assertThat(CommandCatalog.workerCommands())
+                .as("a worker is not offered `workers`, so it is not told about its limits")
+                .doesNotContain("run at a time");
     }
 }

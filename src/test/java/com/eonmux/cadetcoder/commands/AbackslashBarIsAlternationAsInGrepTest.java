@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -48,7 +49,7 @@ class AbackslashBarIsAlternationAsInGrepTest {
     }
 
     private String grep(String pattern) {
-        new GrepCommand().execute(new String[] {pattern, "--path=" + folder});
+        TestServices.create().command(GrepCommand.class).execute(new String[] {pattern, "--path=" + folder});
         return output.getAllOutput();
     }
 

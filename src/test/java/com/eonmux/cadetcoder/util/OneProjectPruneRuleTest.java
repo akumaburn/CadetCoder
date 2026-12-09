@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.util;
 
 import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.IndexingConfig;
 import org.junit.Test;
 
 import java.io.IOException;
@@ -31,6 +32,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class OneProjectPruneRuleTest {
 
+    private final ProjectTreeWalk treeWalk = new ProjectTreeWalk(new IndexingConfig());
+
+
     /** Every name the four scattered copies knew between them. */
     private static final Set<String> NAMES_THE_COPIES_KNEW =
             Set.of("target", "build", "node_modules", "dist", ".git");
@@ -38,7 +42,7 @@ public class OneProjectPruneRuleTest {
     @Test
     public void theSharedRuleCoversEveryNameTheCopiesKnew() {
         for (String name : NAMES_THE_COPIES_KNEW) {
-            assertThat(ProjectTreeWalk.isPrunedName(name))
+            assertThat(treeWalk.isPrunedName(name))
                     .as("%s was skipped before the copies were merged and must still be", name)
                     .isTrue();
         }
@@ -59,11 +63,11 @@ public class OneProjectPruneRuleTest {
     public void aProjectInsideAHiddenDirectoryIsStillWalked() {
         Path hiddenRoot = Paths.get("/home/someone/.workspaces/project");
 
-        assertThat(ProjectTreeWalk.isPruned(hiddenRoot, hiddenRoot))
+        assertThat(treeWalk.isPruned(hiddenRoot, hiddenRoot))
                 .as("pruning the start directory visits nothing and reports it as an empty project")
                 .isFalse();
-        assertThat(ProjectTreeWalk.isPruned(hiddenRoot, hiddenRoot.resolve("src"))).isFalse();
-        assertThat(ProjectTreeWalk.isPruned(hiddenRoot, hiddenRoot.resolve("dist"))).isTrue();
+        assertThat(treeWalk.isPruned(hiddenRoot, hiddenRoot.resolve("src"))).isFalse();
+        assertThat(treeWalk.isPruned(hiddenRoot, hiddenRoot.resolve("dist"))).isTrue();
     }
 
     /**

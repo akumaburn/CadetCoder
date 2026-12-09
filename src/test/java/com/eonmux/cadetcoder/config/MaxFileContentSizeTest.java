@@ -16,7 +16,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class MaxFileContentSizeTest {
 
     private static long bytesFor(int megabytes) {
-        Configuration.SecurityConfig security = new Configuration.SecurityConfig();
+        SecurityConfig security = new SecurityConfig();
         security.setMaxFileContentSize(megabytes);
         return security.getMaxFileContentBytes();
     }
@@ -42,7 +42,7 @@ public class MaxFileContentSizeTest {
 
     @Test
     public void aMeaninglessLimitFallsBackToTheShippedDefault() {
-        long shipped = (long) Configuration.SecurityConfig.DEFAULT_MAX_FILE_CONTENT_MB * 1024 * 1024;
+        long shipped = (long) SecurityConfig.DEFAULT_MAX_FILE_CONTENT_MB * 1024 * 1024;
 
         assertThat(bytesFor(0)).isEqualTo(shipped);
         assertThat(bytesFor(-1))
@@ -53,7 +53,7 @@ public class MaxFileContentSizeTest {
 
     @Test
     public void theDefaultIsTenMegabytes() {
-        assertThat(new Configuration.SecurityConfig().getMaxFileContentBytes())
+        assertThat(new SecurityConfig().getMaxFileContentBytes())
                 .isEqualTo(10L * 1024 * 1024);
     }
 }

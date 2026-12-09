@@ -1,6 +1,10 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.security.SecurityValidator;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.util.ProjectTreeWalk;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -36,7 +40,9 @@ public class MultiReadCommandTest {
         System.setProperty("user.dir", tempFolder.getRoot().getAbsolutePath());
         System.setProperty("cadet.interactive", "false");
         outputCapture = new TestOutputCapture();
-        command       = new MultiReadCommand();
+        command       = new MultiReadCommand(new SecurityValidator(new Configuration().getSecurity()),
+                                             new ProjectTreeWalk(new Configuration().getIndexing()),
+                                             new ReadBeforeEdit());
     }
 
     @After
@@ -244,7 +250,7 @@ public class MultiReadCommandTest {
 
     @Test
     public void registryExposesTheCommandUnderTheExpectedName() {
-        assertThat(new com.eonmux.cadetcoder.CommandRegistry().getCommand("multiread"))
+        assertThat(TestServices.create().registry().getCommand("multiread"))
                 .isInstanceOf(MultiReadCommand.class);
     }
 

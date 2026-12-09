@@ -21,10 +21,10 @@ import java.util.function.Consumer;
  * for everything the process prints however it was printed. Outside the shell nothing intercepts
  * {@code System.out} at all, so here is the only chance, and these methods take it.</p>
  *
- * <p>Every method that emits text goes through {@link #captured(String)}, because the previous
- * arrangement covered only {@code println} — so a worker's errors, its partial lines and its
- * {@code printf} output escaped into the shell's own transcript, where they appeared with nothing
- * saying which worker had said them.</p>
+ * <p>Every method that emits text goes through {@link #captured(String)}, not only
+ * {@code println}: a method that bypasses it lets a worker's errors, its partial lines or its
+ * {@code printf} output escape into the shell's own transcript, where they appear with nothing
+ * saying which worker said them.</p>
  */
 public final class UnifiedOutput {
 
@@ -57,7 +57,7 @@ public final class UnifiedOutput {
         if (OutputRouter.getInstance().isRouting() || !OutputCapture.offerChunk(text)) {
             return false;
         }
-        SessionLogger.getInstance().logCommandOutput(text);
+        CollapsedOutput.logAsSaid(text);
         return true;
     }
 
@@ -132,8 +132,8 @@ public final class UnifiedOutput {
      * Flush the console streams.
      *
      * <p>Nothing is queued behind this. Output is handed to its destination on the thread that
-     * printed it, so by the time a print call returns the text has already arrived; the sleeps that
-     * used to follow this stood in for an asynchronous hand-off that does not exist, and cost every
+     * printed it, so by the time a print call returns the text has already arrived; a sleep after
+     * this would stand in for an asynchronous hand-off that does not exist, and cost every
      * iteration of an agent loop the wait.</p>
      */
     public static void flush() {

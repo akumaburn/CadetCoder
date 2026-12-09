@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import com.eonmux.cadetcoder.ui.InteractivePrompts;
 import org.junit.jupiter.api.AfterEach;
@@ -52,7 +53,7 @@ class AnEditBlockWithoutReplaceAllReplacesOnceTest {
         Path file = folder.resolve("values.txt");
         Files.writeString(file, "value = 30\nvalue = 30\n");
 
-        int exit = new MultiEditCommand().execute(new String[] {
+        int exit = TestServices.create().command(MultiEditCommand.class).execute(new String[] {
                 file.toString(), "EDIT_START\nOLD: value = 30\nNEW: value = 45\nEDIT_END"});
 
         assertThat(exit).isZero();
@@ -64,7 +65,7 @@ class AnEditBlockWithoutReplaceAllReplacesOnceTest {
         Path file = folder.resolve("values.txt");
         Files.writeString(file, "a = 1\nb = 2\nb = 2\n");
 
-        int exit = new MultiEditCommand().execute(new String[] {
+        int exit = TestServices.create().command(MultiEditCommand.class).execute(new String[] {
                 file.toString(),
                 "EDIT_START\nOLD: a = 1\nNEW: a = 10\nEDIT_END\n"
                 + "EDIT_START\nOLD: b = 2\nNEW: b = 20\nREPLACE_ALL: true\nEDIT_END"});

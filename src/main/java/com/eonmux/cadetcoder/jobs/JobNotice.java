@@ -34,20 +34,6 @@ public final class JobNotice {
     }
 
     /**
-     * Every job the calling scope is owed news of right now, rendered.
-     *
-     * <p>Withdraws the announcements, so the same job is never reported twice; see
-     * {@link JobRegistry#takeFinished}. Withdrawing is not spending: whoever builds a prompt with
-     * this in it must say afterwards whether the prompt was sent, with {@link #delivered()} or
-     * {@link #undelivered()}.</p>
-     *
-     * @return the notice to append to the next prompt, or an empty string when nothing has finished
-     */
-    public static String dueNow() {
-        return render(JobRegistry.takeFinished());
-    }
-
-    /**
      * The calling scope's jobs that are still going, rendered.
      *
      * <h2>Why every prompt says this</h2>
@@ -57,14 +43,15 @@ public final class JobNotice {
      * started the same work again. This is read, not taken: it describes the present, and says the
      * same thing in every prompt until it changes.</p>
      *
+     * @param jobs the session's jobs
      * @return the list, or an empty string when none of this scope's jobs is running
      */
-    public static String stillRunning() {
-        List<BackgroundJob> here = JobRegistry.runningHere();
+    public static String stillRunning(JobRegistry jobs) {
+        List<BackgroundJob> here = jobs.runningHere();
         if (here.isEmpty()) {
             return "";
         }
-        int           inUse = JobRegistry.running().size();
+        int           inUse = jobs.running().size();
         StringBuilder text  = new StringBuilder();
         text.append(System.lineSeparator()).append(System.lineSeparator())
             .append(LABEL).append(" Your jobs still running (")
@@ -105,20 +92,6 @@ public final class JobNotice {
         return line.toString();
     }
 
-    /** The prompt built with the last {@link #dueNow()} reached the model. */
-    public static void delivered() {
-        JobRegistry.delivered();
-    }
-
-    /**
-     * The prompt built with the last {@link #dueNow()} was never sent.
-     *
-     * @return how many announcements were put back
-     */
-    public static int undelivered() {
-        return JobRegistry.returnUndelivered();
-    }
-
     /**
      * @param finished the jobs that have ended, in the order they were started
      * @return the notice, or an empty string when there were none
@@ -145,35 +118,47 @@ public final class JobNotice {
         if (job.description() != null && !job.description().isBlank()) {
             text.append(System.lineSeparator()).append("You started it to: ").append(job.description());
         }
+        appendUnread(text, job);
+        if (!job.succeeded()) {
+            appendLastLines(text, job);
+        }
+        return text.toString();
+    }
 
+    /** Says how much of the job's output nobody has read yet, and how to read it. */
+    private static void appendUnread(StringBuilder text, BackgroundJob job) {
         long pending = job.pending();
         if (pending == 0) {
             text.append(System.lineSeparator()).append("It printed nothing you have not read.");
-        } else {
-            text.append(System.lineSeparator())
-                .append("It printed ").append(pending).append(pending == 1 ? " line" : " lines")
-                .append(" you have not read; read them with `job output ").append(job.id())
-                .append("`.");
+            return;
         }
+        text.append(System.lineSeparator())
+            .append("It printed ").append(pending).append(pending == 1 ? " line" : " lines")
+            .append(" you have not read; read them with `job output ").append(job.id())
+            .append("`.");
+    }
 
-        // A failure's last lines go in unasked, whether or not anything is still unread. The whole
-        // point of the notice is that nobody is watching, and a run told only that the build failed
-        // will either ask for the output as its next step -- which is the step this notice was
-        // meant to save -- or, worse, act on the failure without having read why. Reading a job's
-        // output while it was still running leaves nothing pending, and that is exactly the run
-        // that most needs to be shown how it ended.
-        if (!job.succeeded()) {
-            List<String> tail = job.output().since(
-                    Math.max(0, job.output().produced() - FAILURE_TAIL_LINES), FAILURE_TAIL_LINES);
-            if (!tail.isEmpty()) {
-                text.append(System.lineSeparator()).append("Its last lines were:")
-                    .append(System.lineSeparator());
-                for (String line : tail) {
-                    text.append(line).append(System.lineSeparator());
-                }
-            }
+    /**
+     * Puts a failed job's last lines into its notice.
+     *
+     * <p>They go in unasked, whether or not anything is still unread. The whole point of the notice
+     * is that nobody is watching, and a run told only that the build failed will either ask for the
+     * output as its next step -- which is the step this notice was meant to save -- or, worse, act
+     * on the failure without having read why. Reading a job's output while it was still running
+     * leaves nothing pending, and that is exactly the run that most needs to be shown how it
+     * ended.</p>
+     */
+    private static void appendLastLines(StringBuilder text, BackgroundJob job) {
+        List<String> tail = job.output().since(
+                Math.max(0, job.output().produced() - FAILURE_TAIL_LINES), FAILURE_TAIL_LINES);
+        if (tail.isEmpty()) {
+            return;
         }
-        return text.toString();
+        text.append(System.lineSeparator()).append("Its last lines were:")
+            .append(System.lineSeparator());
+        for (String line : tail) {
+            text.append(line).append(System.lineSeparator());
+        }
     }
 
     /** How a job ended, said the way somebody would say it. */

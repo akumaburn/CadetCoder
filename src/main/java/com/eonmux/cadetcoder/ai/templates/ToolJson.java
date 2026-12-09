@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.ai.templates;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -81,13 +82,13 @@ final class ToolJson {
         if (value instanceof String text) {
             try {
                 return MAPPER.readTree(text);
-            } catch (Exception notJson) {
+            } catch (JsonProcessingException notJson) {
                 return MAPPER.getNodeFactory().textNode(text);
             }
         }
         try {
             return MAPPER.valueToTree(value);
-        } catch (Exception unmappable) {
+        } catch (IllegalArgumentException unmappable) {
             return MAPPER.getNodeFactory().textNode(String.valueOf(value));
         }
     }

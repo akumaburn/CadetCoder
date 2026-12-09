@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.commands;
 
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
 
@@ -33,7 +34,7 @@ public class SecurityTest {
 
     @Test
     public void testWriteCommand_PathTraversal() {
-        WriteCommand writeCommand = new WriteCommand();
+        WriteCommand writeCommand = TestServices.create().command(WriteCommand.class);
 
         // Test path traversal attempt
         int result = writeCommand.execute(new String[] {"../../../etc/passwd", "malicious content"});
@@ -43,7 +44,7 @@ public class SecurityTest {
 
     @Test
     public void testBashCommand_DangerousCharacters() {
-        BashCommand bashCommand = new BashCommand();
+        BashCommand bashCommand = TestServices.create().command(BashCommand.class);
 
         // A second command hidden behind a separator is refused for what it runs, and the refusal
         // names it: the line is taken apart, and `rm` is on the list whichever command it follows.
@@ -54,7 +55,7 @@ public class SecurityTest {
 
     @Test
     public void testBashCommand_RemoteExecution() {
-        BashCommand bashCommand = new BashCommand();
+        BashCommand bashCommand = TestServices.create().command(BashCommand.class);
 
         // Test remote command detection
         int result = bashCommand.execute(new String[] {"ssh user@malicious.com"});
@@ -64,7 +65,7 @@ public class SecurityTest {
 
     @Test
     public void testReadCommand_SensitiveFiles() {
-        ReadCommand readCommand = new ReadCommand();
+        ReadCommand readCommand = TestServices.create().command(ReadCommand.class);
 
         // Test reading sensitive files
         int result = readCommand.execute(new String[] {"/etc/passwd"});
@@ -74,7 +75,7 @@ public class SecurityTest {
 
     @Test
     public void testWriteCommand_SystemDirectories() {
-        WriteCommand writeCommand = new WriteCommand();
+        WriteCommand writeCommand = TestServices.create().command(WriteCommand.class);
 
         // Test writing to system directories
         int result = writeCommand.execute(new String[] {"/etc/test.conf", "content"});

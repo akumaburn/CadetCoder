@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.config;
 
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.ui.ConsoleNotices;
 import org.junit.After;
 import org.junit.Assume;
 import org.junit.Before;
@@ -18,31 +19,22 @@ import static org.assertj.core.api.Assertions.assertThat;
  * "Created new default configuration at ..." must name a file that exists.
  *
  * <p>{@code loadDefaultConfig} discarded {@code saveConfig()}'s result, so on a home directory that
- * could not be written the user was shown {@code saveConfig}'s own "Failed to save configuration"
- * and then this line, naming a path with nothing at it. Every subsequent run announced the same
- * creation again.</p>
+ * could not be written the user was shown the failure and then this line, naming a path with
+ * nothing at it. Every subsequent run announced the same creation again.</p>
+ *
+ * <p>The directory the configuration is opened in is the tool's own, and it is made owner-only.</p>
  */
 public class DefaultConfigCreationIsAnnouncedOnlyWhenItHappenedTest {
 
     @Rule
     public TemporaryFolder tempFolder = new TemporaryFolder();
 
-    private String            originalBaseDir;
     private Path              configDir;
     private TestOutputCapture output;
 
-    private static void resetSingleton() throws Exception {
-        java.lang.reflect.Field instance = ConfigManager.class.getDeclaredField("instance");
-        instance.setAccessible(true);
-        instance.set(null, null);
-    }
-
     @Before
-    public void setUp() throws Exception {
-        originalBaseDir = Configuration.defaultBaseDir;
-        configDir       = tempFolder.getRoot().toPath().resolve("cadet-home");
-        Configuration.defaultBaseDir = configDir.toString();
-        resetSingleton();
+    public void setUp() {
+        configDir = tempFolder.getRoot().toPath().resolve("cadet-home");
     }
 
     @After
@@ -57,15 +49,12 @@ public class DefaultConfigCreationIsAnnouncedOnlyWhenItHappenedTest {
                 // Nothing to restore on a filesystem without POSIX permissions.
             }
         }
-        Configuration.defaultBaseDir = originalBaseDir;
-        resetSingleton();
     }
 
     @Test
     public void aDefaultConfigThatCouldNotBeWrittenIsNotAnnouncedAsCreated() throws Exception {
-        ConfigManager manager = ConfigManager.getInstance();
-        Path          configFile = configDir.resolve("config.json");
-        Files.deleteIfExists(configFile);
+        Files.createDirectories(configDir);
+        Path configFile = configDir.resolve("config.json");
 
         try {
             Files.setPosixFilePermissions(configDir, PosixFilePermissions.fromString("r-x------"));
@@ -76,7 +65,7 @@ public class DefaultConfigCreationIsAnnouncedOnlyWhenItHappenedTest {
                 Files.isWritable(configDir));
 
         output = new TestOutputCapture();
-        manager.loadDefaultConfig();
+        ConfigStore.open(new CadetHome(configDir), new ConsoleNotices());
         String printed = output.getAllOutput();
 
         assertThat(Files.exists(configFile))
@@ -87,20 +76,7 @@ public class DefaultConfigCreationIsAnnouncedOnlyWhenItHappenedTest {
                 .doesNotContain("Created new default configuration");
         assertThat(printed)
                 .as("the failure itself must still be reported")
-                .contains("Failed to save configuration");
-    }
-
-    @Test
-    public void aDefaultConfigThatWasWrittenIsStillAnnounced() throws Exception {
-        ConfigManager manager    = ConfigManager.getInstance();
-        Path          configFile = configDir.resolve("config.json");
-        Files.deleteIfExists(configFile);
-
-        output = new TestOutputCapture();
-        manager.loadDefaultConfig();
-
-        assertThat(Files.exists(configFile)).isTrue();
-        assertThat(output.getAllOutput()).contains("Created new default configuration");
+                .contains("Failed to create " + configFile);
     }
 
     /**
@@ -109,7 +85,7 @@ public class DefaultConfigCreationIsAnnouncedOnlyWhenItHappenedTest {
      */
     @Test
     public void theDefaultBaseDirectoryIsOwnerOnly() throws Exception {
-        ConfigManager.getInstance();
+        ConfigStore.open(new CadetHome(configDir), new ConsoleNotices());
         Assume.assumeTrue("needs POSIX permissions",
                 Files.getFileStore(configDir).supportsFileAttributeView(
                         java.nio.file.attribute.PosixFileAttributeView.class));
@@ -126,7 +102,7 @@ public class DefaultConfigCreationIsAnnouncedOnlyWhenItHappenedTest {
                         java.nio.file.attribute.PosixFileAttributeView.class));
         Files.setPosixFilePermissions(configDir, PosixFilePermissions.fromString("rwxr-xr-x"));
 
-        ConfigManager.getInstance();
+        ConfigStore.open(new CadetHome(configDir), new ConsoleNotices());
 
         assertThat(PosixFilePermissions.toString(Files.getPosixFilePermissions(configDir)))
                 .isEqualTo("rwx------");

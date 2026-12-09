@@ -1,18 +1,19 @@
 package com.eonmux.cadetcoder.session;
 
-import com.eonmux.cadetcoder.OutputFormatter;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
+
+import java.util.function.Supplier;
 
 /**
  * Which session a run starts in when the command line named one it did not start itself.
  *
  * <h2>Why the two flags are decided in one place</h2>
  *
- * <p>{@code --resume <id>} and {@code --continue} ask the same question and were answered by two
- * pieces of code with two different ideas of what a failure is. {@code --resume} stopped when the
- * session would not load; {@code --continue} threw the answer away and announced that it was
- * continuing a session it had just failed to open, so the work went into whatever session happened
- * to be current. Deciding once means neither flag can be given the careful answer while the other
- * is given none.</p>
+ * <p>{@code --resume <id>} and {@code --continue} ask the same question, and two pieces of code
+ * answering it hold two different ideas of what a failure is: one stops when the session will not
+ * load, the other announces that it is continuing a session it has just failed to open, and the
+ * work goes into whatever session happens to be current. Deciding once means neither flag can be
+ * given the careful answer while the other is given none.</p>
  *
  * <h2>Why an exit code rather than an exception</h2>
  *
@@ -31,39 +32,41 @@ public final class SessionResumption {
     }
 
     /**
-     * Opens whichever session the command line asked for.
+     * Opens the most recent session, for {@code --continue}.
      *
-     * @param continueMostRecent whether {@code --continue} was given
-     * @param sessionId          the id {@code --resume} was given, or {@code null}
-     * @param sessionsSource   where sessions are kept, asked for only when a session is named.
-     *                         Asked for on every run, it loaded the session for runs that never
-     *                         used it, and their exit then saved it.
+     * <p>A run with nothing archived to continue carries on in the session it has, after saying
+     * so.</p>
+     *
+     * @param sessions the run's session, opened only now: a run that names no session must not
+     *                 load one, or its exit would save it
      * @return {@link #CARRY_ON} to go on with the run, {@link #UNAVAILABLE} to stop
      */
-    public static int open(boolean continueMostRecent, String sessionId,
-                           java.util.function.Supplier<SessionManager> sessionsSource) {
-        if (!continueMostRecent && sessionId == null) {
+    public static int continueMostRecent(Supplier<SessionStore> sessions) {
+        SessionStore store  = sessions.get();
+        SessionState recent = store.getMostRecentSession();
+        if (recent == null) {
+            OutputFormatter.printWarning("No recent session found");
             return CARRY_ON;
         }
-        SessionManager sessions = sessionsSource.get();
-        if (continueMostRecent) {
-            SessionState recent = sessions.getMostRecentSession();
-            if (recent == null) {
-                OutputFormatter.printWarning("No recent session found");
-                return CARRY_ON;
-            }
-            return opened(sessions, recent.getSessionId());
-        }
-        if (sessionId != null) {
-            return opened(sessions, sessionId);
-        }
-        return CARRY_ON;
+        return opened(store, recent.getSessionId());
+    }
+
+    /**
+     * Opens the session {@code --resume} named.
+     *
+     * @param sessionId the id {@code --resume} was given
+     * @param sessions  the run's session, opened only now, for the reason
+     *                  {@link #continueMostRecent} gives
+     * @return {@link #CARRY_ON} to go on with the run, {@link #UNAVAILABLE} to stop
+     */
+    public static int resume(String sessionId, Supplier<SessionStore> sessions) {
+        return opened(sessions.get(), sessionId);
     }
 
     /**
      * @return whether the run may go on, given what loading the session did
      */
-    private static int opened(SessionManager sessions, String sessionId) {
+    private static int opened(SessionStore sessions, String sessionId) {
         return sessions.loadSessionById(sessionId) ? CARRY_ON : UNAVAILABLE;
     }
 }

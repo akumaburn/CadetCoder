@@ -1,14 +1,15 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.OutputFormatter;
+import com.eonmux.cadetcoder.ai.parsing.AIAction;
 import com.eonmux.cadetcoder.ai.parsing.ActionBlockParser;
 import com.eonmux.cadetcoder.ai.parsing.ParsedResponse;
 import com.eonmux.cadetcoder.ai.parsing.ParsingContext;
 
+import com.eonmux.cadetcoder.util.CommandLineTokenizer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import java.util.function.Consumer;
 
 /**
  * The next step, read out of what the model just said.
@@ -29,6 +30,8 @@ import java.util.function.Consumer;
  * <p>A reply with none of those markers reads as nothing at all, so the caller can warn and
  * re-prompt with the format reminder. Taking the first word of arbitrary prose as a command means a
  * reply like "Sure, I will help" runs {@code sure}.</p>
+ *
+ * <p>Thread-safe: it holds no state.</p>
  */
 final class AgentActions {
 
@@ -38,47 +41,35 @@ final class AgentActions {
      * The action the model's reply proposes.
      *
      * @param response the model's reply
-     * @param warn     where to report a reply that could not be read
      * @return the action, or {@code null} when the reply proposes none
      */
-    static AgentAction from(String response, Consumer<String> warn) {
+    static AgentAction from(String response) {
         if (response == null) {
             return null;
         }
-        try {
-            String[] lines = response.split("\n");
-
-            AgentAction completion = completionSignal(lines, response);
-            if (completion != null) {
-                return completion;
-            }
-
-            // A properly delimited ACTION block goes to the SHARED parser, which is the only one
-            // that understands ARGS_BEGIN/ARGS_END and the per-command argument mapping. The line
-            // scan below reads a single ARGS: line and stops at the next label, so a write payload
-            // or a multiedit's EDIT blocks -- both advertised in the agent's catalog, both
-            // inherently multi-line -- arrived empty. Chat has parsed this correctly all along.
-            AgentAction delimited = fromDelimitedBlock(response, warn);
-            if (delimited != null) {
-                return delimited;
-            }
-
-            AgentAction commandLine = fromCommandLine(lines, response);
-            if (commandLine != null) {
-                return commandLine;
-            }
-
-            String[] words = response.trim().split("\\s+", 2);
-            if (words.length > 0 && words[0].equalsIgnoreCase("complete")) {
-                return new AgentAction("complete",
-                                       words.length > 1 ? words[1].split("\\s+") : new String[0],
-                                       response);
-            }
-        } catch (Exception e) {
-            warn.accept("Failed to parse AI response '" + response + "': " + e.getMessage());
-            OutputFormatter.printWarning("Failed to parse action: " + e.getMessage());
+        String[]    lines = response.split("\n");
+        AgentAction found = completionSignal(lines, response);
+        if (found == null) {
+            // A delimited block goes to the shared parser, the only one that reads ARGS_BEGIN/ARGS_END
+            // and the per-command argument mapping: the line scan below reads a single ARGS: line, so
+            // a write payload or a multiedit's EDIT blocks would arrive empty.
+            found = fromDelimitedBlock(response);
         }
-        return null;
+        if (found == null) {
+            found = fromCommandLine(lines, response);
+        }
+        return found != null ? found : bareCompletion(response);
+    }
+
+    /** A reply that opens with the word {@code complete}, the rest of it being the summary. */
+    private static AgentAction bareCompletion(String response) {
+        String[] words = response.trim().split("\\s+", 2);
+        if (!words[0].equalsIgnoreCase("complete")) {
+            return null;
+        }
+        return new AgentAction("complete",
+                               words.length > 1 ? words[1].split("\\s+") : new String[0],
+                               response);
     }
 
     /** A {@code TASK COMPLETE:} or {@code TASK FAILED:} line anywhere in the reply. */
@@ -105,30 +96,39 @@ final class AgentActions {
      */
     private static AgentAction fromCommandLine(String[] lines, String response) {
         for (int i = 0; i < lines.length; i++) {
-            int marker = lines[i].toUpperCase().indexOf("COMMAND:");
-            if (marker < 0) {
-                continue;
+            AgentAction action = commandOn(lines, i, response);
+            if (action != null) {
+                return action;
             }
-            String   rest   = lines[i].substring(marker + "COMMAND:".length()).trim();
-            String[] inline = rest.split("\\s+ARGS:\\s*|\\s+args:\\s*", 2);
-            if (inline[0].trim().isEmpty()) {
-                continue;
-            }
-            String[] cmdTokens = CommandLineTokenizer.tokenize(inline[0].trim());
-
-            List<String> args = new ArrayList<>();
-            // Any extra tokens on the COMMAND line are treated as args.
-            for (int k = 1; k < cmdTokens.length; k++) {
-                args.add(cmdTokens[k]);
-            }
-            if (inline.length > 1 && !inline[1].trim().isEmpty()) {
-                Collections.addAll(args, CommandLineTokenizer.tokenize(inline[1].trim()));
-            } else {
-                appendFollowingArgs(lines, i, args);
-            }
-            return new AgentAction(cmdTokens[0], args.toArray(new String[0]), response);
         }
         return null;
+    }
+
+    /**
+     * The action named on line {@code at}, when it is a {@code COMMAND:} line that names one.
+     *
+     * <p>Any extra tokens on the {@code COMMAND:} line are arguments, ahead of those given after
+     * {@code ARGS:}.</p>
+     */
+    private static AgentAction commandOn(String[] lines, int at, String response) {
+        int marker = lines[at].toUpperCase().indexOf("COMMAND:");
+        if (marker < 0) {
+            return null;
+        }
+        String   rest      = lines[at].substring(marker + "COMMAND:".length()).trim();
+        String[] inline    = rest.split("\\s+ARGS:\\s*|\\s+args:\\s*", 2);
+        // A command of only characters the tokenizer counts as spaces, which trim() keeps, names none.
+        String[] cmdTokens = CommandLineTokenizer.tokenize(inline[0].trim());
+        if (cmdTokens.length == 0) {
+            return null;
+        }
+        List<String> args = new ArrayList<>(Arrays.asList(cmdTokens).subList(1, cmdTokens.length));
+        if (inline.length > 1 && !inline[1].trim().isEmpty()) {
+            Collections.addAll(args, CommandLineTokenizer.tokenize(inline[1].trim()));
+        } else {
+            appendFollowingArgs(lines, at, args);
+        }
+        return new AgentAction(cmdTokens[0], args.toArray(new String[0]), response);
     }
 
     /** The {@code ARGS:} line that follows a {@code COMMAND:} line, if the block has one. */
@@ -158,31 +158,21 @@ final class AgentActions {
      * todowrite's flags), all of which the local scanner lacks entirely.</p>
      *
      * @param response the model's reply
-     * @param warn     where to report a parser that declined the reply
      * @return the first action in the block, or {@code null} if there is none to take
      */
-    private static AgentAction fromDelimitedBlock(String response, Consumer<String> warn) {
+    private static AgentAction fromDelimitedBlock(String response) {
         if (!response.toUpperCase().contains("ACTION_START")) {
             return null;
         }
-        try {
-            ParsedResponse parsed = new ActionBlockParser()
-                    .parse(response, new ParsingContext.Builder(response).build());
-            if (parsed == null || parsed.getActions() == null || parsed.getActions().isEmpty()) {
-                return null;
-            }
-            ChatCommand.AIAction legacy = parsed.getActions().get(0).toLegacyAction();
-            if (legacy == null || legacy.command == null || legacy.command.isBlank()) {
-                return null;
-            }
-            return new AgentAction(legacy.command,
-                                   legacy.arguments == null ? new String[0] : legacy.arguments,
-                                   response);
-        } catch (RuntimeException e) {
-            // A parser failure is not an agent failure: fall through to the line scan rather than
-            // losing a step the simpler path could still have handled.
-            warn.accept("Shared block parser declined the response: " + e.getMessage());
+        ParsedResponse parsed = new ActionBlockParser()
+                .parse(response, new ParsingContext.Builder(response).build());
+        if (parsed == null || parsed.getActions() == null || parsed.getActions().isEmpty()) {
             return null;
         }
+        AIAction legacy = parsed.getActions().get(0).toLegacyAction();
+        if (legacy == null || legacy.command() == null || legacy.command().isBlank()) {
+            return null;
+        }
+        return new AgentAction(legacy.command(), legacy.arguments(), response);
     }
 }

@@ -1,29 +1,36 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.ai.ContextWindow;
+import com.eonmux.cadetcoder.ai.ModelDirectory;
 import com.eonmux.cadetcoder.ai.catalog.ModelCatalog;
 import com.eonmux.cadetcoder.ai.catalog.ModelsDevModel;
 import com.eonmux.cadetcoder.ai.catalog.ModelsDevProvider;
 import com.eonmux.cadetcoder.ai.catalog.ProviderModelListing;
 import com.eonmux.cadetcoder.ai.providers.ProviderConnector;
 import com.eonmux.cadetcoder.ai.providers.ProviderRegistry;
-import com.eonmux.cadetcoder.config.ConfigManager;
+import com.eonmux.cadetcoder.config.AiConfig;
 import com.eonmux.cadetcoder.test.PinnedCatalog;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.MockedStatic;
 
+import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 import static com.eonmux.cadetcoder.test.PinnedCatalog.provider;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.mockStatic;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * A GLM connector offers the models its platform says the key may call.
@@ -44,99 +51,92 @@ import static org.mockito.Mockito.never;
  */
 public class AplanListsTheModelsItCoversTest {
 
+    /** The id a model listing from a gateway that routes by conversation would carry. */
+    private static final Supplier<String> SESSION = () -> "session-under-test";
+
     private static final String PLAN = "zai-coding-plan";
 
-    private final ProviderConnector connector = ProviderRegistry.getInstance().get(PLAN);
+    private final ProviderConnector connector = new ProviderRegistry().get(PLAN);
 
+    private TestServices      services;
     private TestOutputCapture output;
-    private String            savedKey;
 
     @BeforeEach
     public void setUp() {
-        ProviderModelListing.resetForTesting();
-        output = new TestOutputCapture();
+        services = TestServices.create();
+        output   = new TestOutputCapture();
         output.startCapture();
-        savedKey = keys().get(PLAN);
     }
 
     @AfterEach
     public void tearDown() {
         output.stopCapture();
-        ProviderModelListing.resetForTesting();
-        if (savedKey == null) {
-            keys().remove(PLAN);
-        } else {
-            keys().put(PLAN, savedKey);
-        }
     }
 
-    private static Map<String, String> keys() {
-        return ConfigManager.getInstance().getConfig().getAi().getProviderApiKeys();
+    private AiConfig ai() {
+        return services.settings().getAi();
     }
 
     @Test
     public void withAKeyThePlatformsListDecidesAndTheCatalogDescribes() {
-        keys().put(PLAN, "0f1e2d3c4b5a69788796a5b4c3d2e1f0.Ab12Cd34Ef56Gh78");
+        ai().saveProviderApiKey(PLAN, "0f1e2d3c4b5a69788796a5b4c3d2e1f0.Ab12Cd34Ef56Gh78");
 
-        try (PinnedCatalog catalog = PinnedCatalog.of(Map.of(
-                     PLAN, provider(model("glm-4.7", "GLM-4.7", 204_800)),
-                     "zai", provider(model("glm-5.1", "GLM-5.1", 200_000))));
-             MockedStatic<ProviderModelListing> listing = listingOf("glm-5.1", "glm-4.7", "glm-9")) {
+        ConnectorSupport support = supportOver(Map.of(
+                PLAN, provider(model("glm-4.7", "GLM-4.7", 204_800)),
+                "zai", provider(model("glm-5.1", "GLM-5.1", 200_000))),
+                listingOf("glm-5.1", "glm-4.7", "glm-9"));
 
-            List<ModelsDevModel> models = ConnectorSupport.models(connector);
+        List<ModelsDevModel> models = support.models(connector);
 
-            assertThat(models).extracting(ModelsDevModel::getId)
-                    .as("the platform's models, in the platform's order")
-                    .containsExactly("glm-5.1", "glm-4.7", "glm-9");
-            assertThat(models.get(0).getName())
-                    .as("described from the platform's entry, since the plan's does not name it")
-                    .isEqualTo("GLM-5.1");
-            assertThat(models.get(0).getLimit().getContext()).isEqualTo(200_000L);
-            assertThat(models.get(1).getName()).isEqualTo("GLM-4.7");
-            assertThat(models.get(2).getName())
-                    .as("a model nobody describes is still offered, by its id")
-                    .isEqualTo("glm-9");
-        }
+        assertThat(models).extracting(ModelsDevModel::getId)
+                .as("the platform's models, in the platform's order")
+                .containsExactly("glm-5.1", "glm-4.7", "glm-9");
+        assertThat(models.get(0).getName())
+                .as("described from the platform's entry, since the plan's does not name it")
+                .isEqualTo("GLM-5.1");
+        assertThat(models.get(0).getLimit().getContext()).isEqualTo(200_000L);
+        assertThat(models.get(1).getName()).isEqualTo("GLM-4.7");
+        assertThat(models.get(2).getName())
+                .as("a model nobody describes is still offered, by its id")
+                .isEqualTo("glm-9");
     }
 
     @Test
     public void withoutAKeyThePlatformIsNotAskedAndTheCatalogAnswers() {
-        keys().remove(PLAN);
+        ai().forgetProviderApiKey(PLAN);
 
-        try (PinnedCatalog catalog = PinnedCatalog.of(Map.of(
-                     PLAN, provider(model("glm-4.7", "GLM-4.7", 204_800))));
-             MockedStatic<ProviderModelListing> listing = listingOf("glm-5.1")) {
+        ProviderModelListing listing = listingOf("glm-5.1");
+        ConnectorSupport     support = supportOver(Map.of(
+                PLAN, provider(model("glm-4.7", "GLM-4.7", 204_800))), listing);
 
-            List<ModelsDevModel> models = ConnectorSupport.models(connector);
+        List<ModelsDevModel> models = support.models(connector);
 
-            // The environment may hold a key on a developer's machine, so the assertion is on what
-            // was offered only when nothing was asked.
-            if (System.getenv("ZAI_API_KEY") == null && System.getenv("ZHIPU_API_KEY") == null) {
-                listing.verify(() -> ProviderModelListing.fetch(any(), any(), any()), never());
-                assertThat(models).extracting(ModelsDevModel::getId).containsExactly("glm-4.7");
-            }
+        // The environment may hold a key on a developer's machine, so the assertion is on what
+        // was offered only when nothing was asked.
+        if (System.getenv("ZAI_API_KEY") == null && System.getenv("ZHIPU_API_KEY") == null) {
+            verify(listing, never()).fetch(any(), any(), any());
+            assertThat(models).extracting(ModelsDevModel::getId).containsExactly("glm-4.7");
         }
     }
 
     @Test
     public void aPlansModelIsDescribedByItsPlatformsEntryWhereverItIsLookedUp() {
-        try (PinnedCatalog catalog = PinnedCatalog.of(Map.of(
-                     PLAN, provider(model("glm-4.7", "GLM-4.7", 204_800)),
-                     "zai", provider(model("glm-5.1", "GLM-5.1", 200_000))))) {
+        ModelCatalog catalog = PinnedCatalog.of(baseDir(), Map.of(
+                PLAN, provider(model("glm-4.7", "GLM-4.7", 204_800)),
+                "zai", provider(model("glm-5.1", "GLM-5.1", 200_000))));
 
-            // The context window and the image check ask this, not the model list.
-            assertThat(ModelCatalog.getInstance().findServedModel(PLAN, "glm-5.1"))
-                    .isNotNull()
-                    .satisfies(m -> assertThat(m.getLimit().getContext()).isEqualTo(200_000L));
-            assertThat(ModelCatalog.getInstance().findServedModel("groq", "glm-5.1"))
-                    .as("a connector with no related entries is not described by somebody else's")
-                    .isNull();
-        }
+        // The context window and the image check ask this, not the model list.
+        assertThat(catalog.findServedModel(PLAN, "glm-5.1"))
+                .isNotNull()
+                .satisfies(m -> assertThat(m.getLimit().getContext()).isEqualTo(200_000L));
+        assertThat(catalog.findServedModel("groq", "glm-5.1"))
+                .as("a connector with no related entries is not described by somebody else's")
+                .isNull();
     }
 
     @Test
     public void aModelListedInAnotherLetterCaseKeepsEverythingTheCatalogSaysAboutIt() {
-        keys().put(PLAN, "0f1e2d3c4b5a69788796a5b4c3d2e1f0.Ab12Cd34Ef56Gh78");
+        ai().saveProviderApiKey(PLAN, "0f1e2d3c4b5a69788796a5b4c3d2e1f0.Ab12Cd34Ef56Gh78");
         ModelsDevModel described = model("glm-5.1", "GLM-5.1", 200_000);
         described.setToolCall(true);
         described.setReasoning(true);
@@ -144,31 +144,29 @@ public class AplanListsTheModelsItCoversTest {
         cost.setInput(1.4);
         described.setCost(cost);
 
-        try (PinnedCatalog catalog = PinnedCatalog.of(Map.of(PLAN, provider(described)));
-             MockedStatic<ProviderModelListing> listing = listingOf("GLM-5.1")) {
+        ConnectorSupport support = supportOver(Map.of(PLAN, provider(described)),
+                                               listingOf("GLM-5.1"));
 
-            ModelsDevModel offered = ConnectorSupport.models(connector).get(0);
+        ModelsDevModel offered = support.models(connector).get(0);
 
-            assertThat(offered.getId())
-                    .as("the platform's spelling, which is what a request sends back")
-                    .isEqualTo("GLM-5.1");
-            assertThat(offered.isToolCall()).isTrue();
-            assertThat(offered.isReasoning()).isTrue();
-            assertThat(offered.getCost().getInput()).isEqualTo(1.4);
-            assertThat(offered.getLimit().getContext()).isEqualTo(200_000L);
-        }
+        assertThat(offered.getId())
+                .as("the platform's spelling, which is what a request sends back")
+                .isEqualTo("GLM-5.1");
+        assertThat(offered.isToolCall()).isTrue();
+        assertThat(offered.isReasoning()).isTrue();
+        assertThat(offered.getCost().getInput()).isEqualTo(1.4);
+        assertThat(offered.getLimit().getContext()).isEqualTo(200_000L);
     }
 
     @Test
     public void aRelatedEntryIsFoundWhateverTheLetterCase() {
-        try (PinnedCatalog catalog = PinnedCatalog.of(Map.of(
-                     PLAN, provider(model("glm-4.7", "GLM-4.7", 204_800)),
-                     "zai", provider(model("glm-5.1", "GLM-5.1", 200_000))))) {
+        ModelCatalog catalog = PinnedCatalog.of(baseDir(), Map.of(
+                PLAN, provider(model("glm-4.7", "GLM-4.7", 204_800)),
+                "zai", provider(model("glm-5.1", "GLM-5.1", 200_000))));
 
-            assertThat(ModelCatalog.getInstance().findServedModel(PLAN, "GLM-5.1"))
-                    .isNotNull()
-                    .satisfies(m -> assertThat(m.getLimit().getContext()).isEqualTo(200_000L));
-        }
+        assertThat(catalog.findServedModel(PLAN, "GLM-5.1"))
+                .isNotNull()
+                .satisfies(m -> assertThat(m.getLimit().getContext()).isEqualTo(200_000L));
     }
 
     @Test
@@ -176,31 +174,61 @@ public class AplanListsTheModelsItCoversTest {
         // The four GLM connectors can share one key variable. A table or a search of every
         // connector would send a key for one platform to the other platform's host, so those read
         // the catalog and only a list of the one connector asks the platform.
-        keys().put(PLAN, "0f1e2d3c4b5a69788796a5b4c3d2e1f0.Ab12Cd34Ef56Gh78");
+        ai().saveProviderApiKey(PLAN, "0f1e2d3c4b5a69788796a5b4c3d2e1f0.Ab12Cd34Ef56Gh78");
 
-        try (PinnedCatalog catalog = PinnedCatalog.of(Map.of(
-                     PLAN, provider(model("glm-4.7", "GLM-4.7", 204_800))));
-             MockedStatic<ProviderModelListing> listing = listingOf("glm-5.1")) {
+        ProviderModelListing listing   = listingOf("glm-5.1");
+        ModelDirectory       directory = directory(Map.of(
+                PLAN, provider(model("glm-4.7", "GLM-4.7", 204_800))), listing);
+        ModelsCommand        models    = new ModelsCommand(new ProviderSettings(
+                services.services().config(), SESSION, directory, services.completions()));
 
-            new ModelsCommand().execute(new String[] {});
-            new ModelsCommand().execute(new String[] {"find", "glm"});
+        models.execute(new String[] {});
+        models.execute(new String[] {"find", "glm"});
 
-            listing.verify(() -> ProviderModelListing.fetch(eq(connector), any(), any()), never());
-            listing.verify(() -> ProviderModelListing.fetchForEveryConnector(eq(connector), any(),
-                                                                             any()), never());
-        }
+        verify(listing, never()).fetch(thePlan(), any(), any());
+        verify(listing, never()).fetchForEveryConnector(thePlan(), any(), any());
     }
 
     // ------------------------------------------------------------------ fixtures
 
-    /** Has every provider answer its model list with these ids. */
-    private static MockedStatic<ProviderModelListing> listingOf(String... ids) {
-        MockedStatic<ProviderModelListing> mock = mockStatic(ProviderModelListing.class);
-        mock.when(() -> ProviderModelListing.supports(any(ProviderConnector.class))).thenReturn(true);
-        mock.when(() -> ProviderModelListing.fetch(eq(ProviderRegistry.getInstance().get(PLAN)),
-                                                   any(), any()))
-            .thenReturn(java.util.Arrays.stream(ids).map(id -> model(id, id, 0)).toList());
-        return mock;
+    /** The directory under the test's services, which holds the pinned catalog. */
+    private Path baseDir() {
+        return services.services().baseDir();
+    }
+
+    /**
+     * The connectors of a catalog of these entries alone, whose providers list their models as
+     * {@code listing} says.
+     */
+    private ConnectorSupport supportOver(Map<String, ModelsDevProvider> entries,
+                                         ProviderModelListing listing) {
+        return new ConnectorSupport(ai(), SESSION, directory(entries, listing));
+    }
+
+    private ModelDirectory directory(Map<String, ModelsDevProvider> entries,
+                                     ProviderModelListing listing) {
+        ModelCatalog catalog = PinnedCatalog.of(baseDir(), entries);
+        return new ModelDirectory(new ProviderRegistry(), catalog, listing,
+                                  new ContextWindow(catalog));
+    }
+
+    /**
+     * A listing that asks no platform: the plan's answers its model list with these ids, and every
+     * other connector lists nothing.
+     */
+    private static ProviderModelListing listingOf(String... ids) {
+        ProviderModelListing listing = mock(ProviderModelListing.class);
+        when(listing.fetch(thePlan(), any(), any()))
+                .thenReturn(Arrays.stream(ids).map(id -> model(id, id, 0)).toList());
+        return listing;
+    }
+
+    /**
+     * The plan's connector as a listing is asked of it: a copy put in the run's session, so it is
+     * matched by its id rather than as the registry's own instance.
+     */
+    private static ProviderConnector thePlan() {
+        return argThat(c -> c != null && PLAN.equals(c.getId()));
     }
 
     private static ModelsDevModel model(String id, String name, long context) {

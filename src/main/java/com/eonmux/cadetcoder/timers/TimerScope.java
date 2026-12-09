@@ -1,9 +1,5 @@
 package com.eonmux.cadetcoder.timers;
 
-import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.function.Consumer;
-
 /**
  * Whose timers the thread running right now is working with.
  *
@@ -24,6 +20,10 @@ import java.util.function.Consumer;
  * it. The name is what is scoped instead: everything the person at the terminal drives shares
  * {@link #SESSION} however many threads it is spread over, and a worker is the only thing that
  * takes a name of its own, for exactly as long as it runs.</p>
+ *
+ * <p>Per-thread context, not shared state: the scope is held in a thread-local that each thread
+ * reads and sets for itself, and {@link #in} and {@link #carrying} give every thread back the
+ * scope it had.</p>
  */
 public final class TimerScope {
 
@@ -32,8 +32,29 @@ public final class TimerScope {
 
     private static final ThreadLocal<String> CURRENT = ThreadLocal.withInitial(() -> SESSION);
 
-    /** What has asked to be told when a named scope ends; see {@link #onScopeEnd(Consumer)}. */
-    private static final List<Consumer<String>> ENDED = new CopyOnWriteArrayList<>();
+    /**
+     * What is told that a named scope has ended.
+     *
+     * <h2>Why the scope tells rather than does</h2>
+     *
+     * <p>A scope is one run of one worker, and what the run leaves behind is not all the same kind
+     * of thing. A timer is a note to itself and is discarded. A background job is a process that is
+     * still running, and what becomes of it is the job register's business, not this one's. That
+     * register already depends on this class to know whose work a job is; this class depending on
+     * it in return would be a cycle. So whoever opens a scope says who is told it ended.</p>
+     */
+    @FunctionalInterface
+    public interface Ending {
+
+        /**
+         * A named scope has ended. Called after the thread's scope is restored, so a reader of
+         * {@link #current()} sees the scope it is told about as already over.
+         *
+         * @param scope the scope's name; never {@link #SESSION}, which does not end while the
+         *              process lives
+         */
+        void ended(String scope);
+    }
 
     private TimerScope() {
     }
@@ -61,10 +82,11 @@ public final class TimerScope {
      * the mechanism meant to prevent it. The session is what everything the person at the terminal
      * drives shares and outlives any one run of anything, so it is never what is discarded.</p>
      *
-     * @param owner what to call this scope; blank means {@link #SESSION}
-     * @param body  the work to run inside it
+     * @param owner  what to call this scope; blank means {@link #SESSION}
+     * @param ending told when the scope ends, so what was set inside it is forgotten or handed on
+     * @param body   the work to run inside it
      */
-    public static void in(String owner, Runnable body) {
+    public static void in(String owner, Ending ending, Runnable body) {
         String previous = CURRENT.get();
         String scope    = owner == null || owner.isBlank() ? SESSION : owner;
         CURRENT.set(scope);
@@ -73,36 +95,8 @@ public final class TimerScope {
         } finally {
             CURRENT.set(previous);
             if (!SESSION.equals(scope) && !scope.equals(previous)) {
-                TimerRegistry.forget(scope);
-                for (Consumer<String> listener : ENDED) {
-                    listener.accept(scope);
-                }
+                ending.ended(scope);
             }
-        }
-    }
-
-    /**
-     * Asks to be told when a named scope ends.
-     *
-     * <h2>Why anything else has to be told rather than asked</h2>
-     *
-     * <p>A scope is one run of one worker, and what the run leaves behind is not all the same kind
-     * of thing. A timer is a note to itself and is discarded here. A background job is a process
-     * that is still running, and what becomes of it is the job register's business, not this
-     * one's. That register already depends on this class to know whose work a job is; this class
-     * depending on it in return would be a cycle, and a scope would then mean whatever the last
-     * package to be added decided it meant. So it listens.</p>
-     *
-     * <p>Listeners are run after the timers are forgotten and after the thread's scope is restored,
-     * so one that reads {@link #current()} sees the scope it is being told about as already
-     * over.</p>
-     *
-     * @param listener told the name of each scope as it ends; never {@link #SESSION}, which does
-     *                 not end while the process lives
-     */
-    public static void onScopeEnd(Consumer<String> listener) {
-        if (listener != null) {
-            ENDED.add(listener);
         }
     }
 

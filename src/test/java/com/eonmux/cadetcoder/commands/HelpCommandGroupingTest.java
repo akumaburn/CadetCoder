@@ -1,7 +1,7 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.ui.Glyphs;
 import org.junit.After;
 import org.junit.Before;
@@ -41,7 +41,7 @@ public class HelpCommandGroupingTest {
     public void everyRegisteredCommandNamesItselfAndSaysWhatItDoes() {
         // Both come from the @Command annotation, which is the one place either is written.
         for (java.util.Map.Entry<String, CommandRegistry.Command> entry
-                : new CommandRegistry().getCommands().entrySet()) {
+                : TestServices.create().registry().getCommands().entrySet()) {
             picocli.CommandLine.Command annotation =
                     entry.getValue().getClass().getAnnotation(picocli.CommandLine.Command.class);
 
@@ -72,7 +72,7 @@ public class HelpCommandGroupingTest {
     @Test
     public void everyRegisteredCommandSaysHowItIsUsed() {
         for (Map.Entry<String, CommandRegistry.Command> entry
-                : new CommandRegistry().getCommands().entrySet()) {
+                : TestServices.create().registry().getCommands().entrySet()) {
             String usage = entry.getValue().getUsage();
 
             assertThat(usage)
@@ -89,9 +89,9 @@ public class HelpCommandGroupingTest {
     /** Asking about one command prints that command's own usage rather than the whole reference. */
     @Test
     public void askingAboutOneCommandPrintsItsUsage() {
-        CommandRegistry registry = new CommandRegistry();
+        CommandRegistry registry = TestServices.create().registry();
 
-        assertThat(registry.executeCommand("read", new String[] {"--help"}, false)).isZero();
+        assertThat(registry.executeRegistered("read", new String[] {"--help"})).isZero();
 
         assertThat(outputCapture.getAllOutput())
                 .contains(registry.getCommand("read").getUsage().split("\n")[0].strip());
@@ -100,7 +100,7 @@ public class HelpCommandGroupingTest {
     @Test
     public void everyRegisteredCommandHasAGroup() {
         List<String> ungrouped = new ArrayList<>();
-        for (String name : new CommandRegistry().getCommands().keySet()) {
+        for (String name : TestServices.create().registry().getCommands().keySet()) {
             if ("Other".equals(HelpContent.groupOf(name))) {
                 ungrouped.add(name);
             }
@@ -120,7 +120,7 @@ public class HelpCommandGroupingTest {
 
     @Test
     public void everyCommandIsListedExactlyOnce() {
-        CommandRegistry registry = new CommandRegistry();
+        CommandRegistry registry = TestServices.create().registry();
         new HelpCommand(registry).execute(new String[0]);
         String output = outputCapture.getAllOutput();
 
@@ -133,7 +133,7 @@ public class HelpCommandGroupingTest {
 
     @Test
     public void aBlankSeparatorIsABlankLineAndNotABareMarker() {
-        new HelpCommand(new CommandRegistry()).execute(new String[0]);
+        new HelpCommand(TestServices.create().registry()).execute(new String[0]);
 
         // printInfo("") used to render a line holding the info marker and a trailing space.
         for (String line : outputCapture.getAllOutput().split("\n")) {
@@ -146,7 +146,7 @@ public class HelpCommandGroupingTest {
 
     @Test
     public void anUnknownCommandSuggestsTheNearestNames() {
-        int exit = new HelpCommand(new CommandRegistry()).execute(new String[] {"raed"});
+        int exit = new HelpCommand(TestServices.create().registry()).execute(new String[] {"raed"});
 
         assertThat(exit).isEqualTo(1);
         assertThat(outputCapture.getAllOutput())
@@ -163,7 +163,7 @@ public class HelpCommandGroupingTest {
      */
     @Test
     public void theOverlayNamesEveryCommandInTheCommandsOwnWords() {
-        CommandRegistry registry = new CommandRegistry();
+        CommandRegistry registry = TestServices.create().registry();
         List<String>    panel    = new ShellHelp(Glyphs.UNICODE, registry).lines();
         Pattern         row      = Pattern.compile("^ {2}(/\\S+) {2,}(\\S.*)$");
 
@@ -191,7 +191,7 @@ public class HelpCommandGroupingTest {
     /** What used to need the panel closed: the command list. And what used to need it open: the keys. */
     @Test
     public void bothHelpsCarryTheSameSections() {
-        CommandRegistry registry = new CommandRegistry();
+        CommandRegistry registry = TestServices.create().registry();
         String          panel    = String.join("\n", new ShellHelp(Glyphs.UNICODE, registry).lines());
 
         for (HelpContent.Section section : HelpContent.sections(registry, "/")) {

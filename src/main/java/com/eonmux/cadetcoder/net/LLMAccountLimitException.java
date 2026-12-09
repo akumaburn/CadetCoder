@@ -9,37 +9,26 @@ package com.eonmux.cadetcoder.net;
  * pays or a usage window of hours resets. Retries do not end, so a retried refusal would hold the
  * run until then and never report the reason.</p>
  */
-public class LLMAccountLimitException extends LLMException {
+public final class LLMAccountLimitException extends LLMException {
 
     private static final long serialVersionUID = 1L;
 
     /**
-     * @param provider     the connector that refused
-     * @param model        the model asked for, may be null
-     * @param endpoint     the request URL, may be null
-     * @param statusCode   the HTTP status the refusal arrived with
+     * @param exchange     the refused exchange: provider, model, endpoint, status and excerpt
      * @param businessCode the provider's own code for the refusal
      * @param advice       what the provider's own setup makes worth checking, may be null
-     * @param bodyExcerpt  what the provider said, already truncated and redacted
      */
-    public LLMAccountLimitException(String provider,
-                                    String model,
-                                    String endpoint,
-                                    int statusCode,
-                                    String businessCode,
-                                    String advice,
-                                    String bodyExcerpt) {
+    LLMAccountLimitException(ProviderExchange exchange, String businessCode, String advice) {
         super(Kind.ACCOUNT_LIMIT,
-              withExcerpt(buildMessage(provider, model, statusCode, businessCode, advice),
-                          bodyExcerpt),
-              provider, model, endpoint, statusCode, bodyExcerpt, null, null);
+              withExcerpt(buildMessage(exchange, businessCode, advice), exchange.bodyExcerpt()),
+              exchange, null);
     }
 
-    private static String buildMessage(String provider, String model, int statusCode,
-                                       String businessCode, String advice) {
-        return "Provider '" + providerLabel(provider) + "' refused the request for"
+    private static String buildMessage(ProviderExchange exchange, String businessCode, String advice) {
+        String model = exchange.model();
+        return "Provider '" + providerLabel(exchange.provider()) + "' refused the request for"
                 + (modelPhrase(model).isEmpty() ? " the configured model" : modelPhrase(model))
-                + " because the account has no allowance left for it (HTTP " + statusCode
+                + " because the account has no allowance left for it (HTTP " + exchange.statusCode()
                 + ", code " + businessCode + "). A retry cannot succeed until the balance is topped"
                 + " up, the plan's usage period resets, or the plan includes this model."
                 + (advice == null || advice.isBlank() ? "" : " " + advice);

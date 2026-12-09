@@ -1,9 +1,11 @@
 package com.eonmux.cadetcoder.net;
 
-import com.eonmux.cadetcoder.CommandRegistry;
 import com.eonmux.cadetcoder.ai.parsing.ParsedResponse;
 import com.eonmux.cadetcoder.ai.parsing.ParsingContext;
 import com.eonmux.cadetcoder.ai.parsing.ToolCallParser;
+import com.eonmux.cadetcoder.commands.CommandRegistry;
+import com.eonmux.cadetcoder.testing.TestClock;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.Test;
 
@@ -52,7 +54,7 @@ public class AtoolCallIsAnAnswerNotAnAbsenceTest {
      */
     private static String commandIn(String text) {
         ParsingContext context = new ParsingContext.Builder("read the main class")
-                .setAvailableCommands(new CommandRegistry().getCommands().keySet())
+                .setAvailableCommands(TestServices.create().registry().getCommands().keySet())
                 .build();
         ParsedResponse parsed = new ToolCallParser().parse(text, context);
         assertThat(parsed.getActions()).as("the handed-back text must parse as the call").isNotEmpty();
@@ -101,7 +103,9 @@ public class AtoolCallIsAnAnswerNotAnAbsenceTest {
 
     @Test
     public void ananthropicToolUseBlockIsHandedBackAsText() throws Exception {
-        String text = extracted(new AnthropicBackend("claude-sonnet-4-5", null, "a-key"),
+        String text = extracted(new AnthropicBackend(
+                BackendSettings.builder("claude-sonnet-4-5").apiKey("a-key")
+                               .clock(TestClock.standing()).build()),
                                 "{\"stop_reason\":\"tool_use\",\"content\":[{\"type\":\"tool_use\","
                                 + "\"id\":\"t1\",\"name\":\"read\",\"input\":"
                                 + "{\"file_path\":\"src/Main.java\"}}]}");
@@ -112,8 +116,9 @@ public class AtoolCallIsAnAnswerNotAnAbsenceTest {
 
     @Test
     public void abedrockToolUseBlockIsHandedBackAsText() throws Exception {
-        String text = extracted(new AmazonBedrockBackend("anthropic.claude-3-5-sonnet-20240620-v1:0",
-                                                         null, "us-east-1", "a-key", null),
+        String text = extracted(new AmazonBedrockBackend(
+                BackendSettings.builder("anthropic.claude-3-5-sonnet-20240620-v1:0").region("us-east-1")
+                               .apiKey("a-key").clock(TestClock.standing()).build()),
                                 "{\"stopReason\":\"tool_use\",\"output\":{\"message\":{\"content\":"
                                 + "[{\"toolUse\":{\"toolUseId\":\"t1\",\"name\":\"read\",\"input\":"
                                 + "{\"file_path\":\"src/Main.java\"}}}]}}}");
@@ -124,7 +129,9 @@ public class AtoolCallIsAnAnswerNotAnAbsenceTest {
 
     @Test
     public void ageminiFunctionCallPartIsHandedBackAsText() throws Exception {
-        String text = extracted(new GoogleGenerativeAIBackend("gemini-2.5-pro", null, "a-key"),
+        String text = extracted(new GoogleGenerativeAIBackend(
+                BackendSettings.builder("gemini-2.5-pro").apiKey("a-key")
+                               .clock(TestClock.standing()).build()),
                                 "{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":"
                                 + "[{\"functionCall\":{\"name\":\"read\",\"args\":"
                                 + "{\"file_path\":\"src/Main.java\"}}}]}}]}");

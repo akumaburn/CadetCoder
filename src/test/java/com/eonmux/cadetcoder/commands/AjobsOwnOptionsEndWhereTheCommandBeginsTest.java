@@ -1,8 +1,10 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.ai.parsing.JobStartLine;
 import com.eonmux.cadetcoder.jobs.BackgroundJob;
 import com.eonmux.cadetcoder.jobs.JobRegistry;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,12 +37,13 @@ public class AjobsOwnOptionsEndWhereTheCommandBeginsTest {
 
     private static final File HERE = new File(System.getProperty("user.dir"));
 
-    private final JobCommand  job     = new JobCommand();
+    private final TestServices      services = TestServices.create();
+    private final JobCommand        job      = services.command(JobCommand.class);
+    private final JobRegistry       jobs     = services.background().jobs();
     private       TestOutputCapture output;
 
     @BeforeEach
     public void startCapturing() {
-        JobRegistry.clear();
         output = new TestOutputCapture();
         output.startCapture();
     }
@@ -48,13 +51,12 @@ public class AjobsOwnOptionsEndWhereTheCommandBeginsTest {
     @AfterEach
     public void stopCapturing() {
         output.stopCapture();
-        JobRegistry.clear();
+        jobs.stopAll();
     }
 
     /** Starts a command that prints three lines and waits for it to finish. */
     private BackgroundJob threeLines() throws Exception {
-        BackgroundJob started =
-                JobRegistry.start("printf 'one\\ntwo\\nthree\\n'", null, HERE);
+        BackgroundJob started = jobs.start("printf 'one\\ntwo\\nthree\\n'", null, HERE);
         assertThat(started.awaitEnd(Duration.ofSeconds(20))).isTrue();
         return started;
     }
@@ -62,14 +64,14 @@ public class AjobsOwnOptionsEndWhereTheCommandBeginsTest {
     @Test
     void thedescriptionIsReadInBothItsSpellings() {
         assertThat(JobCommand.read(new String[] {"-d", "the full suite", "mvn", "-o", "test"}))
-                .isEqualTo(new JobCommand.Started("mvn -o test", "the full suite"));
+                .isEqualTo(new JobStartLine.Started("mvn -o test", "the full suite"));
         assertThat(JobCommand.read(new String[] {"-d=the full suite", "mvn", "-o", "test"}))
-                .isEqualTo(new JobCommand.Started("mvn -o test", "the full suite"));
+                .isEqualTo(new JobStartLine.Started("mvn -o test", "the full suite"));
     }
 
     @Test
     void aflagBelongingToTheCommandIsLeftForTheCommand() {
-        JobCommand.Started asked =
+        JobStartLine.Started asked =
                 JobCommand.read(new String[] {"curl", "-d={\"a\":1}", "https://example.test"});
 
         assertThat(asked.command()).isEqualTo("curl -d={\"a\":1} https://example.test");
@@ -80,7 +82,7 @@ public class AjobsOwnOptionsEndWhereTheCommandBeginsTest {
 
     @Test
     void adashDashEndsTheOptionsEarly() {
-        JobCommand.Started asked = JobCommand.read(new String[] {"--", "-d", "value"});
+        JobStartLine.Started asked = JobCommand.read(new String[] {"--", "-d", "value"});
 
         assertThat(asked.command()).isEqualTo("-d value");
         assertThat(asked.description()).isNull();

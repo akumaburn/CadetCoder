@@ -16,8 +16,8 @@ and in the LICENSE file of this repository. The licences that are not Apache
 META-INF/licenses inside the jar. Dependency NOTICE files are merged into
 META-INF/NOTICE at build time.
 
-Three dependencies are offered under a choice of licences; CadetCoder takes the
-Apache License, Version 2.0 for all three, which is recorded here because the
+One dependency, JNA, is offered under a choice of licences; CadetCoder takes
+the Apache License, Version 2.0 for it, which is recorded here because the
 choice is the distributor's to make and has to be made somewhere.
 
 Apache License, Version 2.0
@@ -30,8 +30,6 @@ Apache License, Version 2.0
     Copyright 2009-2016, Daniel Lemire, Cliff Moon, David McIntosh, Robert
     Becho, Google Inc., Veronika Zenz, Owen Kaser, Gregory Ssi-Yan-Kai, Rory
     Graves
-  JSR 305 annotations (com.google.code.findbugs:jsr305, brought in by
-  Reflections)
   Jackson (jackson-core, jackson-annotations, jackson-databind)
     Copyright FasterXML, LLC
   picocli
@@ -40,13 +38,6 @@ Apache License, Version 2.0
     Copyright Thomas Mauch
   Java Native Access (JNA)
     Offered under LGPL 2.1-or-later or Apache License 2.0; taken here under
-    the Apache License, Version 2.0.
-  Reflections (org.reflections)
-    Offered under WTFPL or Apache License 2.0; taken here under the Apache
-    License, Version 2.0.
-  Javassist (org.javassist, brought in by Reflections)
-    Copyright (C) 1999- Shigeru Chiba. All Rights Reserved.
-    Offered under MPL 1.1, LGPL 2.1 or Apache License 2.0; taken here under
     the Apache License, Version 2.0.
 
 MIT License

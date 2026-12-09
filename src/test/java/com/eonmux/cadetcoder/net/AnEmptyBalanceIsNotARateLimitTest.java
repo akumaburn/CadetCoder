@@ -4,6 +4,7 @@ import org.junit.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+
 /**
  * What the tool does when Z.ai answers HTTP 429.
  *
@@ -23,9 +24,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class AnEmptyBalanceIsNotARateLimitTest {
 
     private static LLMException mapped(String provider, String body) {
-        return LLMErrorMapper.fromStatus(provider, "glm-5.1",
-                                         "https://api.z.ai/api/paas/v4/chat/completions", 429,
-                                         body, null);
+        return LLMErrorMapper.fromStatus(
+                ProviderExchange.to(provider, "glm-5.1", "https://api.z.ai/api/paas/v4/chat/completions"),
+                429, body, null);
     }
 
     @Test

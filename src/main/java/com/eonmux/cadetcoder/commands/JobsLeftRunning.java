@@ -38,12 +38,13 @@ final class JobsLeftRunning {
     /**
      * The calling scope's running jobs, when a claim of completion should be asked about them.
      *
+     * @param jobs       the session's jobs
      * @param askedAbout the ids of the jobs this run has already been asked about
      * @return every running job of this scope when any of them has not been asked about yet;
      *         empty otherwise
      */
-    static List<BackgroundJob> toAskAbout(Collection<String> askedAbout) {
-        List<BackgroundJob> running = JobRegistry.runningHere();
+    static List<BackgroundJob> toAskAbout(JobRegistry jobs, Collection<String> askedAbout) {
+        List<BackgroundJob> running = jobs.runningHere();
         for (BackgroundJob job : running) {
             if (askedAbout == null || !askedAbout.contains(job.id())) {
                 return running;

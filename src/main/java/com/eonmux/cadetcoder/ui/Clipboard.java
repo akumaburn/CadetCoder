@@ -1,10 +1,12 @@
 package com.eonmux.cadetcoder.ui;
 
+import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -19,8 +21,9 @@ import java.util.concurrent.TimeUnit;
  *       spawning a small platform tool and feeding the text on its stdin.</li>
  * </ul>
  *
- * <p>This class is a stateless utility: it holds no mutable state and exposes only pure or
- * side-effect-isolated static methods.</p>
+ * <p>Immutable: it holds the platform it copies on and what runs the platform's tools. The tools
+ * are a port, so a test can see which tool would be run with what, without anything reaching the
+ * real clipboard.</p>
  *
  * <p><strong>Security:</strong> the clipboard contents may be sensitive. None of these methods
  * print, log, or otherwise echo the supplied text. The spawned process has its stdout and
@@ -40,8 +43,40 @@ public final class Clipboard {
     /** Maximum time to wait for a spawned clipboard tool before giving up. */
     private static final long PROCESS_TIMEOUT_SECONDS = 2L;
 
-    private Clipboard() {
-        // Utility class: not instantiable.
+    /** What runs a clipboard tool, or the locator that looks for one. */
+    @FunctionalInterface
+    public interface Tools {
+
+        /**
+         * Runs a tool with {@code input} on its stdin.
+         *
+         * @param command the full command line
+         * @param input   the bytes written to the tool's stdin before it is closed
+         * @return whether the tool ran and exited {@code 0}; never throws
+         */
+        boolean exitsCleanly(List<String> command, byte[] input);
+    }
+
+    /** The {@code os.name} the tools are chosen for, lower-cased. */
+    private final String os;
+
+    /** What runs the tools. */
+    private final Tools  tools;
+
+    /**
+     * @param osName the platform's {@code os.name}, which decides the tools tried
+     * @param tools  what runs them
+     */
+    public Clipboard(String osName, Tools tools) {
+        this.os    = Objects.requireNonNull(osName, "osName").toLowerCase(Locale.ROOT);
+        this.tools = Objects.requireNonNull(tools, "tools");
+    }
+
+    /**
+     * @return a clipboard on this machine's platform, spawning its tools as processes
+     */
+    public static Clipboard ofThisMachine() {
+        return new Clipboard(System.getProperty("os.name", ""), Clipboard::spawned);
     }
 
     /**
@@ -90,12 +125,13 @@ public final class Clipboard {
      * @param text the text to copy; {@code null} or empty is treated as a no-op success-free call
      * @return {@code true} if a tool was found and exited {@code 0}, {@code false} otherwise
      */
-    public static boolean systemCopy(String text) {
+    public boolean systemCopy(String text) {
         if (text == null || text.isEmpty()) {
             return false;
         }
+        byte[] input = text.getBytes(StandardCharsets.UTF_8);
         for (List<String> command : clipboardCommands()) {
-            if (runCopy(command, text)) {
+            if (tools.exitsCleanly(command, input)) {
                 return true;
             }
         }
@@ -111,7 +147,7 @@ public final class Clipboard {
      *
      * @return {@code true} if at least one candidate tool is locatable, {@code false} otherwise
      */
-    public static boolean hasSystemClipboard() {
+    public boolean hasSystemClipboard() {
         for (List<String> command : clipboardCommands()) {
             String tool = command.get(0);
             if (isOnPath(tool)) {
@@ -129,8 +165,7 @@ public final class Clipboard {
      * The ordered list of clipboard tool invocations appropriate to the current OS. Each entry
      * is a full command line; index 0 is the binary name used for PATH probing.
      */
-    private static List<List<String>> clipboardCommands() {
-        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+    private List<List<String>> clipboardCommands() {
         if (os.contains("mac") || os.contains("darwin")) {
             return List.of(List.of("pbcopy"));
         }
@@ -145,80 +180,61 @@ public final class Clipboard {
     }
 
     /**
-     * Spawns {@code command}, writes {@code text} (UTF-8) to its stdin, then waits up to
-     * {@link #PROCESS_TIMEOUT_SECONDS} for a clean exit. Any failure (missing binary, I/O
-     * error, timeout, non-zero exit) yields {@code false}. Never throws.
+     * Cheaply checks whether {@code tool} resolves on the system {@code PATH}. Uses
+     * {@code where} on Windows and {@code command -v} elsewhere. Never throws.
      */
-    private static boolean runCopy(List<String> command, String text) {
-        Process process = null;
+    private boolean isOnPath(String tool) {
+        List<String> locator = os.contains("win")
+                ? List.of("where", tool)
+                : List.of("sh", "-c", "command -v " + tool);
+        // The locator does not read stdin; it is closed at once so nothing can block on it.
+        return tools.exitsCleanly(locator, new byte[0]);
+    }
+
+    /**
+     * Runs a tool as a process, with {@code input} on its stdin and its output discarded.
+     *
+     * <p>A tool that cannot be started, cannot be fed, or does not finish within
+     * {@link #PROCESS_TIMEOUT_SECONDS} is not a working clipboard on this machine, which is the
+     * answer this gives rather than an error. None of these failures may surface the input in a
+     * message, because the input may be the clipboard's contents.</p>
+     *
+     * @param command the full command line
+     * @param input   the bytes written to the tool's stdin before it is closed
+     * @return whether the tool ran and exited {@code 0}
+     */
+    private static boolean spawned(List<String> command, byte[] input) {
+        Process process;
         try {
-            ProcessBuilder builder = new ProcessBuilder(command);
-            builder.redirectOutput(ProcessBuilder.Redirect.DISCARD);
-            builder.redirectError(ProcessBuilder.Redirect.DISCARD);
-            process = builder.start();
-
-            try (OutputStream stdin = process.getOutputStream()) {
-                stdin.write(text.getBytes(StandardCharsets.UTF_8));
-                stdin.flush();
-            }
-            // try-with-resources closes stdin above, signalling EOF to the tool.
-
-            boolean exited = process.waitFor(PROCESS_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-            if (!exited) {
-                process.destroyForcibly();
-                return false;
-            }
-            return process.exitValue() == 0;
-        } catch (InterruptedException ie) {
-            Thread.currentThread().interrupt();
-            if (process != null) {
-                process.destroyForcibly();
-            }
+            process = new ProcessBuilder(command)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .start();
+        } catch (IOException | SecurityException | UnsupportedOperationException notStarted) {
             return false;
-        } catch (Exception e) {
-            // Missing binary, I/O failure, etc. Do not surface the text in any message.
-            if (process != null) {
-                process.destroyForcibly();
+        }
+        try {
+            // Closing stdin is the end of input the tool waits for.
+            try (OutputStream stdin = process.getOutputStream()) {
+                stdin.write(input);
             }
+            return finishedWithSuccess(process);
+        } catch (IOException notFed) {
+            process.destroyForcibly();
+            return false;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            process.destroyForcibly();
             return false;
         }
     }
 
-    /**
-     * Cheaply checks whether {@code tool} resolves on the system {@code PATH}. Uses
-     * {@code where} on Windows and {@code command -v} elsewhere. Never throws.
-     */
-    private static boolean isOnPath(String tool) {
-        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
-        List<String> locator = os.contains("win")
-                ? List.of("where", tool)
-                : List.of("sh", "-c", "command -v " + tool);
-        Process process = null;
-        try {
-            ProcessBuilder builder = new ProcessBuilder(locator);
-            builder.redirectOutput(ProcessBuilder.Redirect.DISCARD);
-            builder.redirectError(ProcessBuilder.Redirect.DISCARD);
-            process = builder.start();
-            // The locator does not read stdin; close it promptly to avoid any blocking.
-            process.getOutputStream().close();
-
-            boolean exited = process.waitFor(PROCESS_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-            if (!exited) {
-                process.destroyForcibly();
-                return false;
-            }
-            return process.exitValue() == 0;
-        } catch (InterruptedException ie) {
-            Thread.currentThread().interrupt();
-            if (process != null) {
-                process.destroyForcibly();
-            }
-            return false;
-        } catch (Exception e) {
-            if (process != null) {
-                process.destroyForcibly();
-            }
+    /** Waits a bounded time for {@code process}, killing it when the time runs out. */
+    private static boolean finishedWithSuccess(Process process) throws InterruptedException {
+        if (!process.waitFor(PROCESS_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+            process.destroyForcibly();
             return false;
         }
+        return process.exitValue() == 0;
     }
 }

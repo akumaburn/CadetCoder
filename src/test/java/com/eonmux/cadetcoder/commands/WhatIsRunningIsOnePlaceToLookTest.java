@@ -1,7 +1,9 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.agents.WorkerRegistry;
 import com.eonmux.cadetcoder.jobs.BackgroundJob;
 import com.eonmux.cadetcoder.jobs.JobRegistry;
+import com.eonmux.cadetcoder.testing.ManualTicker;
 
 import org.junit.After;
 import org.junit.Test;
@@ -31,12 +33,13 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class WhatIsRunningIsOnePlaceToLookTest {
 
-    private final ShellConsoleView console = new ShellConsoleView();
+    private final JobRegistry      jobs       = new JobRegistry(ManualTicker.standing());
+    private final BackgroundPanes  background = new BackgroundPanes(new WorkerRegistry(), jobs);
+    private final ShellConsoleView console    = new ShellConsoleView(background);
 
     @After
     public void stopEveryJob() {
-        JobRegistry.stopAll();
-        JobRegistry.clear();
+        jobs.stopAll();
     }
 
     @Test
@@ -100,11 +103,11 @@ public class WhatIsRunningIsOnePlaceToLookTest {
 
     @Test
     public void arunningJobIsListedAsOnePaneAndOneRow() throws Exception {
-        BackgroundJob job = JobRegistry.start("sleep 30", "a job to look at", null);
+        BackgroundJob job = jobs.start("sleep 30", "a job to look at", null);
 
-        assertThat(BackgroundPanes.all()).contains(BackgroundPane.job(job.id()));
+        assertThat(background.all()).contains(BackgroundPane.job(job.id()));
 
-        List<BackgroundPanes.Row> rows = BackgroundPanes.rows();
+        List<BackgroundPanes.Row> rows = background.rows();
         assertThat(rows).hasSize(1);
         BackgroundPanes.Row row = rows.get(0);
         assertThat(row.pane()).isEqualTo(BackgroundPane.job(job.id()));
@@ -122,7 +125,7 @@ public class WhatIsRunningIsOnePlaceToLookTest {
      */
     @Test
     public void ajobThatFailedSaysSoInTheWordsJobListUses() throws Exception {
-        BackgroundJob job = JobRegistry.start("sh -c 'exit 3'", null, null);
+        BackgroundJob job = jobs.start("sh -c 'exit 3'", null, null);
         job.awaitEnd(Duration.ofSeconds(20));
 
         assertThat(BackgroundPanes.state(job)).isEqualTo("exit 3");
@@ -139,7 +142,7 @@ public class WhatIsRunningIsOnePlaceToLookTest {
 
     @Test
     public void nothingRunningIsAnAnswerRatherThanAnEmptyPane() {
-        assertThat(BackgroundPanes.all()).isEmpty();
-        assertThat(BackgroundPanes.rows()).isEmpty();
+        assertThat(background.all()).isEmpty();
+        assertThat(background.rows()).isEmpty();
     }
 }

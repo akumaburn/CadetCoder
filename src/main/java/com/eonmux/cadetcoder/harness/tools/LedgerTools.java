@@ -33,7 +33,7 @@ final class LedgerTools {
     /** The last few transitions, newest last. */
     static String tail(ToolSession session, ToolArgs args) {
         int     count   = args.integer("n", ToolCatalog.TAIL_SHOWN);
-        boolean withObs = args.flag("with_obs", false);
+        boolean withObs = args.flag("with_obs");
         if (count < 1) {
             throw new IllegalArgumentException("n has to be at least one transition");
         }
@@ -43,7 +43,7 @@ final class LedgerTools {
         }
         List<String> lines = new ArrayList<>(shown.size());
         for (Transition transition : shown) {
-            lines.add(line(transition, withObs));
+            lines.add(withObs ? lineWithObservation(transition) : line(transition));
         }
         return String.join(System.lineSeparator(), lines);
     }
@@ -62,7 +62,7 @@ final class LedgerTools {
         return full(session.ledger().get(index));
     }
 
-    private static String line(Transition transition, boolean withObs) {
+    private static String line(Transition transition) {
         StringBuilder out = new StringBuilder("#").append(transition.index())
                                                   .append(" ep=").append(transition.episode())
                                                   .append(" ").append(Json.canonical(transition.action()));
@@ -75,11 +75,12 @@ final class LedgerTools {
         if (said(transition.note())) {
             out.append(" note=").append(transition.note());
         }
-        if (withObs) {
-            out.append(System.lineSeparator()).append("    -> ")
-               .append(Compact.value(transition.obsAfter(), OBSERVATION_IN_TAIL));
-        }
         return out.toString();
+    }
+
+    private static String lineWithObservation(Transition transition) {
+        return line(transition) + System.lineSeparator() + "    -> "
+               + Compact.value(transition.obsAfter(), OBSERVATION_IN_TAIL);
     }
 
     private static String full(Transition transition) {
@@ -98,17 +99,23 @@ final class LedgerTools {
             out.append(System.lineSeparator()).append("  info:   ")
                .append(Compact.value(transition.info()));
         }
-        if (transition.modelHash() != null) {
-            out.append(System.lineSeparator()).append("  model:  ").append(transition.modelHash())
-               .append(" predicted ").append(Compact.value(transition.predicted()))
-               .append(transition.predictionHeld() != null && transition.predictionHeld()
-                       ? " and it held" : " and it did not hold");
-        }
+        out.append(prediction(transition));
         if (said(transition.note())) {
             out.append(System.lineSeparator()).append("  note:   ").append(transition.note());
         }
         out.append(System.lineSeparator()).append("  hash:   ").append(transition.hash());
         return out.toString();
+    }
+
+    /** The line saying what a model predicted for a transition, or nothing when none did. */
+    private static String prediction(Transition transition) {
+        if (transition.modelHash() == null) {
+            return "";
+        }
+        return System.lineSeparator() + "  model:  " + transition.modelHash()
+               + " predicted " + Compact.value(transition.predicted())
+               + (transition.predictionHeld() != null && transition.predictionHeld()
+                  ? " and it held" : " and it did not hold");
     }
 
     private static boolean said(String text) {

@@ -2,7 +2,6 @@ package com.eonmux.cadetcoder.harness.tools;
 
 import com.eonmux.cadetcoder.harness.plan.PlanAudit;
 
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -58,7 +57,7 @@ public final class Plans {
 
     /** Every plan's name. */
     public List<String> names() {
-        return new ArrayList<>(saved.keySet());
+        return List.copyOf(saved.keySet());
     }
 
     /** How many plans this run has found. */

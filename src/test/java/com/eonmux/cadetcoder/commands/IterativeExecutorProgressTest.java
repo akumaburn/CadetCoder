@@ -1,19 +1,16 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.ai.AIClient;
-import com.eonmux.cadetcoder.ai.AIManager;
-import com.eonmux.cadetcoder.ai.PromptData;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.test.StubbedProvider;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
-import java.lang.reflect.Constructor;
-import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -32,8 +29,7 @@ public class IterativeExecutorProgressTest {
 
     private TestOutputCapture outputCapture;
     private IterativeCommand  mockCommand;
-    private RepeatingAIClient client;
-    private Object            previousAiManagerInstance;
+    private StubbedProvider   model;
 
     @Before
     public void setUp() {
@@ -43,8 +39,7 @@ public class IterativeExecutorProgressTest {
     }
 
     @After
-    public void tearDown() throws Exception {
-        restoreAiManager();
+    public void tearDown() {
         System.clearProperty("cadet.interactive");
         outputCapture.restore();
     }
@@ -52,27 +47,26 @@ public class IterativeExecutorProgressTest {
     @Test
     public void aProviderThatKeepsRepeatingItselfEndsTheRunInsteadOfBeingAskedForever()
             throws Exception {
-        installRepeatingAiClient("I will look at the code and get back to you.");
         String[] args = neverCompletingCommand();
 
-        int exitCode = new IterativeExecutor().execute(mockCommand, args);
+        int exitCode = executorAnsweredWith("I will look at the code and get back to you.")
+                .execute(mockCommand, args);
 
         assertThat(exitCode).isEqualTo(1);
         assertThat(outputCapture.getAllOutput()).contains("Stopping:")
                                                 .contains("did not advance");
         // Bounded, and bounded tightly: a handful of turns, not thousands.
-        assertThat(client.prompts).hasSizeLessThan(12);
+        assertThat(prompts()).hasSizeLessThan(12);
     }
 
     @Test
     public void theNudgeIsAppendedToTheRequestOnceRepetitionIsSeen() throws Exception {
-        installRepeatingAiClient("the same answer every time");
         String[] args = neverCompletingCommand();
 
-        new IterativeExecutor().execute(mockCommand, args);
+        executorAnsweredWith("the same answer every time").execute(mockCommand, args);
 
         List<String> nudged = new ArrayList<>();
-        for (String prompt : client.prompts) {
+        for (String prompt : prompts()) {
             if (prompt.contains("repeated the one before it")) {
                 nudged.add(prompt);
             }
@@ -82,12 +76,11 @@ public class IterativeExecutorProgressTest {
 
     @Test
     public void theNudgeSitsAtTheVeryEndSoTheCachedPrefixSurvives() throws Exception {
-        installRepeatingAiClient("the same answer every time");
         String[] args = neverCompletingCommand();
 
-        new IterativeExecutor().execute(mockCommand, args);
+        executorAnsweredWith("the same answer every time").execute(mockCommand, args);
 
-        for (String prompt : client.prompts) {
+        for (String prompt : prompts()) {
             int at = prompt.indexOf("repeated the one before it");
             if (at < 0) {
                 continue;
@@ -110,12 +103,11 @@ public class IterativeExecutorProgressTest {
 
     @Test
     public void theNudgeIsNeverRecordedIntoTheConversationSoItCannotAccumulate() throws Exception {
-        installRepeatingAiClient("the same answer every time");
         String[] args = neverCompletingCommand();
 
-        new IterativeExecutor().execute(mockCommand, args);
+        executorAnsweredWith("the same answer every time").execute(mockCommand, args);
 
-        for (String prompt : client.prompts) {
+        for (String prompt : prompts()) {
             long occurrences = prompt.split("repeated the one before it", -1).length - 1;
             // If the nudge entered the transcript, every later turn would carry every earlier nudge,
             // the rendered history would stop matching what was actually sent, and the prompt would
@@ -133,62 +125,26 @@ public class IterativeExecutorProgressTest {
         when(mockCommand.getInitialPrompt(args)).thenReturn("Analyse the widget");
         when(mockCommand.getIterativeSystemPrompt()).thenReturn("You are analysing a widget.");
         when(mockCommand.executeStep(any(), any(), any()))
-                .thenAnswer(invocation -> new IterativeCommand.StepResult(
-                        false, "still working", new HashMap<>(), "Keep analysing the widget"));
+                .thenAnswer(invocation -> IterativeCommand.StepResult.continuing("still working", new HashMap<>(), "Keep analysing the widget"));
         return args;
     }
 
-    private void installRepeatingAiClient(String answer) throws Exception {
-        Field instanceField = AIManager.class.getDeclaredField("instance");
-        instanceField.setAccessible(true);
-        previousAiManagerInstance = instanceField.get(null);
-
-        Constructor<AIManager> constructor = AIManager.class.getDeclaredConstructor();
-        constructor.setAccessible(true);
-        AIManager manager = constructor.newInstance();
-
-        client = new RepeatingAIClient(answer);
-        setField(manager, "activeClient", client);
-        setField(manager, "initialized", Boolean.TRUE);
-        instanceField.set(null, manager);
+    /**
+     * An executor over services whose provider answers everything with the same sentence.
+     *
+     * @param answer what the provider says to every request
+     */
+    private IterativeExecutor executorAnsweredWith(String answer) {
+        model = StubbedProvider.answering(answer);
+        return new IterativeExecutor(TestServices.answeredBy(model).conversation());
     }
 
-    private void restoreAiManager() throws Exception {
-        Field instanceField = AIManager.class.getDeclaredField("instance");
-        instanceField.setAccessible(true);
-        instanceField.set(null, previousAiManagerInstance);
-    }
-
-    private static void setField(Object target, String name, Object value) throws Exception {
-        Field field = AIManager.class.getDeclaredField(name);
-        field.setAccessible(true);
-        field.set(target, value);
-    }
-
-    /** A provider that answers everything with the same sentence, and remembers what it was asked. */
-    private static final class RepeatingAIClient implements AIClient {
-
-        private final String       answer;
-        private final List<String> prompts = new ArrayList<>();
-
-        private RepeatingAIClient(String answer) {
-            this.answer = answer;
+    /** @return the user prompt of every request the provider was asked, in order */
+    private List<String> prompts() {
+        List<String> prompts = new ArrayList<>();
+        for (PromptData asked : model.asked()) {
+            prompts.add(asked.getUserPrompt());
         }
-
-        @Override
-        public String complete(PromptData promptData, Map<String, Object> parameters) {
-            prompts.add(promptData.getUserPrompt());
-            return answer;
-        }
-
-        @Override
-        public boolean isAvailable() {
-            return true;
-        }
-
-        @Override
-        public String getModelName() {
-            return "stub/repeating";
-        }
+        return prompts;
     }
 }

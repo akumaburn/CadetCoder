@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.test.ProjectFolder;
 import com.eonmux.cadetcoder.test.StubbedProvider;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
@@ -53,13 +54,13 @@ public class AmultieditInWordsShowsTheModelTheFileTest {
         context.put("filePath", file.toString());
         context.put("args", args);
 
-        try (StubbedProvider model = StubbedProvider.answering(
-                "EDIT_START\nOLD: hello there\nNEW: HELLO THERE\nREPLACE_ALL: false\nEDIT_END")) {
-            new MultiEditCommand().executeStep(args, context, null);
+        StubbedProvider  model     = StubbedProvider.answering(
+                "EDIT_START\nOLD: hello there\nNEW: HELLO THERE\nREPLACE_ALL: false\nEDIT_END");
+        MultiEditCommand multiedit = TestServices.answeredBy(model).command(MultiEditCommand.class);
+        multiedit.executeStep(args, context, null);
 
-            assertThat(model.lastUserPrompt())
-                    .contains("make the greeting louder")
-                    .contains("class Greeting { String text = \"hello there\"; }");
-        }
+        assertThat(model.lastUserPrompt())
+                .contains("make the greeting louder")
+                .contains("class Greeting { String text = \"hello there\"; }");
     }
 }

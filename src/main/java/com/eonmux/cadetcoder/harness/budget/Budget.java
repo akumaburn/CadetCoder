@@ -1,5 +1,8 @@
 package com.eonmux.cadetcoder.harness.budget;
 
+import com.eonmux.cadetcoder.util.Ticker;
+
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -28,9 +31,9 @@ public final class Budget {
     /** How many deliberations back {@link #plateau()} looks by default. */
     public static final int PLATEAU_WINDOW = 4;
 
-    private static final long NANOS_PER_MILLI = 1_000_000L;
-
     private final BudgetLimits   limits;
+    private final Clock          clock;
+    private final Ticker         ticker;
     private final long           startedNanos;
     private final List<Progress> history = new ArrayList<>();
 
@@ -42,13 +45,33 @@ public final class Budget {
     private int  deliberations;
     private int  surprises;
 
-    public Budget(BudgetLimits limits) {
+    /**
+     * Starts the clock on an allowance.
+     *
+     * @param limits what the run may spend
+     * @param clock  when the run's records say things happened
+     * @param ticker what the time allowance is measured on
+     */
+    public Budget(BudgetLimits limits, Clock clock, Ticker ticker) {
         this.limits       = limits;
-        this.startedNanos = System.nanoTime();
+        this.clock        = clock;
+        this.ticker       = ticker;
+        this.startedNanos = ticker.nanos();
     }
 
+    /** What the run may spend. */
     public BudgetLimits limits() {
         return limits;
+    }
+
+    /**
+     * When the run's records say things happened. The time allowance is not measured on it: a
+     * clock can be set forward or back, and the allowance is a duration.
+     *
+     * @return the clock
+     */
+    public Clock clock() {
+        return clock;
     }
 
     /**
@@ -197,7 +220,7 @@ public final class Budget {
     }
 
     private long elapsedMillis() {
-        return (System.nanoTime() - startedNanos) / NANOS_PER_MILLI;
+        return ticker.since(startedNanos).toMillis();
     }
 
     private static String part(long used, long allowance) {

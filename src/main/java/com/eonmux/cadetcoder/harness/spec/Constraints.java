@@ -25,6 +25,22 @@ import java.util.regex.Pattern;
  */
 final class Constraints {
 
+    /** An order a value can be required to stand in to a bound, and how it is written. */
+    private enum Bound {
+        ABOVE(">", sign -> sign > 0),
+        AT_LEAST(">=", sign -> sign >= 0),
+        BELOW("<", sign -> sign < 0),
+        AT_MOST("<=", sign -> sign <= 0);
+
+        private final String       symbol;
+        private final IntPredicate accepts;
+
+        Bound(String symbol, IntPredicate accepts) {
+            this.symbol  = symbol;
+            this.accepts = accepts;
+        }
+    }
+
     private Constraints() {
     }
 
@@ -41,19 +57,19 @@ final class Constraints {
     }
 
     static Constraint gt(String path, Object bound, String name) {
-        return comparison(path, bound, ">", name, sign -> sign > 0);
+        return comparison(path, Bound.ABOVE, bound, name);
     }
 
     static Constraint ge(String path, Object bound, String name) {
-        return comparison(path, bound, ">=", name, sign -> sign >= 0);
+        return comparison(path, Bound.AT_LEAST, bound, name);
     }
 
     static Constraint lt(String path, Object bound, String name) {
-        return comparison(path, bound, "<", name, sign -> sign < 0);
+        return comparison(path, Bound.BELOW, bound, name);
     }
 
     static Constraint le(String path, Object bound, String name) {
-        return comparison(path, bound, "<=", name, sign -> sign <= 0);
+        return comparison(path, Bound.AT_MOST, bound, name);
     }
 
     static Constraint contains(String path, Object needle, String name) {
@@ -88,14 +104,13 @@ final class Constraints {
      * <p>Coercing text to a number would let a model state {@code tree.files > 12} about a field
      * that turned into an error message and still be told it was right.</p>
      */
-    private static Constraint comparison(String path, Object bound, String symbol, String name,
-                                         IntPredicate accept) {
-        return of(name, path, path + " " + symbol + " " + Json.canonical(bound),
+    private static Constraint comparison(String path, Bound order, Object bound, String name) {
+        return of(name, path, path + " " + order.symbol + " " + Json.canonical(bound),
                   observation -> resolves(observation, path)
                                  && Json.at(observation, path) instanceof Number value
                                  && bound instanceof Number limit
-                                 && accept.test(Double.compare(value.doubleValue(),
-                                                               limit.doubleValue())));
+                                 && order.accepts.test(Double.compare(value.doubleValue(),
+                                                                      limit.doubleValue())));
     }
 
     private static Constraint of(String name, String path, String description,

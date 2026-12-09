@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.security;
 
+import com.eonmux.cadetcoder.config.Configuration;
 import org.junit.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -27,15 +28,15 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class CredentialFileDenylistTest {
 
-    private final SecurityValidator validator = new SecurityValidator();
+    private final SecurityValidator validator = new SecurityValidator(new Configuration().getSecurity());
 
-    private void refuses(String path) {
+    private void assertRefused(String path) {
         assertThat(validator.isSensitiveCredentialFile(path))
                 .as("%s holds credentials and must never be read or echoed", path)
                 .isTrue();
     }
 
-    private void allows(String path) {
+    private void assertAllowed(String path) {
         assertThat(validator.isSensitiveCredentialFile(path))
                 .as("%s is ordinary project content and must stay readable", path)
                 .isFalse();
@@ -43,26 +44,26 @@ public class CredentialFileDenylistTest {
 
     @Test
     public void cadetsOwnStoredTokensAreRefused() {
-        refuses("/home/someone/.cadet/copilot-auth.json");
-        refuses("/home/someone/.cadet/config.json");
+        assertRefused("/home/someone/.cadet/copilot-auth.json");
+        assertRefused("/home/someone/.cadet/config.json");
     }
 
     @Test
     public void wellKnownCredentialFilesAreRefused() {
-        refuses("/home/someone/.git-credentials");
-        refuses("/home/someone/.pgpass");
-        refuses("/home/someone/.netrc");
-        refuses("/home/someone/.aws/credentials");
-        refuses("/home/someone/certs/server.pem");
+        assertRefused("/home/someone/.git-credentials");
+        assertRefused("/home/someone/.pgpass");
+        assertRefused("/home/someone/.netrc");
+        assertRefused("/home/someone/.aws/credentials");
+        assertRefused("/home/someone/certs/server.pem");
     }
 
     /** The rule ReadCommand kept to itself. */
     @Test
     public void anythingUnderAKeyDirectoryIsRefused() {
-        refuses("/home/someone/.ssh/id_rsa");
-        refuses("/home/someone/.ssh/id_rsa_backup");
-        refuses("/home/someone/.ssh/config");
-        refuses("/home/someone/.gnupg/secring.gpg");
+        assertRefused("/home/someone/.ssh/id_rsa");
+        assertRefused("/home/someone/.ssh/id_rsa_backup");
+        assertRefused("/home/someone/.ssh/config");
+        assertRefused("/home/someone/.gnupg/secring.gpg");
     }
 
     @Test
@@ -80,10 +81,10 @@ public class CredentialFileDenylistTest {
     /** Where a project actually keeps its API keys and database passwords. */
     @Test
     public void environmentFilesAreRefused() {
-        refuses("/home/someone/project/.env");
-        refuses("/home/someone/project/.env.local");
-        refuses("/home/someone/project/.env.production");
-        refuses("/home/someone/project/deploy/prod.env");
+        assertRefused("/home/someone/project/.env");
+        assertRefused("/home/someone/project/.env.local");
+        assertRefused("/home/someone/project/.env.production");
+        assertRefused("/home/someone/project/deploy/prod.env");
     }
 
     /**
@@ -94,20 +95,20 @@ public class CredentialFileDenylistTest {
      */
     @Test
     public void anEnvironmentTemplateIsStillReadable() {
-        allows("/home/someone/project/.env.example");
-        allows("/home/someone/project/.env.sample");
-        allows("/home/someone/project/.env.template");
-        allows("/home/someone/project/.env.dist");
+        assertAllowed("/home/someone/project/.env.example");
+        assertAllowed("/home/someone/project/.env.sample");
+        assertAllowed("/home/someone/project/.env.template");
+        assertAllowed("/home/someone/project/.env.dist");
     }
 
     /** A private key is a private key whichever container it is encoded in. */
     @Test
     public void keyMaterialIsRefusedWhateverContainerItIsIn() {
-        refuses("/home/someone/project/certs/server.key");
-        refuses("/home/someone/project/certs/client.p12");
-        refuses("/home/someone/project/certs/client.pfx");
-        refuses("/home/someone/project/certs/app.keystore");
-        refuses("/home/someone/project/certs/app.jks");
+        assertRefused("/home/someone/project/certs/server.key");
+        assertRefused("/home/someone/project/certs/client.p12");
+        assertRefused("/home/someone/project/certs/client.pfx");
+        assertRefused("/home/someone/project/certs/app.keystore");
+        assertRefused("/home/someone/project/certs/app.jks");
     }
 
     @Test
@@ -125,13 +126,13 @@ public class CredentialFileDenylistTest {
 
     @Test
     public void ordinaryProjectFilesAreStillReadable() {
-        allows("/home/someone/project/src/main/java/Main.java");
-        allows("/home/someone/project/config.json");
-        allows("/home/someone/project/README.md");
-        allows("/home/someone/project/.cadet-notes/plan.md");
-        allows("/home/someone/project/.envrc");
-        allows("/home/someone/project/src/environment.ts");
-        allows("/home/someone/project/scripts/env");
+        assertAllowed("/home/someone/project/src/main/java/Main.java");
+        assertAllowed("/home/someone/project/config.json");
+        assertAllowed("/home/someone/project/README.md");
+        assertAllowed("/home/someone/project/.cadet-notes/plan.md");
+        assertAllowed("/home/someone/project/.envrc");
+        assertAllowed("/home/someone/project/src/environment.ts");
+        assertAllowed("/home/someone/project/scripts/env");
     }
 
     /**
@@ -142,7 +143,7 @@ public class CredentialFileDenylistTest {
      */
     @Test
     public void aDirectoryThatMerelyLooksLikeAKeyDirectoryIsNotRefused() {
-        allows("/home/someone/project/notssh/notes.txt");
-        allows("/home/someone/project/my.ssh.docs/readme.md");
+        assertAllowed("/home/someone/project/notssh/notes.txt");
+        assertAllowed("/home/someone/project/my.ssh.docs/readme.md");
     }
 }

@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.ai.CommandApproval;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 
@@ -40,11 +41,15 @@ public class AfileIsNotChangedFromMemoryTest {
     @Rule
     public TemporaryFolder folder = new ProjectFolder();
 
+    private TestServices      services;
+    private ReadBeforeEdit    reads;
     private TestOutputCapture output;
 
     @Before
     public void startWithNothingRead() {
-        ReadBeforeEdit.forgetEverything();
+        // New services have read nothing, and the commands they build record their reads here.
+        services = TestServices.create();
+        reads    = services.reads();
         // Approval is not the subject here. In auto mode it would be put to a model this test has
         // none of, and the edit would be declined for that reason instead of this one.
         System.setProperty(CommandApproval.PROPERTY, "manual");
@@ -53,9 +58,8 @@ public class AfileIsNotChangedFromMemoryTest {
     }
 
     @After
-    public void forgetWhatWasRead() {
+    public void putBackWhatWasChanged() {
         output.stopCapture();
-        ReadBeforeEdit.forgetEverything();
         System.clearProperty(CommandApproval.PROPERTY);
     }
 
@@ -63,7 +67,7 @@ public class AfileIsNotChangedFromMemoryTest {
     public void anUnreadFileIsRefused() throws IOException {
         Path file = fileHolding("the original text");
 
-        String reason = asAmodel(() -> ReadBeforeEdit.reasonNotToChange(file, "multiedit"));
+        String reason = asAmodel(() -> reads.reasonNotToChange(file, "multiedit"));
 
         assertThat(reason).isNotNull();
         assertThat(reason).contains(file.getFileName().toString());
@@ -76,9 +80,9 @@ public class AfileIsNotChangedFromMemoryTest {
     public void afileThatWasReadMayBeChanged() throws IOException {
         Path file = fileHolding("the original text");
 
-        ReadBeforeEdit.sawContents(file);
+        reads.sawContents(file);
 
-        assertThat(asAmodel(() -> ReadBeforeEdit.reasonNotToChange(file, "multiedit"))).isNull();
+        assertThat(asAmodel(() -> reads.reasonNotToChange(file, "multiedit"))).isNull();
     }
 
     /**
@@ -88,21 +92,21 @@ public class AfileIsNotChangedFromMemoryTest {
     @Test
     public void afileThisRunWroteCountsAsOneItHasRead() throws IOException {
         Path file = folder.getRoot().toPath().resolve("new.txt");
-        assertThat(asAmodel(() -> ReadBeforeEdit.reasonNotToChange(file, "write")))
+        assertThat(asAmodel(() -> reads.reasonNotToChange(file, "write")))
                 .as("there is nothing to have read yet")
                 .isNull();
 
         Files.writeString(file, "written by this run");
-        ReadBeforeEdit.sawContents(file);
+        reads.sawContents(file);
 
-        assertThat(asAmodel(() -> ReadBeforeEdit.reasonNotToChange(file, "multiedit"))).isNull();
+        assertThat(asAmodel(() -> reads.reasonNotToChange(file, "multiedit"))).isNull();
     }
 
     @Test
     public void afileThatDoesNotExistIsNotGated() {
         Path missing = folder.getRoot().toPath().resolve("not-there-yet.txt");
 
-        assertThat(asAmodel(() -> ReadBeforeEdit.reasonNotToChange(missing, "write"))).isNull();
+        assertThat(asAmodel(() -> reads.reasonNotToChange(missing, "write"))).isNull();
     }
 
     /**
@@ -113,17 +117,17 @@ public class AfileIsNotChangedFromMemoryTest {
     public void apersonAtAterminalIsNotHeldToIt() throws IOException {
         Path file = fileHolding("the original text");
 
-        assertThat(ReadBeforeEdit.reasonNotToChange(file, "multiedit")).isNull();
+        assertThat(reads.reasonNotToChange(file, "multiedit")).isNull();
     }
 
     @Test
     public void twoSpellingsOfOnePathAreOneFile() throws IOException {
         Path file = fileHolding("the original text");
 
-        ReadBeforeEdit.sawContents(file);
+        reads.sawContents(file);
         Path roundabout = file.getParent().resolve(".").resolve(file.getFileName());
 
-        assertThat(asAmodel(() -> ReadBeforeEdit.reasonNotToChange(roundabout, "multiedit")))
+        assertThat(asAmodel(() -> reads.reasonNotToChange(roundabout, "multiedit")))
                 .isNull();
     }
 
@@ -131,8 +135,9 @@ public class AfileIsNotChangedFromMemoryTest {
     @Test
     public void multieditRefusesAfileItHasNotRead() throws IOException {
         Path file = fileHolding("alpha\nbeta\ngamma\n");
+        MultiEditCommand multiedit = services.command(MultiEditCommand.class);
 
-        int exitCode = asAmodel(() -> new MultiEditCommand().execute(new String[] {
+        int exitCode = asAmodel(() -> multiedit.execute(new String[] {
                 file.toString(),
                 "EDIT_START\nOLD: beta\nNEW: delta\nREPLACE_ALL: false\nEDIT_END"}));
 
@@ -146,9 +151,10 @@ public class AfileIsNotChangedFromMemoryTest {
     @Test
     public void multieditAppliesToAfileItHasRead() throws IOException {
         Path file = fileHolding("alpha\nbeta\ngamma\n");
-        ReadBeforeEdit.sawContents(file);
+        reads.sawContents(file);
+        MultiEditCommand multiedit = services.command(MultiEditCommand.class);
 
-        int exitCode = asAmodel(() -> new MultiEditCommand().execute(new String[] {
+        int exitCode = asAmodel(() -> multiedit.execute(new String[] {
                 file.toString(),
                 "EDIT_START\nOLD: beta\nNEW: delta\nREPLACE_ALL: false\nEDIT_END"}));
 
@@ -161,7 +167,7 @@ public class AfileIsNotChangedFromMemoryTest {
     public void writeRefusesToOverwriteAfileItHasNotRead() throws IOException {
         Path file = fileHolding("the contents nobody looked at");
 
-        int exitCode = asAmodel(() -> new WriteCommand().execute(new String[] {
+        int exitCode = asAmodel(() -> services.command(WriteCommand.class).execute(new String[] {
                 file.toString(), "whatever the model imagined", "-f"}));
 
         assertThat(exitCode).isNotZero();
@@ -172,7 +178,7 @@ public class AfileIsNotChangedFromMemoryTest {
     public void writeStillCreatesAfileThatIsNotThere() {
         Path file = folder.getRoot().toPath().resolve("brand-new.txt");
 
-        int exitCode = asAmodel(() -> new WriteCommand().execute(new String[] {
+        int exitCode = asAmodel(() -> services.command(WriteCommand.class).execute(new String[] {
                 file.toString(), "the first thing written here"}));
 
         assertThat(exitCode).isZero();
@@ -185,7 +191,8 @@ public class AfileIsNotChangedFromMemoryTest {
         String diff = "--- a/" + file + "\n+++ b/" + file + "\n@@ -1,3 +1,3 @@\n"
                       + " alpha\n-beta\n+delta\n gamma\n";
 
-        int exitCode = asAmodel(() -> new PatchCommand().execute(new String[] {diff}));
+        int exitCode = asAmodel(() -> services.command(PatchCommand.class)
+                                              .execute(new String[] {diff}));
 
         assertThat(exitCode).isNotZero();
         assertThat(Files.readString(file)).isEqualTo("alpha\nbeta\ngamma\n");
@@ -200,7 +207,8 @@ public class AfileIsNotChangedFromMemoryTest {
         Path file = folder.getRoot().toPath().resolve("added.txt");
         String diff = "--- /dev/null\n+++ b/" + file + "\n@@ -0,0 +1,1 @@\n+the first line\n";
 
-        int exitCode = asAmodel(() -> new PatchCommand().execute(new String[] {diff}));
+        int exitCode = asAmodel(() -> services.command(PatchCommand.class)
+                                              .execute(new String[] {diff}));
 
         assertThat(exitCode).isZero();
         assertThat(file).exists();
@@ -211,9 +219,10 @@ public class AfileIsNotChangedFromMemoryTest {
     public void readingAfileEarnsTheRightToChangeIt() throws IOException {
         Path file = fileHolding("alpha\nbeta\n");
 
-        assertThat(new ReadCommand().execute(new String[] {file.toString()})).isZero();
+        assertThat(services.command(ReadCommand.class).execute(new String[] {file.toString()}))
+                .isZero();
 
-        assertThat(asAmodel(() -> ReadBeforeEdit.reasonNotToChange(file, "multiedit"))).isNull();
+        assertThat(asAmodel(() -> reads.reasonNotToChange(file, "multiedit"))).isNull();
     }
 
     /** @return a file in the temporary folder holding this text */

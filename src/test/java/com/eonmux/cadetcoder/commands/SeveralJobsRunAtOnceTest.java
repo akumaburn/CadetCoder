@@ -1,25 +1,25 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.ai.AIManager;
 import com.eonmux.cadetcoder.ai.CommandApproval;
-import com.eonmux.cadetcoder.ai.PromptData;
+import com.eonmux.cadetcoder.ai.RecentRequests;
+import com.eonmux.cadetcoder.ai.SafetyCheck;
 import com.eonmux.cadetcoder.jobs.BackgroundJob;
 import com.eonmux.cadetcoder.jobs.JobNotice;
 import com.eonmux.cadetcoder.jobs.JobRegistry;
+import com.eonmux.cadetcoder.security.Safeguards;
+import com.eonmux.cadetcoder.test.StubbedProvider;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.Await;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.MockedStatic;
 
 import java.io.File;
 import java.time.Duration;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * Several background jobs are started, tracked and waited on together.
@@ -37,17 +37,17 @@ class SeveralJobsRunAtOnceTest {
 
     private static final File HERE = new File(System.getProperty("user.dir"));
 
-    private TestOutputCapture       output;
-    private MockedStatic<AIManager> managers;
+    /** The safety check's model, which lets every command here run. */
+    private final StubbedProvider model      = StubbedProvider.answering("ALLOW: it only sleeps.");
+    private final TestServices    services   = TestServices.answeredBy(model);
+    private final Safeguards      safeguards = services.services().safeguards();
+    private final ManualTicker    ticker     = ManualTicker.standing();
+    private final JobRegistry     jobs       = new JobRegistry(ticker);
+    private TestOutputCapture     output;
 
     @BeforeEach
     void setUp() throws Exception {
-        JobRegistry.clear();
         System.setProperty(CommandApproval.PROPERTY, "auto");
-        AIManager model = mock(AIManager.class);
-        when(model.completeUnrecorded(any(PromptData.class))).thenReturn("ALLOW: it only sleeps.");
-        managers = mockStatic(AIManager.class);
-        managers.when(AIManager::getInstance).thenReturn(model);
         output = new TestOutputCapture();
         output.startCapture();
     }
@@ -55,14 +55,18 @@ class SeveralJobsRunAtOnceTest {
     @AfterEach
     void tearDown() {
         output.stopCapture();
-        managers.close();
         System.clearProperty(CommandApproval.PROPERTY);
-        JobRegistry.stopAll();
-        JobRegistry.clear();
+        jobs.stopAll();
     }
 
-    private static int run(String rawLine) {
-        return new JobCommand().execute(JobCommand.argvFor(rawLine, null).toArray(new String[0]));
+    private JobCommand jobCommand() {
+        return new JobCommand(safeguards, new SafetyCheck(
+                services.completions(),
+                new SafetyCheck.Evidence(safeguards.rules(), RecentRequests.NONE)), jobs, ticker);
+    }
+
+    private int run(String rawLine) {
+        return jobCommand().execute(JobCommand.argvFor(rawLine, null).toArray(new String[0]));
     }
 
     @Test
@@ -70,8 +74,8 @@ class SeveralJobsRunAtOnceTest {
         int exit = run("start\n-d \"cap 60\" sleep 30\n-d \"cap 120\" sleep 30\n");
 
         assertThat(exit).isZero();
-        assertThat(JobRegistry.running()).extracting(BackgroundJob::description)
-                                         .containsExactly("cap 60", "cap 120");
+        assertThat(jobs.running()).extracting(BackgroundJob::description)
+                                  .containsExactly("cap 60", "cap 120");
         assertThat(output.getAllOutput()).contains("j1").contains("j2");
     }
 
@@ -86,7 +90,7 @@ class SeveralJobsRunAtOnceTest {
     void acommandOnOneLineIsStillOneJob() {
         assertThat(run("start -d \"the suite\" sleep 30")).isZero();
 
-        assertThat(JobRegistry.running()).hasSize(1);
+        assertThat(jobs.running()).hasSize(1);
     }
 
     @Test
@@ -99,16 +103,16 @@ class SeveralJobsRunAtOnceTest {
         int exit = run(lines.toString());
 
         assertThat(exit).isNotZero();
-        assertThat(JobRegistry.running()).hasSize(JobRegistry.MAX_RUNNING);
+        assertThat(jobs.running()).hasSize(JobRegistry.MAX_RUNNING);
         assertThat(output.getAllOutput()).contains(JobRegistry.MAX_RUNNING + " background jobs");
     }
 
     @Test
     void waitingForAllReturnsOnlyWhenEveryOneHasEnded() throws Exception {
-        BackgroundJob quick = JobRegistry.start("sleep 0.2", null, HERE);
-        BackgroundJob slow  = JobRegistry.start("sleep 1.5", null, HERE);
+        BackgroundJob quick = jobs.start("sleep 0.2", null, HERE);
+        BackgroundJob slow  = jobs.start("sleep 1.5", null, HERE);
 
-        int exit = new JobCommand().execute(new String[] {"wait", "--all", quick.id(), slow.id()});
+        int exit = jobCommand().execute(new String[] {"wait", "--all", quick.id(), slow.id()});
 
         assertThat(exit).isZero();
         assertThat(quick.isDone()).isTrue();
@@ -117,11 +121,11 @@ class SeveralJobsRunAtOnceTest {
 
     @Test
     void waitingForAnyNamesWhatEndedAndWhatIsStillRunning() throws Exception {
-        BackgroundJob quick = JobRegistry.start("sleep 0.1", null, HERE);
-        BackgroundJob slow  = JobRegistry.start("sleep 30", null, HERE);
+        BackgroundJob quick = jobs.start("sleep 0.1", null, HERE);
+        BackgroundJob slow  = jobs.start("sleep 30", null, HERE);
         quick.awaitEnd(Duration.ofSeconds(10));
 
-        new JobCommand().execute(new String[] {"wait", quick.id(), slow.id()});
+        jobCommand().execute(new String[] {"wait", quick.id(), slow.id()});
 
         assertThat(output.getAllOutput())
                 .contains(quick.id() + " has finished")
@@ -130,10 +134,10 @@ class SeveralJobsRunAtOnceTest {
 
     @Test
     void everyPromptListsTheJobsStillRunning() throws Exception {
-        JobRegistry.start("sleep 30", "cap 60", HERE);
-        JobRegistry.start("sleep 30", "cap 120", HERE);
+        jobs.start("sleep 30", "cap 60", HERE);
+        jobs.start("sleep 30", "cap 120", HERE);
 
-        String status = JobNotice.stillRunning();
+        String status = JobNotice.stillRunning(jobs);
 
         assertThat(status).contains("j1").contains("cap 60").contains("j2").contains("cap 120");
         assertThat(status).contains(String.valueOf(JobRegistry.MAX_RUNNING));
@@ -142,26 +146,24 @@ class SeveralJobsRunAtOnceTest {
     @Test
     void jobsAreListedInTheOrderTheyStarted() throws Exception {
         for (int i = 0; i < JobRegistry.MAX_RUNNING; i++) {
-            JobRegistry.start("sleep 30", null, HERE);
+            jobs.start("sleep 30", null, HERE);
         }
 
-        assertThat(JobRegistry.all()).extracting(BackgroundJob::id)
-                                     .containsExactly("j1", "j2", "j3", "j4",
-                                                      "j5", "j6", "j7", "j8");
+        assertThat(jobs.all()).extracting(BackgroundJob::id)
+                              .containsExactly("j1", "j2", "j3", "j4",
+                                               "j5", "j6", "j7", "j8");
     }
 
     @Test
     void nothingIsListedWhenNothingIsRunning() {
-        assertThat(JobNotice.stillRunning()).isEmpty();
+        assertThat(JobNotice.stillRunning(jobs)).isEmpty();
     }
 
     @Test
     void theLatestLineOfAjobIsQuotedWhole() throws Exception {
         String        line = "x".repeat(500);
-        BackgroundJob job  = JobRegistry.start("echo " + line + "; sleep 30", null, HERE);
-        for (int i = 0; i < 250 && job.output().produced() < 1; i++) {
-            Thread.sleep(20);
-        }
+        BackgroundJob job  = jobs.start("echo " + line + "; sleep 30", null, HERE);
+        Await.until("the job's line to be read", () -> job.output().produced() >= 1);
 
         assertThat(JobCommand.progress(job)).endsWith(line).doesNotContain("...");
     }

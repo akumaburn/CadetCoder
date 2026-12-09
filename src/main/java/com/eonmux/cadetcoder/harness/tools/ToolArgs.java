@@ -113,15 +113,14 @@ public final class ToolArgs {
     }
 
     /**
-     * A flag, or what the tool chose when the call left it out.
+     * A flag, which is off when the call left it out.
      *
-     * @param name     which argument
-     * @param fallback what the tool does without it
-     * @return the flag, or the fallback
+     * @param name which argument
+     * @return the flag, or {@code false} without it
      */
-    public boolean flag(String name, boolean fallback) {
+    public boolean flag(String name) {
         if (!has(name)) {
-            return fallback;
+            return false;
         }
         Object value = value(name);
         if (value instanceof Boolean flag) {

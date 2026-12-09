@@ -1,24 +1,19 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.InterruptSignal;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
+import com.eonmux.cadetcoder.util.InterruptSignal;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.mockito.MockedStatic;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * A batch that stopped says which of the two things stopped it.
@@ -67,13 +62,7 @@ class AsummarySaysWhichLimitStoppedItTest {
     }
 
     private int multiread(String... args) {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            ConfigManager manager = mock(ConfigManager.class);
-            when(manager.getConfig()).thenReturn(new Configuration());
-            configMock.when(ConfigManager::getInstance).thenReturn(manager);
-
-            return new MultiReadCommand().execute(args);
-        }
+        return TestServices.create().command(MultiReadCommand.class).execute(args);
     }
 
     @Test

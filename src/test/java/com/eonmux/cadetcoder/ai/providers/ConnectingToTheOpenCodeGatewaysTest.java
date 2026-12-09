@@ -1,12 +1,15 @@
 package com.eonmux.cadetcoder.ai.providers;
 
+import com.eonmux.cadetcoder.net.AuthScheme;
 import com.eonmux.cadetcoder.net.GoogleGenerativeAIBackend;
-import com.eonmux.cadetcoder.session.SessionManager;
+import com.eonmux.cadetcoder.testing.TestClock;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Test;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.Map;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -27,7 +30,15 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class ConnectingToTheOpenCodeGatewaysTest {
 
-    private final ProviderRegistry registry = ProviderRegistry.getInstance();
+    private final ProviderRegistry registry = new ProviderRegistry();
+
+    /** The id of the session the run's services opened, which the headers name. */
+    private final Supplier<String> session = TestServices.create().conversationSession().sessionId();
+
+    /** The registered connector, in the run's session as the program puts it before a request. */
+    private ProviderConnector connector(String id) {
+        return registry.get(id).inSession(session).onClock(TestClock.standing());
+    }
 
     @Test
     public void theyPointAtTheInferenceHostRatherThanTheRetiredZenPaths() {
@@ -39,17 +50,17 @@ public class ConnectingToTheOpenCodeGatewaysTest {
 
     @Test
     public void mostModelsAreCalledOnTheChatCompletionsEndpoint() {
-        assertThat(registry.get("opencode-go").createBackend(
+        assertThat(connector("opencode-go").createBackend(
                 "deepseek-v4.1-flash", "key", Map.of()))
                 .isInstanceOf(com.eonmux.cadetcoder.net.OpenAICompatibleBackend.class);
-        assertThat(registry.get("opencode").createBackend(
+        assertThat(connector("opencode").createBackend(
                 "glm-5.3", "key", Map.of()))
                 .isInstanceOf(com.eonmux.cadetcoder.net.OpenAICompatibleBackend.class);
     }
 
     @Test
     public void aClaudeModelIsCalledOnTheAnthropicEndpoint() {
-        ProviderConnector go = registry.get("opencode-go");
+        ProviderConnector go = connector("opencode-go");
 
         assertThat(go.createBackend("claude-haiku-5-5", "key", Map.of()))
                 .isInstanceOf(com.eonmux.cadetcoder.net.AnthropicBackend.class);
@@ -59,7 +70,7 @@ public class ConnectingToTheOpenCodeGatewaysTest {
 
     @Test
     public void aGeminiModelIsCalledOnTheGoogleEndpoint() {
-        ProviderConnector go = registry.get("opencode-go");
+        ProviderConnector go = connector("opencode-go");
 
         assertThat(go.createBackend("gemini-4-argon", "key", Map.of()))
                 .isInstanceOf(GoogleGenerativeAIBackend.class);
@@ -79,7 +90,7 @@ public class ConnectingToTheOpenCodeGatewaysTest {
                                           "minimax-m2.1-free", "minimax-m2.5-free", "minimax-m2.7",
                                           "minimax-m3", "minimax-m3-free"}) {
             assertThat(OpencodeGatewayWire.isAnthropic(model)).as(model).isTrue();
-            assertThat(registry.get("opencode-go").createBackend(model, "key", Map.of()))
+            assertThat(connector("opencode-go").createBackend(model, "key", Map.of()))
                     .as(model).isInstanceOf(com.eonmux.cadetcoder.net.AnthropicBackend.class);
         }
     }
@@ -110,13 +121,13 @@ public class ConnectingToTheOpenCodeGatewaysTest {
     public void theSessionIdentificationAndTheBearerSchemeReachTheGoogleBackend()
             throws Exception {
         GoogleGenerativeAIBackend backend = (GoogleGenerativeAIBackend)
-                registry.get("opencode-go").createBackend("gemini-4-argon", "key", Map.of());
+                connector("opencode-go").createBackend("gemini-4-argon", "key", Map.of());
 
         @SuppressWarnings ("unchecked")
         Map<String, String> headers = (Map<String, String>) fieldOf(backend, "extraHeaders");
         assertThat(headers.get("x-opencode-session"))
                 .as("the conversation id, which the gateway routes and caches by")
-                .isEqualTo(SessionManager.getInstance().getCurrentSessionId());
+                .isEqualTo(session.get());
         assertThat(headers.get("x-opencode-client")).isEqualTo("cadet");
         assertThat(fieldOf(backend, "authScheme")).isEqualTo(AuthScheme.BEARER);
     }
@@ -126,11 +137,11 @@ public class ConnectingToTheOpenCodeGatewaysTest {
             throws Exception {
         com.eonmux.cadetcoder.net.AnthropicBackend backend =
                 (com.eonmux.cadetcoder.net.AnthropicBackend)
-                        registry.get("opencode-go")
+                        connector("opencode-go")
                                 .createBackend("claude-haiku-5-5", "key", Map.of());
 
         assertThat(((Map<String, String>) fieldOf(backend, "extraHeaders")).get("x-opencode-session"))
-                .isEqualTo(SessionManager.getInstance().getCurrentSessionId());
+                .isEqualTo(session.get());
         assertThat(fieldOf(backend, "authScheme")).isEqualTo(AuthScheme.BEARER);
     }
 
@@ -138,7 +149,8 @@ public class ConnectingToTheOpenCodeGatewaysTest {
     public void theAnthropicConnectorKeepsItsOwnSchemeAndSendsNoSessionHeaders() {
         com.eonmux.cadetcoder.net.AnthropicBackend backend =
                 (com.eonmux.cadetcoder.net.AnthropicBackend)
-                        registry.get("anthropic").createBackend("claude-sonnet-4", "key", Map.of());
+                        registry.get("anthropic").onClock(TestClock.standing())
+                                .createBackend("claude-sonnet-4", "key", Map.of());
 
         assertThat(registry.get("anthropic").getSessionHeaderNames()).isEmpty();
         assertThat(registry.get("anthropic").getAuthScheme()).isEqualTo(AuthScheme.X_API_KEY);
@@ -148,7 +160,7 @@ public class ConnectingToTheOpenCodeGatewaysTest {
 
     @Test
     public void anExplicitBaseUrlOptionOverridesEverything() throws Exception {
-        ProviderConnector go = registry.get("opencode-go");
+        ProviderConnector go = connector("opencode-go");
         com.eonmux.cadetcoder.net.LLMBackend backend = go.createBackend("claude-haiku-5-5", "key",
                 Map.of("baseURL", "https://proxy.example/internal"));
 

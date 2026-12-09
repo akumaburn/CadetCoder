@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.ai.parsing.AIAction;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -16,28 +17,28 @@ class EveryJobOfAnActionIsScreenedTest {
 
     @Test
     void everyLineIsShownToTheScreen() {
-        ChatCommand.AIAction action = new ChatCommand.AIAction(
+        AIAction action = new AIAction(
                 "job",
                 JobCommand.argvFor("start\nsleep 1\n-d \"the other\" rm -rf /", null)
                           .toArray(new String[0]),
                 "two jobs");
 
-        assertThat(ActionRun.shellCommandsIn(action)).containsExactly("sleep 1", "rm -rf /");
+        assertThat(ActionShellScreen.shellCommandsIn(action)).containsExactly("sleep 1", "rm -rf /");
     }
 
     @Test
     void abashActionIsOneCommand() {
-        ChatCommand.AIAction action =
-                new ChatCommand.AIAction("bash", new String[] {"ls -la"}, "look");
+        AIAction action =
+                new AIAction("bash", new String[] {"ls -la"}, "look");
 
-        assertThat(ActionRun.shellCommandsIn(action)).containsExactly("ls -la");
+        assertThat(ActionShellScreen.shellCommandsIn(action)).containsExactly("ls -la");
     }
 
     @Test
     void anActionThatRunsNothingHasNothingToScreen() {
-        ChatCommand.AIAction action =
-                new ChatCommand.AIAction("job", new String[] {"list"}, "look");
+        AIAction action =
+                new AIAction("job", new String[] {"list"}, "look");
 
-        assertThat(ActionRun.shellCommandsIn(action)).isEmpty();
+        assertThat(ActionShellScreen.shellCommandsIn(action)).isEmpty();
     }
 }

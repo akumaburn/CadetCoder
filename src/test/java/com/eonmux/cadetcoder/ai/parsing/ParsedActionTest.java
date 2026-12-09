@@ -1,6 +1,5 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
-import com.eonmux.cadetcoder.commands.ChatCommand;
 import org.junit.Test;
 
 import java.util.LinkedHashMap;
@@ -19,8 +18,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class ParsedActionTest {
 
     /** Reads the package-private {@code arguments} array from a legacy AIAction via reflection. */
-    private String[] argsOf(ChatCommand.AIAction action) throws Exception {
-        java.lang.reflect.Field f = ChatCommand.AIAction.class.getDeclaredField("arguments");
+    private String[] argsOf(AIAction action) throws Exception {
+        java.lang.reflect.Field f = AIAction.class.getDeclaredField("arguments");
         f.setAccessible(true);
         return (String[]) f.get(action);
     }

@@ -1,7 +1,5 @@
 package com.eonmux.cadetcoder.ui;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
 
 /**
  * Whether this run may stop and ask the person at the terminal a question.
@@ -161,13 +159,6 @@ public final class InteractivePrompts {
         if (override != null && !override.isBlank()) {
             return Boolean.parseBoolean(override.trim());
         }
-        try {
-            Configuration.UiConfig ui = ConfigManager.getInstance().getConfig().getUi();
-            return ui == null || ui.isInteractivePrompts();
-        } catch (RuntimeException unreadable) {
-            // A missing or half-initialised configuration must not decide policy by crashing, and
-            // the safe answer is to keep asking rather than to act unattended.
-            return true;
-        }
+        return ConfiguredUi.section().isInteractivePrompts();
     }
 }

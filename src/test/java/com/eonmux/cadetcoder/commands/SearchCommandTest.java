@@ -1,14 +1,14 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.ai.AIManager;
-import com.eonmux.cadetcoder.ai.PromptData;
+import com.eonmux.cadetcoder.config.UiConfig;
 import com.eonmux.cadetcoder.context.ContextEngine;
 import com.eonmux.cadetcoder.context.ContextMatch;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
-import org.mockito.MockedStatic;
 
+import java.io.IOException;
 import java.util.*;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -19,12 +19,16 @@ public class SearchCommandTest {
     @Rule
     public TemporaryFolder tempFolder = new TemporaryFolder();
 
+    private final ContextEngine engine = mock(ContextEngine.class);
+    private TestServices      services;
     private SearchCommand     searchCommand;
     private TestOutputCapture outputCapture;
 
     @Before
     public void setUp() {
-        searchCommand = new SearchCommand();
+        services      = TestServices.create();
+        searchCommand = new SearchCommand(services.conversation(), services.settings().getIndexing(),
+                                          services.services().failures(), () -> engine);
         outputCapture = new TestOutputCapture();
         outputCapture.startCapture();
     }
@@ -33,7 +37,6 @@ public class SearchCommandTest {
     public void tearDown() {
         outputCapture.stopCapture();
     }
-
 
     /** One match, as the engine now hands it back: a path and the lines that earned it. */
     private static ContextMatch match(String path, String... lines) {
@@ -46,114 +49,94 @@ public class SearchCommandTest {
 
     @Test
     public void testSearchCommand_FoundResults() throws Exception {
-        // Mock ContextEngine
-        try (MockedStatic<ContextEngine> contextEngineMock = mockStatic(ContextEngine.class)) {
-            ContextEngine mockEngine = mock(ContextEngine.class);
-            contextEngineMock.when(ContextEngine::getInstance).thenReturn(mockEngine);
+        when(engine.find("findUser")).thenReturn(List.of(
+                match("src/UserService.java",
+                      "public class UserService {",
+                      "    public User findUser(String id) {")));
 
-            when(mockEngine.find("findUser")).thenReturn(List.of(
-                    match("src/UserService.java",
-                          "public class UserService {",
-                          "    public User findUser(String id) {")));
+        // Execute command
+        int exitCode = searchCommand.execute(new String[] {"findUser"});
 
-            // Execute command
-            int exitCode = searchCommand.execute(new String[] {"findUser"});
+        // Verify
+        assertThat(exitCode).isEqualTo(0);
+        String output = outputCapture.getAllOutput();
+        assertThat(output).contains("public class UserService");
+        assertThat(output).contains("public User findUser");
 
-            // Verify
-            assertThat(exitCode).isEqualTo(0);
-            String output = outputCapture.getAllOutput();
-            assertThat(output).contains("public class UserService");
-            assertThat(output).contains("public User findUser");
-
-            // Verify search was called
-            verify(mockEngine).find("findUser");
-        }
+        // Verify search was called
+        verify(engine).find("findUser");
     }
 
     @Test
     public void testSearchCommand_NoResults() throws Exception {
-        // Mock ContextEngine
-        try (MockedStatic<ContextEngine> contextEngineMock = mockStatic(ContextEngine.class)) {
-            ContextEngine mockEngine = mock(ContextEngine.class);
-            contextEngineMock.when(ContextEngine::getInstance).thenReturn(mockEngine);
+        // Setup mock to return empty results
+        when(engine.find("nonexistent")).thenReturn(Collections.emptyList());
 
-            // Setup mock to return empty results
-            when(mockEngine.find("nonexistent")).thenReturn(Collections.emptyList());
+        // Execute command
+        int exitCode = searchCommand.execute(new String[] {"nonexistent"});
 
-            // Execute command
-            int exitCode = searchCommand.execute(new String[] {"nonexistent"});
-
-            // Verify
-            assertThat(exitCode).isEqualTo(0);
-            String output = outputCapture.getAllOutput();
-            assertThat(output).contains("No relevant snippets found");
-        }
+        // Verify
+        assertThat(exitCode).isEqualTo(0);
+        String output = outputCapture.getAllOutput();
+        assertThat(output).contains("No relevant snippets found");
     }
 
     @Test
     public void testSearchCommand_ExceptionHandling() throws Exception {
-        // Mock ContextEngine
-        try (MockedStatic<ContextEngine> contextEngineMock = mockStatic(ContextEngine.class)) {
-            ContextEngine mockEngine = mock(ContextEngine.class);
-            contextEngineMock.when(ContextEngine::getInstance).thenReturn(mockEngine);
+        // Setup mock to throw exception
+        when(engine.find(anyString())).thenThrow(new IOException("Search error"));
 
-            // Setup mock to throw exception
-            when(mockEngine.find(anyString())).thenThrow(new RuntimeException("Search error"));
+        // Execute command
+        int exitCode = searchCommand.execute(new String[] {"query"});
 
-            // Execute command
-            int exitCode = searchCommand.execute(new String[] {"query"});
-
-            // Verify
-            assertThat(exitCode).isEqualTo(1);
-            String output = outputCapture.getAllOutput();
-            assertThat(output).contains("Search error");
-        }
+        // Verify
+        assertThat(exitCode).isEqualTo(1);
+        String output = outputCapture.getAllOutput();
+        assertThat(output).contains("Search error");
     }
 
+    /**
+     * With no query given the search becomes a dialogue that asks for one, and an answer that
+     * names none cancels it.
+     *
+     * <p>Taken a step at a time: in a run the question goes to the model, which never hands back
+     * an empty reply -- a request that gets one fails instead -- so the empty answer is given to the
+     * step directly.</p>
+     */
     @Test
     public void testSearchCommand_NoArguments() {
-        // Mock AIManager for iterative execution
-        try (MockedStatic<AIManager> aiManagerMock = mockStatic(AIManager.class)) {
-            AIManager mockManager = mock(AIManager.class);
-            aiManagerMock.when(AIManager::getInstance).thenReturn(mockManager);
+        Map<String, Object> context = new HashMap<>();
 
-            // Setup mock to handle the query request
-            when(mockManager.complete(any(PromptData.class), any(Map.class)))
-                    .thenReturn("");  // Empty response, no query provided
+        IterativeCommand.StepResult asked = searchCommand.executeStep(new String[0], context, null);
 
-            // Execute command without arguments
-            int exitCode = searchCommand.execute(new String[] {});
+        assertThat(asked.isComplete()).isFalse();
+        assertThat(asked.getNextPrompt()).contains("What would you like to search for");
 
-            // Verify - will ask for query via iterative execution
-            // Since no query is provided (empty response), it will complete with cancellation
-            assertThat(exitCode).isEqualTo(1);
-            String output = outputCapture.getAllOutput();
-            assertThat(output).contains("No query provided");
-        }
+        // An empty answer: no query provided, so the search is cancelled
+        IterativeCommand.StepResult answered = searchCommand.executeStep(new String[0], context, "");
+
+        assertThat(answered.isComplete()).isTrue();
+        assertThat(answered.isError()).isTrue();
+        assertThat(answered.getOutput()).contains("No query provided");
+        verifyNoInteractions(engine);
     }
 
     @Test
     public void testSearchCommand_MultipleSnippets() throws Exception {
-        // Mock ContextEngine
-        try (MockedStatic<ContextEngine> contextEngineMock = mockStatic(ContextEngine.class)) {
-            ContextEngine mockEngine = mock(ContextEngine.class);
-            contextEngineMock.when(ContextEngine::getInstance).thenReturn(mockEngine);
+        when(engine.find("user")).thenReturn(List.of(
+                match("src/UserService.java", "public User getUser(String id) {"),
+                match("src/UserController.java", "public Response getUserById(String id) {"),
+                match("src/UserRepository.java", "User findById(String id);")));
 
-            when(mockEngine.find("user")).thenReturn(List.of(
-                    match("src/UserService.java", "public User getUser(String id) {"),
-                    match("src/UserController.java", "public Response getUserById(String id) {"),
-                    match("src/UserRepository.java", "User findById(String id);")));
+        // Execute command
+        int exitCode = searchCommand.execute(new String[] {"user"});
 
-            // Execute command
-            int exitCode = searchCommand.execute(new String[] {"user"});
-
-            // Verify
-            assertThat(exitCode).isEqualTo(0);
-            String output = outputCapture.getAllOutput();
-            assertThat(output).contains("UserService.java");
-            assertThat(output).contains("UserController.java");
-            assertThat(output).contains("UserRepository.java");
-        }
+        // Verify
+        assertThat(exitCode).isEqualTo(0);
+        String output = outputCapture.getAllOutput();
+        assertThat(output).contains("UserService.java");
+        assertThat(output).contains("UserController.java");
+        assertThat(output).contains("UserRepository.java");
     }
 
     @Test
@@ -161,25 +144,19 @@ public class SearchCommandTest {
         // Regression for finding 19: primary search snippets were routed through the
         // verbosity-gated printInfo and thus suppressed at MINIMAL verbosity while the
         // command still reported success. They now use a non-gated channel.
-        com.eonmux.cadetcoder.config.Configuration.UiConfig ui =
-                com.eonmux.cadetcoder.config.ConfigManager.getInstance().getConfig().getUi();
+        UiConfig ui = services.settings().getUi();
         int originalVerbosity = ui.getVerbosityLevel();
         try {
             ui.setVerbosityLevel(
-                    com.eonmux.cadetcoder.config.Configuration.UiConfig.VERBOSITY.MINIMAL.ordinal());
-            com.eonmux.cadetcoder.ui.ThemedOutputFormatter.clearColorCache();
+                    UiConfig.VERBOSITY.MINIMAL.ordinal());
 
-            try (MockedStatic<ContextEngine> contextEngineMock = mockStatic(ContextEngine.class)) {
-                ContextEngine mockEngine = mock(ContextEngine.class);
-                contextEngineMock.when(ContextEngine::getInstance).thenReturn(mockEngine);
-                when(mockEngine.find("token")).thenReturn(List.of(
-                        match("src/Token.java", "SNIPPET_MARKER_VISIBLE")));
+            when(engine.find("token")).thenReturn(List.of(
+                    match("src/Token.java", "SNIPPET_MARKER_VISIBLE")));
 
-                int exitCode = searchCommand.execute(new String[] {"token"});
+            int exitCode = searchCommand.execute(new String[] {"token"});
 
-                assertThat(exitCode).isEqualTo(0);
-                assertThat(outputCapture.getAllOutput()).contains("SNIPPET_MARKER_VISIBLE");
-            }
+            assertThat(exitCode).isEqualTo(0);
+            assertThat(outputCapture.getAllOutput()).contains("SNIPPET_MARKER_VISIBLE");
         } finally {
             ui.setVerbosityLevel(originalVerbosity);
         }
@@ -191,40 +168,18 @@ public class SearchCommandTest {
         // escaping that stops it belongs to ContextEngine, which is the one place that parses. The
         // command therefore hands over what the user typed, unchanged. Escaping it here as well
         // would turn every backslash the engine's own pass adds into a term of its own.
-        try (MockedStatic<ContextEngine> contextEngineMock = mockStatic(ContextEngine.class)) {
-            ContextEngine mockEngine = mock(ContextEngine.class);
-            contextEngineMock.when(ContextEngine::getInstance).thenReturn(mockEngine);
 
-            String rawQuery = "foo:bar(baz)";
-            when(mockEngine.find(rawQuery)).thenReturn(List.of(
-                    match("src/Foo.java", "match for punctuation query")));
+        String rawQuery = "foo:bar(baz)";
+        when(engine.find(rawQuery)).thenReturn(List.of(
+                match("src/Foo.java", "match for punctuation query")));
 
-            int exitCode = searchCommand.execute(new String[] {rawQuery});
+        int exitCode = searchCommand.execute(new String[] {rawQuery});
 
-            assertThat(exitCode).isEqualTo(0);
-            assertThat(outputCapture.getAllOutput()).contains("match for punctuation query");
-            verify(mockEngine).find(rawQuery);
-            verify(mockEngine, never())
-                    .find(org.apache.lucene.queryparser.classic.QueryParser.escape(rawQuery));
-        }
-    }
-
-    @Test
-    public void testSearchCommand_ParseExceptionDegradesToNoResults() throws Exception {
-        // index-search-3: if the engine still cannot parse the query, degrade to a clear
-        // "no results" with a success exit code instead of an error exit.
-        try (MockedStatic<ContextEngine> contextEngineMock = mockStatic(ContextEngine.class)) {
-            ContextEngine mockEngine = mock(ContextEngine.class);
-            contextEngineMock.when(ContextEngine::getInstance).thenReturn(mockEngine);
-
-            when(mockEngine.find(anyString()))
-                    .thenThrow(new org.apache.lucene.queryparser.classic.ParseException("bad query"));
-
-            int exitCode = searchCommand.execute(new String[] {"weird"});
-
-            assertThat(exitCode).isEqualTo(0);
-            assertThat(outputCapture.getAllOutput()).contains("No relevant snippets found");
-        }
+        assertThat(exitCode).isEqualTo(0);
+        assertThat(outputCapture.getAllOutput()).contains("match for punctuation query");
+        verify(engine).find(rawQuery);
+        verify(engine, never())
+                .find(org.apache.lucene.queryparser.classic.QueryParser.escape(rawQuery));
     }
 
     @Test

@@ -1,7 +1,8 @@
 package com.eonmux.cadetcoder.harness.cadet;
 
-import com.eonmux.cadetcoder.CommandRegistry;
+import com.eonmux.cadetcoder.commands.CommandRegistry;
 import com.eonmux.cadetcoder.harness.env.Reversibility;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -85,7 +86,7 @@ class WhatACommandCanCostIsDecidedBeforeItRunsTest {
 
     @Test
     void everyCommandTheAgentCanReachHasAnAnswerHere() {
-        for (String name : new CommandRegistry().getCommands().keySet()) {
+        for (String name : TestServices.create().registry().getCommands().keySet()) {
             assertThat(CommandEffects.of(name, NONE)).describedAs(name).isNotNull();
         }
     }

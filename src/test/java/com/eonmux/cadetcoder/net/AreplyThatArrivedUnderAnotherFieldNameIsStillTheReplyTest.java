@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.net;
 
+import com.eonmux.cadetcoder.testing.TestClock;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.junit.Test;
@@ -216,7 +217,9 @@ public class AreplyThatArrivedUnderAnotherFieldNameIsStillTheReplyTest {
 
     /** Drives the Anthropic backend's own extraction against one canned reply. */
     private static String anthropicText(String json) throws Exception {
-        AnthropicBackend backend = new AnthropicBackend("claude-sonnet-4", null, "a-key");
+        AnthropicBackend backend = new AnthropicBackend(
+                BackendSettings.builder("claude-sonnet-4").apiKey("a-key")
+                               .clock(TestClock.standing()).build());
         java.lang.reflect.Method extract =
                 AnthropicBackend.class.getDeclaredMethod("extractContent", String.class);
         extract.setAccessible(true);

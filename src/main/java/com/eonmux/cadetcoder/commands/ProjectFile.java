@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.security.Safeguards;
 import com.eonmux.cadetcoder.security.SecurityValidator;
 import com.eonmux.cadetcoder.security.WritePathPolicy;
 
@@ -44,25 +45,27 @@ final class ProjectFile {
      * Why this run may not touch a file.
      *
      * <p>A file the rules refuse is put to the person first, inside a model's action; see
-     * {@link FileQuestion#allowsDuring}.</p>
+     * {@link FileQuestion#allowsReadingDuring}.</p>
      *
      * @param command   the command about to open it, as the person sees it named; {@code null}
      *                  asks nobody
-     * @param file      the resolved path
-     * @param validator the rule to ask
+     * @param file       the resolved path
+     * @param safeguards the run's safety policy, whose file rules are asked
      * @return a sentence saying why, or {@code null} when it may
      */
-    static String reasonNotToTouch(String command, Path file, SecurityValidator validator) {
+    static String reasonNotToTouch(String command, Path file, Safeguards safeguards) {
         if (file == null) {
             return "No file was named.";
         }
-        String path = file.toString();
+        SecurityValidator validator = safeguards.rules();
+        String            path      = file.toString();
         if (validator.isFileAccessAllowed(path)) {
             return null;
         }
         if (command != null
-            && FileQuestion.allowsDuring(command, file, validator.whyFileIsHeld(path), false,
-                                         () -> validator.isFileAccessAllowed(path))
+            && new FileQuestion(safeguards).allowsReadingDuring(
+                    command, file, validator.whyFileIsHeld(path),
+                    () -> validator.isFileAccessAllowed(path))
             && validator.isFileAccessAllowed(path)) {
             return null;
         }
@@ -84,16 +87,17 @@ final class ProjectFile {
      * <p>{@link WritePathPolicy} asks the file rules first. A file either refuses is put to the
      * person first, inside a model's action; see {@link FileQuestion#decideWrite}.</p>
      *
-     * @param command the command about to write it, as the person sees it named; {@code null}
-     *                asks nobody
-     * @param file    the resolved path
+     * @param command    the command about to write it, as the person sees it named; {@code null}
+     *                   asks nobody
+     * @param file       the resolved path
+     * @param safeguards the run's safety policy, whose write rules are asked
      * @return a sentence saying why, or {@code null} when it may
      */
-    static String reasonNotToWrite(String command, Path file) {
+    static String reasonNotToWrite(String command, Path file, Safeguards safeguards) {
         if (file == null) {
             return "No file was named.";
         }
-        WritePathPolicy.Decision decision = FileQuestion.decideWrite(command, file);
+        WritePathPolicy.Decision decision = new FileQuestion(safeguards).decideWrite(command, file);
         if (decision.isAllowed()) {
             return null;
         }

@@ -15,22 +15,26 @@ import java.util.Optional;
  *
  * <h2>Why the run itself, and not a copy of its results</h2>
  *
- * <p>This used to hold both: the live {@link WorkerRun} and a separate list of results published when
- * a command happened to finish waiting on it. Two records of one run is one too many, and they
- * disagreed in both the ways that were available to them. A run left to finish in the background
- * published nothing, so {@code workers show} answered from the run BEFORE it. And the copied list was
+ * <p>A separate list of results, published when a command finished waiting on the run, would be a
+ * second record of one run, and the two can disagree. A run left to finish in the background would
+ * publish nothing, so {@code workers show} would answer from the run before it. A copied list is
  * addressed by position, so after a run where worker 2 was stopped and worker 3 finished, asking for
- * worker 2 printed worker 3's output and asking for worker 3 said there was no such worker.</p>
+ * worker 2 would print worker 3's output.</p>
  *
- * <p>Holding the run and deriving everything from it removes both: there is nothing to publish and
+ * <p>Holding the run and deriving everything from it avoids both: there is nothing to publish and
  * nothing to fall behind, and a worker is addressed by its own number.</p>
+ *
+ * <h2>Who owns it</h2>
+ *
+ * <p>The program builds one for the process and hands it to the {@code workers} command, which
+ * starts runs, and to everything that asks after them: the shell's panes, {@code resume}, and the
+ * wait a one-shot invocation makes before it exits.</p>
+ *
+ * <p>Thread-safe: the one reference is volatile, and the run it names is itself thread-safe.</p>
  */
 public final class WorkerRegistry {
 
-    private static volatile WorkerRun current;
-
-    private WorkerRegistry() {
-    }
+    private volatile WorkerRun current;
 
     /**
      * The run currently in flight, if any.
@@ -42,7 +46,7 @@ public final class WorkerRegistry {
      *
      * @return the active run, or empty when nothing is running
      */
-    public static Optional<WorkerRun> active() {
+    public Optional<WorkerRun> active() {
         WorkerRun run = current;
         if (run == null || run.isDone()) {
             return Optional.empty();
@@ -50,13 +54,37 @@ public final class WorkerRegistry {
         return Optional.of(run);
     }
 
+    /**
+     * How far along the run in flight is, for the shell's live status line.
+     *
+     * <h2>Why the shell needs telling at all</h2>
+     *
+     * <p>Every other activity reports itself by printing: the header bar reads the transcript's
+     * active section, so whatever a command last said IS the status. Workers deliberately break
+     * that, because their output is collected per worker rather than streamed -- which is what
+     * keeps concurrent runs attributable, but also means the transcript says nothing for as long as
+     * they run.</p>
+     *
+     * <p>Without this the header would sit on the launch line, unchanged, for minutes: the one
+     * shape of status that is indistinguishable from a hang. A count of finished workers is small,
+     * but it is the difference between "working" and "stuck". It is read from the run itself, so
+     * it ends however the run ends: finished, failed, or cancelled before it was ever
+     * scheduled.</p>
+     *
+     * @return a short progress phrase such as {@code 2/5 workers done}, or empty when none are
+     *         running
+     */
+    public Optional<String> progress() {
+        return active().map(run -> run.finishedCount() + "/" + run.total() + " workers done");
+    }
+
     /** @return the most recent run, whether or not it has finished */
-    public static Optional<WorkerRun> mostRecent() {
+    public Optional<WorkerRun> mostRecent() {
         return Optional.ofNullable(current);
     }
 
     /** Registers a newly started run, replacing whatever came before. */
-    public static void setActive(WorkerRun run) {
+    public void setActive(WorkerRun run) {
         current = run;
     }
 
@@ -65,7 +93,7 @@ public final class WorkerRegistry {
      *
      * @return the finished results in worker order, empty when nothing has run yet
      */
-    public static List<WorkerResult> lastRun() {
+    public List<WorkerResult> lastRun() {
         WorkerRun run = current;
         return run == null ? List.of() : run.results();
     }
@@ -74,7 +102,7 @@ public final class WorkerRegistry {
      * @param index 1-based worker number as shown in the transcript
      * @return that worker's result, when it has one
      */
-    public static Optional<WorkerResult> worker(int index) {
+    public Optional<WorkerResult> worker(int index) {
         WorkerRun run = current;
         return run == null ? Optional.empty() : run.resultFor(index);
     }
@@ -87,13 +115,8 @@ public final class WorkerRegistry {
      *
      * @return the numbers, empty when nothing has run yet
      */
-    public static List<Integer> numbers() {
+    public List<Integer> numbers() {
         WorkerRun run = current;
         return run == null ? List.of() : run.tasks().stream().map(WorkerTask::index).toList();
-    }
-
-    /** Forgets everything; used by tests so one run does not leak into the next. */
-    static void clear() {
-        current = null;
     }
 }

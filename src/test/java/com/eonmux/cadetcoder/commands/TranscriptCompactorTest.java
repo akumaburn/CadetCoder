@@ -1,8 +1,12 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
-import org.junit.After;
+import com.eonmux.cadetcoder.ai.ModelAccess;
+import com.eonmux.cadetcoder.ai.PromptBudget;
+import com.eonmux.cadetcoder.ai.PromptSize;
+import com.eonmux.cadetcoder.ai.metrics.TokenCalibration;
+import com.eonmux.cadetcoder.config.AiConfig;
+import com.eonmux.cadetcoder.config.CompactionConfig;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -14,37 +18,32 @@ import static org.assertj.core.api.Assertions.assertThat;
 /** Folding a long run's transcript so it keeps fitting the model's input window. */
 public class TranscriptCompactorTest {
 
-    private Configuration.CompactionConfig settings;
-    private int     originalContextTokens;
-    private boolean originalEnabled;
-    private double  originalTrigger;
-    private double  originalTarget;
-    private int     originalKeepHead;
-    private int     originalKeepTail;
+    private final TestServices                   services    = TestServices.create();
+    /** The ratios prompts are measured with, which a test teaches as a provider's count would. */
+    private final TokenCalibration               calibration = new TokenCalibration();
+    private final ModelAccess                    model       = measuredWith(calibration);
+    private final PromptSize                     size        = model.budget().size();
+    private final AiConfig         ai          = model.ai();
+    private final CompactionConfig settings    = services.settings().getCompaction();
 
     @Before
     public void setUp() {
-        settings              = ConfigManager.getInstance().getConfig().getCompaction();
-        originalEnabled       = settings.isEnabled();
-        originalTrigger       = settings.getTrigger();
-        originalTarget        = settings.getTarget();
-        originalKeepHead      = settings.getKeepHeadEntries();
-        originalKeepTail      = settings.getKeepTailEntries();
-        originalContextTokens = ConfigManager.getInstance().getConfig().getAi().getContextTokens();
         // A small, explicit window so the thresholds are reached by a transcript a test can write.
-        ConfigManager.getInstance().getConfig().getAi().setContextTokens(4096);
+        ai.setContextTokens(4096);
         settings.setEnabled(true);
     }
 
-    /** The compaction settings are the process's, so every one a case writes is put back. */
-    @After
-    public void tearDown() {
-        settings.setEnabled(originalEnabled);
-        settings.setTrigger(originalTrigger);
-        settings.setTarget(originalTarget);
-        settings.setKeepHeadEntries(originalKeepHead);
-        settings.setKeepTailEntries(originalKeepTail);
-        ConfigManager.getInstance().getConfig().getAi().setContextTokens(originalContextTokens);
+    /** The services' model, measuring its prompts with {@code ratios}. */
+    private ModelAccess measuredWith(TokenCalibration ratios) {
+        ModelAccess  wired  = services.model();
+        PromptBudget budget = wired.budget();
+        return new ModelAccess(wired.ai(), wired.completions(), wired.prompts(),
+                               new PromptBudget(budget.window(), budget.output(),
+                                                new PromptSize(ratios)));
+    }
+
+    private TranscriptCompactor compactor() {
+        return new TranscriptCompactor(model, settings);
     }
 
     /** How much of the budget the system half takes in the case that exercises it. */
@@ -69,19 +68,19 @@ public class TranscriptCompactorTest {
         List<String> transcript = new ArrayList<>(List.of("Next prompt: do the thing"));
         List<String> before     = new ArrayList<>(transcript);
 
-        assertThat(new TranscriptCompactor().compactIfNeeded(transcript, "system", true)).isNull();
+        assertThat(compactor().compactIfNeeded(transcript, "system")).isNull();
         assertThat(transcript).isEqualTo(before);
     }
 
     @Test
     public void anOverlongRunIsFoldedAndSaysSo() {
         List<String> transcript = longTranscript(40);
-        int          before     = TranscriptCompactor.estimateTranscript(transcript);
+        int          before     = TranscriptCompactor.estimateTranscript(transcript, ai, size);
 
-        String result = new TranscriptCompactor().compactIfNeeded(transcript, "system", true);
+        String result = compactor().compactIfNeeded(transcript, "system");
 
         assertThat(result).isNotNull().contains("folded").contains("reclaimed");
-        assertThat(TranscriptCompactor.estimateTranscript(transcript)).isLessThan(before);
+        assertThat(TranscriptCompactor.estimateTranscript(transcript, ai, size)).isLessThan(before);
     }
 
     @Test
@@ -90,7 +89,7 @@ public class TranscriptCompactorTest {
         String       first      = transcript.get(0);
         String       second     = transcript.get(1);
 
-        new TranscriptCompactor().compactIfNeeded(transcript, "system", true);
+        compactor().compactIfNeeded(transcript, "system");
 
         // Folding everything would leave only the system prompt cache-eligible; keeping a head keeps
         // system + head matching, which is the cheapest cache decision available.
@@ -103,7 +102,7 @@ public class TranscriptCompactorTest {
         List<String> transcript = longTranscript(40);
         String       last       = transcript.get(transcript.size() - 1);
 
-        new TranscriptCompactor().compactIfNeeded(transcript, "system", true);
+        compactor().compactIfNeeded(transcript, "system");
 
         assertThat(transcript.get(transcript.size() - 1)).isEqualTo(last);
     }
@@ -112,15 +111,15 @@ public class TranscriptCompactorTest {
     public void whatWasDroppedIsStatedInTheTranscriptItself() {
         List<String> transcript = longTranscript(40);
 
-        new TranscriptCompactor().compactIfNeeded(transcript, "system", true);
+        compactor().compactIfNeeded(transcript, "system");
 
         assertThat(String.join("\n", transcript))
                 .contains("omitted to stay within the model's context window");
     }
 
     /** A transcript past the trigger that still fits the budget: twenty entries, 90% of it. */
-    private static List<String> transcriptPastTheTriggerThatFits() {
-        int          perEntry   = (int) (com.eonmux.cadetcoder.ai.PromptBudget.tokens() * 0.9 / 20);
+    private List<String> transcriptPastTheTriggerThatFits() {
+        int          perEntry   = (int) (model.budget().tokens(ai) * 0.9 / 20);
         List<String> transcript = new ArrayList<>();
         for (int i = 0; i < 20; i++) {
             transcript.add(textOfAbout(perEntry));
@@ -135,7 +134,7 @@ public class TranscriptCompactorTest {
 
         // Rewriting history under a model that is already repeating itself removes the context that
         // would let it notice it is repeating.
-        assertThat(new TranscriptCompactor().compactIfNeeded(transcript, "system", false)).isNull();
+        assertThat(compactor().compactIfItWillNotFit(transcript, "system")).isNull();
         assertThat(transcript).isEqualTo(before);
     }
 
@@ -149,7 +148,7 @@ public class TranscriptCompactorTest {
     public void aRunGoingInCirclesIsStillFoldedWhenItsPromptWouldNotFit() {
         List<String> transcript = longTranscript(40);
 
-        assertThat(new TranscriptCompactor().compactIfNeeded(transcript, "system", false))
+        assertThat(compactor().compactIfItWillNotFit(transcript, "system"))
                 .isNotNull()
                 .contains("folded");
     }
@@ -165,32 +164,27 @@ public class TranscriptCompactorTest {
     public void thePromptIsMeasuredWithTheModelsOwnCount() {
         List<String> transcript = transcriptPastTheTriggerThatFits();
         transcript.replaceAll(entry -> entry.substring(0, entry.length() * 2 / 3));
-        assertThat(new TranscriptCompactor().compactIfNeeded(transcript, "system", true))
+        assertThat(compactor().compactIfNeeded(transcript, "system"))
                 .as("at four characters per token it is under the trigger")
                 .isNull();
 
-        com.eonmux.cadetcoder.ai.metrics.TokenCalibration.observe(
-                com.eonmux.cadetcoder.ai.PromptSize.configuredModel(), 20_000, 10_000);
-        try {
-            assertThat(new TranscriptCompactor().compactIfNeeded(transcript, "system", true))
-                    .as("at the two the provider counted it is over the window")
-                    .isNotNull()
-                    .contains("folded");
-        } finally {
-            com.eonmux.cadetcoder.ai.metrics.TokenCalibration.clear();
-        }
+        calibration.observe(PromptSize.configuredModel(ai), 20_000, 10_000);
+        assertThat(compactor().compactIfNeeded(transcript, "system"))
+                .as("at the two the provider counted it is over the window")
+                .isNotNull()
+                .contains("folded");
     }
 
     /** The provider refused the prompt as too long, whatever the estimate made of it. */
     @Test
     public void aRefusalForLengthFoldsAPromptTheEstimateThoughtFits() {
         List<String> transcript = transcriptPastTheTriggerThatFits();
-        int          before     = TranscriptCompactor.estimateTranscript(transcript);
+        int          before     = TranscriptCompactor.estimateTranscript(transcript, ai, size);
 
-        String summary = new TranscriptCompactor().fitAfterRefusal(transcript, "system");
+        String summary = compactor().fitAfterRefusal(transcript, "system");
 
         assertThat(summary).isNotNull().contains("folded");
-        assertThat(TranscriptCompactor.estimateTranscript(transcript)).isLessThan(before);
+        assertThat(TranscriptCompactor.estimateTranscript(transcript, ai, size)).isLessThan(before);
     }
 
     @Test
@@ -200,7 +194,7 @@ public class TranscriptCompactorTest {
         List<String> transcript = longTranscript(15);
         List<String> before     = new ArrayList<>(transcript);
 
-        assertThat(new TranscriptCompactor().fitAfterRefusal(transcript, "system")).isNull();
+        assertThat(compactor().fitAfterRefusal(transcript, "system")).isNull();
         assertThat(transcript).isEqualTo(before);
     }
 
@@ -209,7 +203,7 @@ public class TranscriptCompactorTest {
         settings.setEnabled(false);
         List<String> transcript = longTranscript(40);
 
-        assertThat(new TranscriptCompactor().fitAfterRefusal(transcript, "system")).isNull();
+        assertThat(compactor().fitAfterRefusal(transcript, "system")).isNull();
     }
 
     @Test
@@ -217,7 +211,7 @@ public class TranscriptCompactorTest {
         settings.setEnabled(false);
         List<String> transcript = longTranscript(40);
 
-        assertThat(new TranscriptCompactor().compactIfNeeded(transcript, "system", true)).isNull();
+        assertThat(compactor().compactIfNeeded(transcript, "system")).isNull();
     }
 
     /**
@@ -235,13 +229,13 @@ public class TranscriptCompactorTest {
         // anything, and the transcript is left as it is.
         List<String>        transcript = longTranscript(15);
         List<String>        before     = new ArrayList<>(transcript);
-        TranscriptCompactor compactor  = new TranscriptCompactor();
-        assertThat(compactor.compactIfNeeded(transcript, "system", true)).isNull();
+        TranscriptCompactor compactor  = compactor();
+        assertThat(compactor.compactIfNeeded(transcript, "system")).isNull();
         assertThat(transcript).isEqualTo(before);
 
         transcript.addAll(longTranscript(25));
 
-        assertThat(compactor.compactIfNeeded(transcript, "system", true))
+        assertThat(compactor.compactIfNeeded(transcript, "system"))
                 .isNotNull()
                 .contains("folded");
     }
@@ -258,7 +252,7 @@ public class TranscriptCompactorTest {
      */
     @Test
     public void afoldLeavesRoomForTheSystemPromptItWasMeasuredWith() {
-        int    budget = com.eonmux.cadetcoder.ai.PromptBudget.tokens();
+        int    budget = model.budget().tokens(ai);
         String system = textOfAbout((int) (budget * SYSTEM_SHARE));
 
         // A tail whose entries come to about the old limit -- the target measured against the
@@ -268,14 +262,15 @@ public class TranscriptCompactorTest {
         for (int i = 0; i < 200; i++) {
             transcript.add("System: entry " + i + " " + "x".repeat(200));
         }
-        int perEntry = TranscriptCompactor.estimateTranscript(transcript) / transcript.size();
+        int perEntry = TranscriptCompactor.estimateTranscript(transcript, ai, size)
+                       / transcript.size();
         settings.setKeepHeadEntries(0);
         settings.setKeepTailEntries(Math.max(2, (int) (settings.getTarget() * budget) / perEntry));
 
-        new TranscriptCompactor().compactIfNeeded(transcript, system, true);
+        compactor().compactIfNeeded(transcript, system);
 
         int prompt = com.eonmux.cadetcoder.ai.metrics.TokenEstimator.estimate(system)
-                     + TranscriptCompactor.estimateTranscript(transcript);
+                     + TranscriptCompactor.estimateTranscript(transcript, ai, size);
         assertThat(prompt)
                 .as("a compaction that reports success has to have produced a prompt that fits")
                 .isLessThanOrEqualTo(budget);
@@ -300,12 +295,12 @@ public class TranscriptCompactorTest {
         for (int i = 0; i < 10; i++) {
             transcript.add("System: tail " + i + " " + "x".repeat(2_000));
         }
-        int before = TranscriptCompactor.estimateTranscript(transcript);
+        int before = TranscriptCompactor.estimateTranscript(transcript, ai, size);
 
-        TranscriptCompactor compactor = new TranscriptCompactor();
-        String              summary   = compactor.compactIfNeeded(transcript, "system", true);
+        TranscriptCompactor compactor = compactor();
+        String              summary   = compactor.compactIfNeeded(transcript, "system");
 
-        assertThat(TranscriptCompactor.estimateTranscript(transcript))
+        assertThat(TranscriptCompactor.estimateTranscript(transcript, ai, size))
                 .as("what could be reclaimed was reclaimed rather than discarded")
                 .isLessThan(before);
         assertThat(summary)
@@ -331,7 +326,7 @@ public class TranscriptCompactorTest {
                 new com.eonmux.cadetcoder.test.TestOutputCapture();
         String said;
         try {
-            new TranscriptCompactor().compactIfNeeded(transcript, "system", true);
+            compactor().compactIfNeeded(transcript, "system");
         } finally {
             said = console.getAllOutput();
             console.restore();
@@ -357,7 +352,7 @@ public class TranscriptCompactorTest {
                 new com.eonmux.cadetcoder.test.TestOutputCapture();
         String said;
         try {
-            new TranscriptCompactor().compactIfNeeded(transcript, "system", true);
+            compactor().compactIfNeeded(transcript, "system");
         } finally {
             said = console.getAllOutput();
             console.restore();
@@ -375,15 +370,16 @@ public class TranscriptCompactorTest {
      */
     @Test
     public void thepromptAndTheLimitAreBothNamed() {
-        assertThat(TranscriptCompactor.measured(7_652, 3_584))
+        assertThat(PromptOverLimitNotice.measured(7_652, 3_584))
                 .isEqualTo("about 7,652 tokens of prompt against a limit of 3,584");
     }
 
     @Test
     public void thelimitSaysWhereItCameFrom() {
-        String said = TranscriptCompactor.whereTheLimitComesFrom(
+        String said = new PromptOverLimitNotice(model.budget()).whereTheLimitComesFrom(
                 new com.eonmux.cadetcoder.ai.ContextWindow.Window(
-                        8_192, "assumed: no window is published for commandcode/deepseek-v4"));
+                        8_192, "assumed: no window is published for commandcode/deepseek-v4"),
+                ai);
 
         assertThat(said)
                 .contains("8,192-token input window")
@@ -394,11 +390,11 @@ public class TranscriptCompactorTest {
     /** A window nobody published is a setting away from being right, and that is said first. */
     @Test
     public void whatToDoDependsOnWhereTheLimitCameFrom() {
-        assertThat(TranscriptCompactor.whatToDoAboutIt(
+        assertThat(PromptOverLimitNotice.whatToDoAboutIt(
                 new com.eonmux.cadetcoder.ai.ContextWindow.Window(8_192, "assumed: no window is published for x/y")))
                 .startsWith("Run '").contains("models context <tokens>");
 
-        assertThat(TranscriptCompactor.whatToDoAboutIt(
+        assertThat(PromptOverLimitNotice.whatToDoAboutIt(
                 new com.eonmux.cadetcoder.ai.ContextWindow.Window(1_000_000, "published for deepseek/deepseek-v4-flash")))
                 .startsWith("Start a new session");
     }
@@ -408,8 +404,8 @@ public class TranscriptCompactorTest {
     public void theTriggerIsItsShareOfTheBudget() {
         settings.setTrigger(0.5);
 
-        assertThat(TranscriptCompactor.triggerTokens())
-                .isEqualTo((long) (0.5 * com.eonmux.cadetcoder.ai.PromptBudget.tokens()));
+        assertThat(TranscriptCompactor.triggerTokens(model, settings))
+                .isEqualTo((long) (0.5 * model.budget().tokens(ai)));
     }
     /** A restored session's opening, the run's request and reply, then many large steps. */
     private static List<String> aRunInARestoredSession(int sessionEntries, int steps) {
@@ -443,8 +439,8 @@ public class TranscriptCompactorTest {
         List<String> transcript = aRunInARestoredSession(12, 40);
         int          session    = 14;
 
-        String summary = TranscriptCompactor.forRun(session, session)
-                                            .compactIfNeeded(transcript, "system", true);
+        String summary = TranscriptCompactor.forRun(session, session, model, settings)
+                                            .compactIfNeeded(transcript, "system");
 
         assertThat(summary).isNotNull().contains("folded");
         assertThat(transcript)
@@ -461,13 +457,13 @@ public class TranscriptCompactorTest {
         settings.setKeepHeadEntries(6);
         settings.setKeepTailEntries(9);
         List<String>        transcript = aRunInARestoredSession(12, 40);
-        TranscriptCompactor compactor  = TranscriptCompactor.forRun(14, 14);
-        assertThat(compactor.compactIfNeeded(transcript, "system", true)).isNotNull();
+        TranscriptCompactor compactor  = TranscriptCompactor.forRun(14, 14, model, settings);
+        assertThat(compactor.compactIfNeeded(transcript, "system")).isNotNull();
 
         for (int i = 40; i < 80; i++) {
             transcript.add("System: step " + i + " " + "x".repeat(2_000));
         }
-        assertThat(compactor.compactIfNeeded(transcript, "system", true)).isNotNull();
+        assertThat(compactor.compactIfNeeded(transcript, "system")).isNotNull();
 
         assertThat(compactor.compactions()).isEqualTo(2);
         assertThat(transcript).contains("User request: rename the parser's entry point",
@@ -484,7 +480,7 @@ public class TranscriptCompactorTest {
         transcript.add("LLM: ACTION_START run mvn ACTION_END");
         transcript.addAll(longTranscript(30));
 
-        assertThat(TranscriptCompactor.forRun(0, 0).compactIfNeeded(transcript, "system", true))
+        assertThat(TranscriptCompactor.forRun(0, 0, model, settings).compactIfNeeded(transcript, "system"))
                 .as("the run has to have been folded for the case to say anything")
                 .isNotNull()
                 .contains("folded");
@@ -503,10 +499,10 @@ public class TranscriptCompactorTest {
         settings.setKeepHeadEntries(2);
         settings.setKeepTailEntries(4);
         List<String>        transcript = longTranscript(30);
-        TranscriptCompactor compactor  = new TranscriptCompactor();
-        compactor.compactIfNeeded(transcript, "system", true);
+        TranscriptCompactor compactor  = compactor();
+        compactor.compactIfNeeded(transcript, "system");
         transcript.addAll(longTranscript(30));
-        compactor.compactIfNeeded(transcript, "system", true);
+        compactor.compactIfNeeded(transcript, "system");
 
         java.util.regex.Pattern counted = java.util.regex.Pattern.compile("^System: \\[(\\d+) earlier");
         int stated = 0;
@@ -537,13 +533,13 @@ public class TranscriptCompactorTest {
         List<String> transcript = longTranscript(10);
         transcript.add("User request: tidy the imports");
         transcript.add("LLM: ACTION_START read Main.java ACTION_END");
-        TranscriptCompactor compactor = TranscriptCompactor.forRun(0, 0);
+        TranscriptCompactor compactor = TranscriptCompactor.forRun(0, 0, model, settings);
         compactor.keepEntries(10, 12);
         transcript.addAll(longTranscript(30));
 
-        assertThat(compactor.compactIfNeeded(transcript, "system", true)).isNotNull();
+        assertThat(compactor.compactIfNeeded(transcript, "system")).isNotNull();
         transcript.addAll(longTranscript(30));
-        assertThat(compactor.compactIfNeeded(transcript, "system", true)).isNotNull();
+        assertThat(compactor.compactIfNeeded(transcript, "system")).isNotNull();
 
         assertThat(transcript).containsSubsequence("User request: tidy the imports",
                                                    "LLM: ACTION_START read Main.java ACTION_END");
@@ -565,7 +561,7 @@ public class TranscriptCompactorTest {
         transcript.add("Next prompt: decide the next step " + "p".repeat(2_000));
         transcript.add("User: also keep the old name as an alias");
 
-        new TranscriptCompactor().compactIfNeeded(transcript, "system", true, turnFrom);
+        compactor().compactIfNeeded(transcript, "system", turnFrom);
 
         assertThat(transcript.subList(transcript.size() - 3, transcript.size()))
                 .satisfiesExactly(

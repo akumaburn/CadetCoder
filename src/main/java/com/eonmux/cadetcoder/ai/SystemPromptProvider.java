@@ -3,13 +3,15 @@ package com.eonmux.cadetcoder.ai;
 import com.eonmux.cadetcoder.prompts.PromptResource;
 import com.eonmux.cadetcoder.prompts.PromptTemplateEngine;
 
+import java.util.Objects;
+
 /**
  * The operating principles that lead the system prompt of every AI request.
  *
  * <p>Commands supply the part of the system prompt that is specific to what they are doing -- the
  * command catalog, the required action format, the response contract. This supplies the part that is
  * the same whatever the command: how the agent is expected to work. It is composed in
- * {@link AIManager#complete}, the one point every completion funnels through, so a command cannot
+ * {@link CompletionService#complete}, the one point every completion funnels through, so a command cannot
  * omit it and a new command inherits it without doing anything.</p>
  *
  * <h2>Position</h2>
@@ -27,19 +29,26 @@ import com.eonmux.cadetcoder.prompts.PromptTemplateEngine;
  * invalidation path the tool already has -- {@code prompt edit}, {@code prompt delete} and
  * {@code prompt reload} all take effect here without this class knowing about them. Holding a second
  * copy here would have gone stale behind all three inside the long-lived interactive shell.</p>
+ *
+ * <p>Thread-safe, as the engine it reads is.</p>
  */
 public final class SystemPromptProvider {
 
     /** Name of the prompt resource holding the principles. */
     public static final String PROMPT_NAME = "system";
 
-    private SystemPromptProvider() {
+    /** The engine the principles are read from. */
+    private final PromptTemplateEngine prompts;
+
+    /** @param prompts the engine the principles are read from */
+    public SystemPromptProvider(PromptTemplateEngine prompts) {
+        this.prompts = Objects.requireNonNull(prompts, "prompts");
     }
 
     /**
      * @return the operating principles, or an empty string when none are configured
      */
-    public static String principles() {
+    public String principles() {
         return load();
     }
 
@@ -49,7 +58,7 @@ public final class SystemPromptProvider {
      * @param commandPrompt the calling command's own system prompt, possibly empty
      * @return the principles followed by {@code commandPrompt}, either part omitted when blank
      */
-    public static String compose(String commandPrompt) {
+    public String compose(String commandPrompt) {
         String base = principles();
         String tail = commandPrompt == null ? "" : commandPrompt;
         if (base.isEmpty()) {
@@ -61,8 +70,8 @@ public final class SystemPromptProvider {
         return base + "\n\n" + tail;
     }
 
-    private static String load() {
-        return PromptResource.text(PROMPT_NAME);
+    private String load() {
+        return PromptResource.text(prompts, PROMPT_NAME);
     }
 
     /**

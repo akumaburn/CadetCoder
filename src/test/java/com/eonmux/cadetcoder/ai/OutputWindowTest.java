@@ -1,11 +1,18 @@
 package com.eonmux.cadetcoder.ai;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.ai.catalog.ModelCatalog;
+import com.eonmux.cadetcoder.config.AiConfig;
+import com.eonmux.cadetcoder.test.PinnedCatalog;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
-import org.junit.After;
+import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
+import java.util.Map;
+
+import static com.eonmux.cadetcoder.test.PinnedCatalog.model;
+import static com.eonmux.cadetcoder.test.PinnedCatalog.provider;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -14,23 +21,46 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <p>No ceiling is sent on the wire by default, so this number is not the request's limit. Two
  * callers still need it: the compactor holds room back in the input window for a reply, and the
  * Anthropic Messages wire requires a number it cannot omit.</p>
+ *
+ * <h2>Why a gateway's model is asked about as the vendor's</h2>
+ *
+ * <p>The catalog is keyed by the provider that serves a model, and it does not list gateways. A
+ * gateway reselling Claude is a provider of its own, so the lookup for the ceiling the Messages wire
+ * must send missed on every request such a gateway made, and 4,096 went out to a model that can
+ * write sixteen times that: answers stopped mid-sentence with nothing on screen to say why. The
+ * vendor whose protocol the wire speaks publishes the real ceiling, so it is asked about the same
+ * model, including under the {@code vendor/model} spelling gateways use.</p>
  */
 public class OutputWindowTest {
 
-    private Integer originalMaxTokens;
+    /** A model the catalog lists under {@code anthropic}. */
+    private static final String CLAUDE = "claude-sonnet-4-5";
 
-    @After
-    public void tearDown() {
-        if (originalMaxTokens != null) {
-            ConfigManager.getInstance().getConfig().getAi().setMaxTokens(originalMaxTokens);
-        }
+    /** What the catalog publishes as {@link #CLAUDE}'s output ceiling. */
+    private static final int PUBLISHED_CEILING = 64_000;
+
+    @Rule
+    public TemporaryFolder home = new TemporaryFolder();
+
+    private final AiConfig ai = new AiConfig();
+
+    private ContextWindow windows;
+    private OutputWindow  outputs;
+
+    /**
+     * What the catalog says about the model these tests name, pinned: models.dev retires models,
+     * and what is under test is how the published ceiling is found, not which ceiling models.dev
+     * publishes today.
+     */
+    @Before
+    public void pinTheCatalog() {
+        ModelCatalog catalog = PinnedCatalog.of(home.getRoot().toPath(), Map.of(
+                "anthropic", provider(model(CLAUDE, 200_000, PUBLISHED_CEILING))));
+        windows = new ContextWindow(catalog);
+        outputs = new OutputWindow(catalog);
     }
 
-    private Configuration.AiConfig ai() {
-        Configuration.AiConfig ai = ConfigManager.getInstance().getConfig().getAi();
-        if (originalMaxTokens == null) {
-            originalMaxTokens = ai.getMaxTokens();
-        }
+    private AiConfig ai() {
         return ai;
     }
 
@@ -38,7 +68,7 @@ public class OutputWindowTest {
     public void aCeilingSomebodyAskedForWins() {
         ai().setMaxTokens(1234);
 
-        assertThat(OutputWindow.tokens()).isEqualTo(1234);
+        assertThat(outputs.tokens(ai)).isEqualTo(1234);
     }
 
     @Test
@@ -47,16 +77,16 @@ public class OutputWindowTest {
 
         // Zero means no ceiling is sent. It must not mean "reserve nothing" to the callers that
         // need a number, so this always answers with a positive figure.
-        assertThat(OutputWindow.tokens()).isPositive();
+        assertThat(outputs.tokens(ai)).isPositive();
     }
 
     @Test
     public void anUncataloguedModelFallsBackRatherThanReportingNothing() {
-        assertThat(OutputWindow.publishedOutput("not-a-provider", "not-a-model")).isZero();
-        assertThat(OutputWindow.publishedOutput(null, null)).isZero();
-        assertThat(OutputWindow.publishedOutput("", "")).isZero();
+        assertThat(outputs.publishedOutput("not-a-provider", "not-a-model")).isZero();
+        assertThat(outputs.publishedOutput(null, null)).isZero();
+        assertThat(outputs.publishedOutput("", "")).isZero();
 
-        assertThat(OutputWindow.forModel("not-a-provider", "not-a-model"))
+        assertThat(outputs.forModel("not-a-provider", "not-a-model"))
                 .isEqualTo(OutputWindow.DEFAULT_TOKENS);
     }
 
@@ -70,13 +100,39 @@ public class OutputWindowTest {
 
     @Test
     public void aCataloguedModelUsesItsPublishedLimit() {
-        int published = OutputWindow.publishedOutput(ai().getProvider(), ai().getModel());
-        if (published <= 0) {
-            return; // no catalogued model configured in this environment
-        }
+        ai().setProvider("anthropic");
+        ai().setModel(CLAUDE);
         ai().setMaxTokens(0);
 
-        assertThat(OutputWindow.tokens()).isEqualTo(published);
+        assertThat(outputs.tokens(ai)).isEqualTo(PUBLISHED_CEILING);
+    }
+
+    // ------------------------------------------------------- the ceiling a wire must send
+
+    @Test
+    public void agatewaysClaudeGetsTheCeilingClaudeHas() {
+        assertThat(outputs.forRequiredCeiling("anthropic", CLAUDE, "anthropic"))
+                .as("the vendor's own door")
+                .isEqualTo(PUBLISHED_CEILING);
+        assertThat(outputs.forRequiredCeiling("commandcode", CLAUDE, "anthropic"))
+                .as("the same model reached through a door the catalog does not list")
+                .isEqualTo(PUBLISHED_CEILING);
+    }
+
+    @Test
+    public void agatewayThatQualifiesTheModelIdIsStillUnderstood() {
+        assertThat(outputs.forRequiredCeiling("openrouter", "anthropic/" + CLAUDE, "anthropic"))
+                .isEqualTo(PUBLISHED_CEILING);
+        assertThat(outputs.forRequiredCeiling("acme-gateway", "claude/" + CLAUDE, "anthropic"))
+                .as("a qualifier that names no catalogued provider is read past to the model")
+                .isEqualTo(PUBLISHED_CEILING);
+    }
+
+    @Test
+    public void aModelNothingKnowsAnythingAboutStillGetsAusableNumber() {
+        assertThat(outputs.forRequiredCeiling("acme", "a-model-no-catalog-knows", "anthropic"))
+                .as("the field is required, so some number has to go out")
+                .isEqualTo(OutputWindow.DEFAULT_TOKENS);
     }
 
     /**
@@ -87,10 +143,9 @@ public class OutputWindowTest {
     @Test
     public void anAssumedCeilingIsSaidOutLoud() {
         ai().setMaxTokens(0);
-        OutputWindow.resetForTesting();
         TestOutputCapture console = new TestOutputCapture();
         try {
-            OutputWindow.forRequiredCeiling("acme", "a-model-no-catalog-knows", "anthropic");
+            outputs.forRequiredCeiling("acme", "a-model-no-catalog-knows", "anthropic");
         } finally {
             console.restore();
         }
@@ -103,12 +158,11 @@ public class OutputWindowTest {
     @Test
     public void theSameAssumptionIsNotAnnouncedOnEveryRequest() {
         ai().setMaxTokens(0);
-        OutputWindow.resetForTesting();
-        OutputWindow.forRequiredCeiling("acme", "a-model-no-catalog-knows", "anthropic");
+        outputs.forRequiredCeiling("acme", "a-model-no-catalog-knows", "anthropic");
 
         TestOutputCapture console = new TestOutputCapture();
         try {
-            OutputWindow.forRequiredCeiling("acme", "a-model-no-catalog-knows", "anthropic");
+            outputs.forRequiredCeiling("acme", "a-model-no-catalog-knows", "anthropic");
         } finally {
             console.restore();
         }
@@ -124,6 +178,6 @@ public class OutputWindowTest {
 
         // The two are unrelated numbers. A model that accepts 200,000 tokens and returns 8,000 is
         // ordinary, so one field cannot answer both questions.
-        assertThat(OutputWindow.tokens()).isLessThanOrEqualTo(ContextWindow.tokens());
+        assertThat(outputs.tokens(ai)).isLessThanOrEqualTo(windows.tokens(ai));
     }
 }

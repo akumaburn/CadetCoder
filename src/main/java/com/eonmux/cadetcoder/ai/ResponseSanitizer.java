@@ -16,7 +16,7 @@ import java.util.regex.Pattern;
  * "reasoning" — which is then printed as {@code Executing: <|im_start|>assistant ...} and executed
  * as a bogus command.</p>
  *
- * <p>This sanitizer removes those tokens centrally (see {@link AIManager#complete}) so every
+ * <p>This sanitizer removes those tokens centrally (see {@link CompletionService#complete}) so every
  * consumer — the chat/agent harness, the parsing engine, and the session history — sees clean text.
  * It is deliberately conservative: it removes only well-known template control tokens and a single
  * leading role label, leaving all ordinary prose, code, and markdown untouched.</p>

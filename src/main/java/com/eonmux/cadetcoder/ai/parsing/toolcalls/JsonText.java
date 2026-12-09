@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Finding and reading the JSON a model embeds in prose.
@@ -42,11 +43,29 @@ final class JsonText {
             return null;
         }
         char opening = text.charAt(start);
-        char closing = opening == '{' ? '}' : opening == '[' ? ']' : 0;
+        char closing = closingFor(opening);
         if (closing == 0) {
             return null;
         }
+        int end = closingIndex(text, start, opening, closing);
+        return end < 0 ? null : text.substring(start, end + 1);
+    }
 
+    /** @return the bracket that closes {@code opening}, or {@code 0} when it opens no JSON value */
+    private static char closingFor(char opening) {
+        if (opening == '{') {
+            return '}';
+        }
+        return opening == '[' ? ']' : 0;
+    }
+
+    /**
+     * Where the value opened at {@code start} closes. String literals are skipped, escapes
+     * included, so a bracket inside one does not count.
+     *
+     * @return the index of the closing bracket, or {@code -1} when the value is never closed
+     */
+    private static int closingIndex(String text, int start, char opening, char closing) {
         int     depth    = 0;
         boolean inString = false;
         boolean escaped  = false;
@@ -54,28 +73,18 @@ final class JsonText {
             char character = text.charAt(at);
             if (escaped) {
                 escaped = false;
-                continue;
-            }
-            if (inString) {
-                if (character == '\\') {
-                    escaped = true;
-                } else if (character == '"') {
-                    inString = false;
-                }
-                continue;
-            }
-            if (character == '"') {
+            } else if (inString) {
+                escaped  = character == '\\';
+                inString = character != '"';
+            } else if (character == '"') {
                 inString = true;
             } else if (character == opening) {
                 depth++;
-            } else if (character == closing) {
-                depth--;
-                if (depth == 0) {
-                    return text.substring(start, at + 1);
-                }
+            } else if (character == closing && --depth == 0) {
+                return at;
             }
         }
-        return null;
+        return -1;
     }
 
     /**
@@ -104,18 +113,10 @@ final class JsonText {
      * Reads JSON text as an object.
      *
      * @param json the text to read; may be {@code null}
-     * @return its fields, or {@code null} when it is not a JSON object
+     * @return its fields, or empty when it is not a JSON object
      */
-    static Map<String, Object> objectIn(String json) {
-        if (json == null || json.isBlank()) {
-            return null;
-        }
-        try {
-            Object value = MAPPER.readValue(json, Object.class);
-            return asObject(value);
-        } catch (JsonProcessingException notJson) {
-            return null;
-        }
+    static Optional<Map<String, Object>> objectIn(String json) {
+        return asObject(valueIn(json));
     }
 
     /**
@@ -138,12 +139,16 @@ final class JsonText {
     /**
      * A parsed value as a string-keyed map, when it is one.
      *
+     * <p>Empty rather than an empty map when the value is not an object, because an object with no
+     * fields is a real answer: a call that takes no arguments. A caller trying the next spelling of
+     * a field has to be able to tell the two apart.</p>
+     *
      * @param value a value read from JSON; may be {@code null}
-     * @return its entries with string keys, or {@code null} when it is not a map
+     * @return its entries with string keys, or empty when it is not a map
      */
-    static Map<String, Object> asObject(Object value) {
+    static Optional<Map<String, Object>> asObject(Object value) {
         if (!(value instanceof Map<?, ?> map)) {
-            return null;
+            return Optional.empty();
         }
         Map<String, Object> fields = new LinkedHashMap<>();
         for (Map.Entry<?, ?> entry : map.entrySet()) {
@@ -151,7 +156,7 @@ final class JsonText {
                 fields.put(String.valueOf(entry.getKey()), entry.getValue());
             }
         }
-        return fields;
+        return Optional.of(fields);
     }
 
     /**

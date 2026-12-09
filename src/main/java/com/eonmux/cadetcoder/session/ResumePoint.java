@@ -6,6 +6,7 @@ import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 
 import java.nio.file.Paths;
+import java.time.Clock;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.UnaryOperator;
@@ -159,9 +160,12 @@ public record ResumePoint(String kind, String project, long interruptedAt, Strin
     @JsonIgnoreProperties (ignoreUnknown = true)
     public record Timer(String instruction, long intervalSeconds, int firingsLeft) {
 
-        /** @return the timers the session has set now */
-        public static List<Timer> inSession() {
-            return TimerRegistry.inSession().stream().map(Timer::of).toList();
+        /**
+         * @param timers the session's timers
+         * @return the timers the session has set now
+         */
+        public static List<Timer> inSession(TimerRegistry timers) {
+            return timers.inSession().stream().map(Timer::of).toList();
         }
 
         /**
@@ -181,10 +185,11 @@ public record ResumePoint(String kind, String project, long interruptedAt, Strin
      *
      * @param arguments the chat's arguments
      * @param chat      what it had done
+     * @param clock     what the moment of the interrupt is read from
      * @return the point
      */
-    public static ResumePoint chat(List<String> arguments, Chat chat) {
-        return now(CHAT, arguments, chat, null, null, List.of());
+    public static ResumePoint chat(List<String> arguments, Chat chat, Clock clock) {
+        return now(CHAT, arguments, new Progress(chat, null, null, List.of()), clock);
     }
 
     /**
@@ -192,10 +197,11 @@ public record ResumePoint(String kind, String project, long interruptedAt, Strin
      *
      * @param arguments the agent's arguments
      * @param agent     what it had done
+     * @param clock     what the moment of the interrupt is read from
      * @return the point
      */
-    public static ResumePoint agent(List<String> arguments, Agent agent) {
-        return now(AGENT, arguments, null, agent, null, List.of());
+    public static ResumePoint agent(List<String> arguments, Agent agent, Clock clock) {
+        return now(AGENT, arguments, new Progress(null, agent, null, List.of()), clock);
     }
 
     /**
@@ -204,10 +210,11 @@ public record ResumePoint(String kind, String project, long interruptedAt, Strin
      * @param kind      {@link #LOOP} or {@link #LOOPFRESH}
      * @param arguments the loop's arguments
      * @param loop      how far it had got
+     * @param clock     what the moment of the interrupt is read from
      * @return the point
      */
-    public static ResumePoint loop(String kind, List<String> arguments, Loop loop) {
-        return now(kind, arguments, null, null, loop, List.of());
+    public static ResumePoint loop(String kind, List<String> arguments, Loop loop, Clock clock) {
+        return now(kind, arguments, new Progress(null, null, loop, List.of()), clock);
     }
 
     /**
@@ -215,16 +222,22 @@ public record ResumePoint(String kind, String project, long interruptedAt, Strin
      *
      * @param arguments the command's arguments
      * @param workers   how far each worker got
+     * @param clock     what the moment of the interrupt is read from
      * @return the point
      */
-    public static ResumePoint workers(List<String> arguments, List<Worker> workers) {
-        return now(WORKERS, arguments, null, null, null, workers);
+    public static ResumePoint workers(List<String> arguments, List<Worker> workers, Clock clock) {
+        return now(WORKERS, arguments, new Progress(null, null, null, workers), clock);
     }
 
-    private static ResumePoint now(String kind, List<String> arguments, Chat chat, Agent agent,
-                                   Loop loop, List<Worker> workers) {
-        return new ResumePoint(kind, projectHere(), System.currentTimeMillis(), THIS_PROCESS,
-                               arguments, chat, agent, loop, workers, List.of(), List.of());
+    /** How far the interrupted run got: the part that belongs to its kind, the rest empty. */
+    private record Progress(Chat chat, Agent agent, Loop loop, List<Worker> workers) {
+    }
+
+    private static ResumePoint now(String kind, List<String> arguments, Progress progress,
+                                   Clock clock) {
+        return new ResumePoint(kind, projectHere(), clock.millis(), THIS_PROCESS,
+                               arguments, progress.chat(), progress.agent(), progress.loop(),
+                               progress.workers(), List.of(), List.of());
     }
 
     /** @return the directory this process works in */

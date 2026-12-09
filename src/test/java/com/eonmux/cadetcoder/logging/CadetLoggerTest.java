@@ -1,42 +1,44 @@
 package com.eonmux.cadetcoder.logging;
 
+import com.eonmux.cadetcoder.config.LoggingConfig;
+import com.eonmux.cadetcoder.config.UiConfig;
 import com.eonmux.cadetcoder.testing.Await;
-import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
 import org.junit.*;
+import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
-import org.mockito.MockedStatic;
 import org.mockito.junit.MockitoJUnitRunner;
+import org.slf4j.LoggerFactory;
 
 import java.io.*;
 import java.lang.reflect.Field;
 import java.nio.file.*;
 
 import static org.junit.Assert.*;
-import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 import static com.eonmux.cadetcoder.testsupport.ConsoleAssertions.assertError;
 
 @RunWith (MockitoJUnitRunner.Silent.class)
 public class CadetLoggerTest {
 
-    @Mock
-    private ConfigManager mockConfigManager;
+
+    @Rule
+    public TemporaryFolder folder = new TemporaryFolder();
 
     @Mock
     private Configuration mockConfiguration;
 
     @Mock
-    private Configuration.LoggingConfig mockLoggingConfig;
+    private LoggingConfig mockLoggingConfig;
 
     @Mock
-    private Configuration.UiConfig mockUiConfig;
+    private UiConfig mockUiConfig;
 
     private ByteArrayOutputStream       errContent;
     private PrintStream                 originalErr;
     private Path                        testLogDir;
-    private MockedStatic<ConfigManager> configManagerMock;
+    private Configuration previousConfiguration;
 
     @Before
     public void setUp() throws Exception {
@@ -45,14 +47,10 @@ public class CadetLoggerTest {
         originalErr = System.err;
         System.setErr(new PrintStream(errContent));
 
-        // Create test log directory
-        testLogDir = Paths.get(System.getProperty("java.io.tmpdir"), "cadet-test-logs");
-        Files.createDirectories(testLogDir);
+        testLogDir = folder.getRoot().toPath();
 
         // Setup mocks
-        configManagerMock = mockStatic(ConfigManager.class);
-        configManagerMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-        when(mockConfigManager.getConfig()).thenReturn(mockConfiguration);
+        previousConfiguration = AdoptedConfiguration.replaceWith(mockConfiguration);
         when(mockConfiguration.getLogging()).thenReturn(mockLoggingConfig);
         when(mockConfiguration.getUi()).thenReturn(mockUiConfig);
         when(mockConfiguration.getBaseDir()).thenReturn(testLogDir.toString());
@@ -63,7 +61,7 @@ public class CadetLoggerTest {
         when(mockLoggingConfig.getMaxLogFiles()).thenReturn(5);
         when(mockLoggingConfig.isDebugEnabled()).thenReturn(true);
         when(mockLoggingConfig.isConsoleLoggingEnabled()).thenReturn(true);
-        when(mockUiConfig.getVerbosityLevel()).thenReturn(Configuration.UiConfig.VERBOSITY.VERBOSE.ordinal());
+        when(mockUiConfig.getVerbosityLevel()).thenReturn(UiConfig.VERBOSITY.VERBOSE.ordinal());
 
         // The log file has one writer for the whole process, and it resolved its destination from
         // whatever configuration was live when the first line was logged. Installing a mocked
@@ -77,18 +75,8 @@ public class CadetLoggerTest {
         // Restore System.err
         System.setErr(originalErr);
 
-        // Clean up test files
-        if (Files.exists(testLogDir)) {
-            Files.walk(testLogDir)
-                 .sorted((a, b) -> -a.compareTo(b))
-                 .map(Path::toFile)
-                 .forEach(File::delete);
-        }
-
         // Close static mock
-        if (configManagerMock != null) {
-            configManagerMock.close();
-        }
+        AdoptedConfiguration.restore(previousConfiguration);
 
         // With the mock gone, point the shared writer back at the real configured file so the next
         // test does not find its log lines in this test's deleted temp directory.
@@ -238,20 +226,18 @@ public class CadetLoggerTest {
      *
      * @return the full log file content once the fragment is present
      */
-    private String awaitLogFileContent(Path logFile, String expectedFragment) throws Exception {
-        long   deadline = System.currentTimeMillis() + 5000;
-        String content  = "";
-        while (System.currentTimeMillis() < deadline) {
-            if (Files.exists(logFile)) {
-                content = new String(Files.readAllBytes(logFile));
-                if (content.contains(expectedFragment)) {
-                    return content;
-                }
-            }
-            Await.settle();
+    private static String awaitLogFileContent(Path logFile, String expectedFragment) throws IOException {
+        Await.until("log file " + logFile + " to contain \"" + expectedFragment + "\"",
+                    () -> readOrEmpty(logFile).contains(expectedFragment));
+        return new String(Files.readAllBytes(logFile));
+    }
+
+    private static String readOrEmpty(Path logFile) {
+        try {
+            return Files.exists(logFile) ? new String(Files.readAllBytes(logFile)) : "";
+        } catch (IOException e) {
+            return "";
         }
-        fail("Log file " + logFile + " never contained \"" + expectedFragment + "\"; content was: " + content);
-        return content;
     }
 
     @Test
@@ -260,16 +246,8 @@ public class CadetLoggerTest {
 
         logger.warn("Test warning message");
 
-        // Wait for async logging
-        Await.settle();
-
-        // Verify log file was created and contains the warning
-        Path logFile = testLogDir.resolve("logs/cadet.log");
-        if (Files.exists(logFile)) {
-            String content = new String(Files.readAllBytes(logFile));
-            assertTrue(content.contains("WARN"));
-            assertTrue(content.contains("Test warning message"));
-        }
+        String content = awaitLogFileContent(testLogDir.resolve("logs/cadet.log"), "Test warning message");
+        assertTrue(content.contains("WARN"));
     }
 
     @Test
@@ -278,16 +256,8 @@ public class CadetLoggerTest {
 
         logger.info("Test info message");
 
-        // Wait for async logging
-        Await.settle();
-
-        // Verify log file was created and contains the info
-        Path logFile = testLogDir.resolve("logs/cadet.log");
-        if (Files.exists(logFile)) {
-            String content = new String(Files.readAllBytes(logFile));
-            assertTrue(content.contains("INFO"));
-            assertTrue(content.contains("Test info message"));
-        }
+        String content = awaitLogFileContent(testLogDir.resolve("logs/cadet.log"), "Test info message");
+        assertTrue(content.contains("INFO"));
     }
 
     @Test
@@ -301,16 +271,8 @@ public class CadetLoggerTest {
         assertTrue(consoleOutput.contains("[DEBUG]"));
         assertTrue(consoleOutput.contains("Test debug message"));
 
-        // Wait for async logging
-        Await.settle();
-
-        // Verify log file contains debug message
-        Path logFile = testLogDir.resolve("logs/cadet.log");
-        if (Files.exists(logFile)) {
-            String content = new String(Files.readAllBytes(logFile));
-            assertTrue(content.contains("DEBUG"));
-            assertTrue(content.contains("Test debug message"));
-        }
+        String content = awaitLogFileContent(testLogDir.resolve("logs/cadet.log"), "Test debug message");
+        assertTrue(content.contains("DEBUG"));
     }
 
     @Test
@@ -335,36 +297,26 @@ public class CadetLoggerTest {
 
         logger.trace("Test trace message");
 
-        // Wait for async logging
-        Await.settle();
-
-        // Verify log file contains trace message
-        Path logFile = testLogDir.resolve("logs/cadet.log");
-        if (Files.exists(logFile)) {
-            String content = new String(Files.readAllBytes(logFile));
-            assertTrue(content.contains("TRACE"));
-            assertTrue(content.contains("Test trace message"));
-        }
+        String content = awaitLogFileContent(testLogDir.resolve("logs/cadet.log"), "Test trace message");
+        assertTrue(content.contains("TRACE"));
     }
 
     @Test
     public void testIsDebugEnabled() {
         CadetLogger logger = CadetLogger.getLogger(CadetLoggerTest.class);
 
-        // This depends on the underlying SLF4J logger configuration
-        // Just verify the method exists and returns a boolean
-        boolean result = logger.isDebugEnabled();
-        assertTrue(result || !result);
+        // Answered by the SLF4J logger of the same name, whose level is SLF4J's configuration.
+        assertEquals(LoggerFactory.getLogger(CadetLoggerTest.class).isDebugEnabled(),
+                     logger.isDebugEnabled());
     }
 
     @Test
     public void testIsTraceEnabled() {
         CadetLogger logger = CadetLogger.getLogger(CadetLoggerTest.class);
 
-        // This depends on the underlying SLF4J logger configuration
-        // Just verify the method exists and returns a boolean
-        boolean result = logger.isTraceEnabled();
-        assertTrue(result || !result);
+        // Answered by the SLF4J logger of the same name, whose level is SLF4J's configuration.
+        assertEquals(LoggerFactory.getLogger(CadetLoggerTest.class).isTraceEnabled(),
+                     logger.isTraceEnabled());
     }
 
     @Test
@@ -384,6 +336,7 @@ public class CadetLoggerTest {
     public void testLogFileCreationFailure() {
         // Set invalid log file path
         when(mockLoggingConfig.getLogFile()).thenReturn("/invalid/path/that/does/not/exist/cadet.log");
+        CadetLogger.reopenLogFile();
 
         CadetLogger logger = CadetLogger.getLogger(CadetLoggerTest.class);
 
@@ -391,6 +344,7 @@ public class CadetLoggerTest {
         logger.error("Error message");
 
         String output = errContent.toString();
+        assertTrue(output.contains("Failed to open log file"));
         assertTrue(output.contains("✗ Error message"));
     }
 
@@ -426,18 +380,11 @@ public class CadetLoggerTest {
 
         logger.info("Formatted message");
 
-        // Wait for async logging
-        Await.settle();
-
-        Path logFile = testLogDir.resolve("logs/cadet.log");
-        if (Files.exists(logFile)) {
-            String content = new String(Files.readAllBytes(logFile));
-            // Check format includes timestamp, thread, level, logger name, and message
-            assertTrue(content.matches("(?s).*\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3}.*"));
-            assertTrue(content.contains("INFO"));
-            assertTrue(content.contains("TestLogger"));
-            assertTrue(content.contains("Formatted message"));
-        }
+        String content = awaitLogFileContent(testLogDir.resolve("logs/cadet.log"), "Formatted message");
+        // Check format includes timestamp, thread, level, logger name, and message
+        assertTrue(content.matches("(?s).*\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3}.*"));
+        assertTrue(content.contains("INFO"));
+        assertTrue(content.contains("TestLogger"));
     }
 
     @Test
@@ -466,31 +413,27 @@ public class CadetLoggerTest {
             thread.join();
         }
 
-        // Wait for async logging
-        Await.settle();
-
         // Verify all messages were logged
         Path logFile = testLogDir.resolve("logs/cadet.log");
-        if (Files.exists(logFile)) {
-            String content = new String(Files.readAllBytes(logFile));
-            for (int i = 0; i < threadCount; i++) {
-                for (int j = 0; j < messagesPerThread; j++) {
-                    assertTrue(content.contains("Thread " + i + " message " + j));
-                }
+        for (int i = 0; i < threadCount; i++) {
+            for (int j = 0; j < messagesPerThread; j++) {
+                String message = "Thread " + i + " message " + j;
+                assertTrue(awaitLogFileContent(logFile, message).contains(message));
             }
         }
     }
 
     @Test
-    public void testAbsolutePathLogFile() {
-        String absolutePath = testLogDir.resolve("absolute-test.log").toString();
-        when(mockLoggingConfig.getLogFile()).thenReturn(absolutePath);
+    public void testAbsolutePathLogFile() throws Exception {
+        Path absolutePath = testLogDir.resolve("absolute-test.log");
+        when(mockLoggingConfig.getLogFile()).thenReturn(absolutePath.toString());
+        CadetLogger.reopenLogFile();
 
         CadetLogger logger = CadetLogger.getLogger(CadetLoggerTest.class);
         logger.info("Test with absolute path");
 
-        // Just verify no exceptions are thrown
-        assertTrue(true);
+        // An absolute setting is used as it stands, not resolved under the base directory.
+        assertTrue(awaitLogFileContent(absolutePath, "Test with absolute path").contains("INFO"));
     }
 
     /** Differently-named loggers share one file, and each line still says which one wrote it. */

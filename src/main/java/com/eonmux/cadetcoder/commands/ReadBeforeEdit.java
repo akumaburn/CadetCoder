@@ -41,15 +41,19 @@ import java.util.concurrent.ConcurrentHashMap;
  * a run has no identity down here, workers run several at once in one process, and a reset by one
  * of them would refuse the others' edits for reasons they could not see. A record that is too
  * generous never refuses an edit that should have been allowed, which is the failure that would
- * make this rule intolerable to work under.</p>
+ * make this rule intolerable to work under. So the program builds one record for the process and
+ * hands the same one to every command that reads, writes or changes a file, in every registry it
+ * makes.</p>
+ *
+ * <p>Nothing is forgotten while the process runs, so the record grows by one path for each file
+ * the session read or wrote -- the files the work touched, which is what it exists to know.</p>
+ *
+ * <p>Thread-safe: the record is a concurrent set.</p>
  */
-final class ReadBeforeEdit {
+public final class ReadBeforeEdit {
 
     /** Absolute paths whose contents somebody in this process has actually seen. */
-    private static final Set<String> SEEN = ConcurrentHashMap.newKeySet();
-
-    private ReadBeforeEdit() {
-    }
+    private final Set<String> seen = ConcurrentHashMap.newKeySet();
 
     /**
      * Records that a file's contents have been put in front of the model.
@@ -60,10 +64,10 @@ final class ReadBeforeEdit {
      *
      * @param file the file that was read or written; {@code null} is ignored
      */
-    static void sawContents(Path file) {
+    void sawContents(Path file) {
         String key = keyFor(file);
         if (key != null) {
-            SEEN.add(key);
+            seen.add(key);
         }
     }
 
@@ -74,12 +78,12 @@ final class ReadBeforeEdit {
      * @param command the command asking, named as the model would type it
      * @return {@code null} when the change may go ahead, otherwise what to tell the model
      */
-    static String reasonNotToChange(Path file, String command) {
+    String reasonNotToChange(Path file, String command) {
         if (!ModelDispatch.isModelDriven()) {
             return null;
         }
         String key = keyFor(file);
-        if (key == null || SEEN.contains(key)) {
+        if (key == null || seen.contains(key)) {
             return null;
         }
         if (!Files.isRegularFile(file)) {
@@ -90,11 +94,6 @@ final class ReadBeforeEdit {
         return "Error: " + file.getFileName() + " has not been read in this session, so "
                + command + " would be working from a guess at what it contains. Nothing was "
                + "changed. Read it first: read " + file;
-    }
-
-    /** Forgets every file. Intended for tests, which must not inherit each other's reads. */
-    static void forgetEverything() {
-        SEEN.clear();
     }
 
     /**
@@ -110,7 +109,7 @@ final class ReadBeforeEdit {
             // Two spellings of one path must not read as two files. Case is the spelling that
             // differs without the path differing, on the systems where it does.
             return isCaseInsensitive() ? absolute.toLowerCase(Locale.ROOT) : absolute;
-        } catch (RuntimeException unusable) {
+        } catch (SecurityException unusable) {
             return null;
         }
     }

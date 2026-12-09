@@ -1,13 +1,14 @@
 package com.eonmux.cadetcoder.context;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.ContextConfig;
+import com.eonmux.cadetcoder.config.IndexingConfig;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import org.mockito.MockedStatic;
 
 import java.io.File;
 import java.io.IOException;
@@ -15,9 +16,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * What the index holds is what the file holds.
@@ -42,6 +40,9 @@ public class IndexedTextKeepsItsCharactersTest {
     private File   projectDir;
     private String originalWorkingDir;
 
+    private final OpenedEngines engines = new OpenedEngines();
+    private Configuration       config;
+
     @Before
     public void setUp() throws Exception {
         originalWorkingDir = System.getProperty("user.dir");
@@ -54,7 +55,7 @@ public class IndexedTextKeepsItsCharactersTest {
         if (originalWorkingDir != null) {
             System.setProperty("user.dir", originalWorkingDir);
         }
-        ContextEngine.resetInstance();
+        engines.close();
     }
 
     private void write(String name, byte[] contents) throws IOException {
@@ -64,43 +65,34 @@ public class IndexedTextKeepsItsCharactersTest {
     }
 
     /** A configuration whose index lives in its own temporary directory. */
-    private MockedStatic<ConfigManager> configuredEngine() throws IOException {
-        MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class);
-        ConfigManager               manager    = mock(ConfigManager.class);
-        Configuration               config     = new Configuration();
+    private void configuredEngine() throws IOException {
+        config = TestServices.create(tempFolder.newFolder().toPath()).settings();
 
-        Configuration.IndexingConfig indexing = new Configuration.IndexingConfig();
+        IndexingConfig indexing = config.getIndexing();
         indexing.setEnabled(false);
         indexing.setIndexLocation(tempFolder.newFolder("index-" + System.nanoTime()).getAbsolutePath());
         indexing.setExcludePatterns(new String[] {".git", "node_modules"});
-        config.setIndexing(indexing);
 
-        Configuration.ContextConfig context = new Configuration.ContextConfig();
+        ContextConfig context = config.getContext();
         context.setMaxFiles(50);
-        config.setContext(context);
-
-        when(manager.getConfig()).thenReturn(config);
-        configMock.when(ConfigManager::getInstance).thenReturn(manager);
-        return configMock;
     }
 
     @Test
     public void aNonAsciiIdentifierIsStillFindable() throws Exception {
-        try (MockedStatic<ConfigManager> ignored = configuredEngine()) {
-            write("src/Grüße.java",
-                  "class Gruesse { String begrüßung = \"guten Tag\"; }\n".getBytes(StandardCharsets.UTF_8));
-            write("docs/ja.md", "検索できること\n".getBytes(StandardCharsets.UTF_8));
+        configuredEngine();
+        write("src/Grüße.java",
+              "class Gruesse { String begrüßung = \"guten Tag\"; }\n".getBytes(StandardCharsets.UTF_8));
+        write("docs/ja.md", "検索できること\n".getBytes(StandardCharsets.UTF_8));
 
-            ContextEngine engine = ContextEngine.getInstance();
-            engine.reindex();
+        ContextEngine engine = engines.open(config);
+        engine.reindex();
 
-            assertThat(engine.search("begrüßung"))
-                    .as("the file says begrüßung; the index must say it too")
-                    .isNotEmpty();
-            assertThat(engine.search("検索できること"))
-                    .as("a project is not required to be written in ASCII")
-                    .isNotEmpty();
-        }
+        assertThat(engine.search("begrüßung"))
+                .as("the file says begrüßung; the index must say it too")
+                .isNotEmpty();
+        assertThat(engine.search("検索できること"))
+                .as("a project is not required to be written in ASCII")
+                .isNotEmpty();
     }
 
     /**
@@ -111,20 +103,19 @@ public class IndexedTextKeepsItsCharactersTest {
      */
     @Test
     public void oneUndecodableByteDoesNotCostTheWholeFile() throws Exception {
-        try (MockedStatic<ConfigManager> ignored = configuredEngine()) {
-            byte[] latin1Comment = new byte[] {'/', '/', ' ', 'c', 'a', 'f', (byte) 0xE9, '\n'};
-            byte[] rest          = "class Kept { /* survivingmarker */ }\n".getBytes(StandardCharsets.UTF_8);
-            byte[] both          = new byte[latin1Comment.length + rest.length];
-            System.arraycopy(latin1Comment, 0, both, 0, latin1Comment.length);
-            System.arraycopy(rest, 0, both, latin1Comment.length, rest.length);
-            write("src/Legacy.java", both);
+        configuredEngine();
+        byte[] latin1Comment = new byte[] {'/', '/', ' ', 'c', 'a', 'f', (byte) 0xE9, '\n'};
+        byte[] rest          = "class Kept { /* survivingmarker */ }\n".getBytes(StandardCharsets.UTF_8);
+        byte[] both          = new byte[latin1Comment.length + rest.length];
+        System.arraycopy(latin1Comment, 0, both, 0, latin1Comment.length);
+        System.arraycopy(rest, 0, both, latin1Comment.length, rest.length);
+        write("src/Legacy.java", both);
 
-            ContextEngine engine = ContextEngine.getInstance();
-            engine.reindex();
+        ContextEngine engine = engines.open(config);
+        engine.reindex();
 
-            assertThat(engine.search("survivingmarker"))
-                    .as("the bad byte is replaced; everything around it is still indexed")
-                    .isNotEmpty();
-        }
+        assertThat(engine.search("survivingmarker"))
+                .as("the bad byte is replaced; everything around it is still indexed")
+                .isNotEmpty();
     }
 }

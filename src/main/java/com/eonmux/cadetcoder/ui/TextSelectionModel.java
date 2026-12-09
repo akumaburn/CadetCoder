@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.ui;
 
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Pure-logic model of a click-drag text selection over a list of already-rendered
@@ -31,7 +32,7 @@ public final class TextSelectionModel {
     /**
      * The inactive/empty selection singleton. Has no anchor: {@link #isActive()} is
      * {@code false}, bounds return {@code -1}, {@link #spanForRow(int, int)} returns
-     * {@code null}, and {@link #extract(List)} returns {@code ""}.
+     * nothing, and {@link #extract(List)} returns {@code ""}.
      */
     public static final TextSelectionModel EMPTY = new TextSelectionModel();
 
@@ -176,51 +177,36 @@ public final class TextSelectionModel {
      * </ul>
      *
      * <p>{@code from} and {@code to} are clamped into {@code [0, rowLength]}. Returns
-     * {@code null} if {@code !isActive()}, {@code row < startRow}, {@code row > endRow},
+     * nothing if {@code !isActive()}, {@code row < startRow}, {@code row > endRow},
      * or the clamped {@code from >= to}. {@code rowLength} is treated as non-negative
      * (negative values clamp to {@code 0}).
      */
-    public int[] spanForRow(int row, int rowLength) {
-        if (!active) {
-            return null;
+    public Optional<Span> spanForRow(int row, int rowLength) {
+        if (!active || row < startRow() || row > endRow()) {
+            return Optional.empty();
         }
-        int sRow = startRow();
-        int eRow = endRow();
-        if (row < sRow || row > eRow) {
-            return null;
-        }
-
-        int max = rowLength < 0 ? 0 : rowLength;
-
-        int rawFrom;
-        int rawTo;
-        boolean singleRow = sRow == eRow;
-        if (singleRow) {
-            rawFrom = startCol();
-            rawTo = endCol();
-        } else if (row == sRow) {
-            rawFrom = startCol();
-            rawTo = max;
-        } else if (row == eRow) {
-            rawFrom = 0;
-            rawTo = endCol();
-        } else {
-            rawFrom = 0;
-            rawTo = max;
-        }
-
-        int from = clampToRange(rawFrom, max);
-        int to = clampToRange(rawTo, max);
+        int max  = rowLength < 0 ? 0 : rowLength;
+        int from = clampToRange(row == startRow() ? startCol() : 0, max);
+        int to   = clampToRange(row == endRow() ? endCol() : max, max);
         if (from >= to) {
-            return null;
+            return Optional.empty();
         }
-        return new int[] {from, to};
+        return Optional.of(new Span(from, to));
+    }
+
+    /**
+     * The selected columns of one row.
+     *
+     * @param from the first selected column
+     * @param to   the column after the last selected one; always greater than {@code from}
+     */
+    public record Span(int from, int to) {
     }
 
     /**
      * Extracts the selected text from {@code docLines} (the document's rendered lines),
      * joining rows with {@code "\n"}. Uses {@link #spanForRow(int, int)} semantics; rows
-     * beyond {@code docLines} size or with {@code null} spans contribute an empty string
+     * beyond {@code docLines} size or with no span contribute an empty string
      * (so an empty middle row contributes an empty segment between newlines).
      *
      * <p>Returns {@code ""} if {@code !isActive()}, the selection is empty, or
@@ -234,26 +220,27 @@ public final class TextSelectionModel {
 
         int sRow = startRow();
         int eRow = endRow();
-        int size = docLines.size();
 
         StringBuilder out = new StringBuilder();
         for (int row = sRow; row <= eRow; row++) {
             if (row > sRow) {
                 out.append('\n');
             }
-            if (row < 0 || row >= size) {
-                // Out-of-range row: contributes empty text but preserves newline structure.
-                continue;
-            }
-            String text = docLines.get(row);
-            if (text == null) {
-                text = "";
-            }
-            int[] span = spanForRow(row, text.length());
-            if (span != null) {
-                out.append(text, span[0], span[1]);
-            }
+            String text = rowText(docLines, row);
+            spanForRow(row, text.length()).ifPresent(span -> out.append(text, span.from(), span.to()));
         }
         return out.toString();
+    }
+
+    /**
+     * The text of one document row; an out-of-range row contributes empty text, which keeps the
+     * newline structure of the selection.
+     */
+    private static String rowText(List<String> docLines, int row) {
+        if (row < 0 || row >= docLines.size()) {
+            return "";
+        }
+        String text = docLines.get(row);
+        return text == null ? "" : text;
     }
 }

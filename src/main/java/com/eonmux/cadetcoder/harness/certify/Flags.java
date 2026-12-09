@@ -41,25 +41,32 @@ final class Flags {
      * @return every disagreement, empty when there is none
      */
     static List<Violation> check(WorldModel model, Object state, Map<String, Object> recorded) {
-        List<Violation> found = new ArrayList<>();
-        boolean         reached;
+        boolean reached;
         try {
             reached = model.isGoal(state);
         } catch (ModelException failure) {
             return List.of(new Violation("goal_predicate", failure.getMessage()));
         }
-        boolean really = Json.truthy(recorded.get(StepOutcome.GOAL_FLAG));
+        List<Violation> found  = new ArrayList<>();
+        boolean         really = Json.truthy(recorded.get(StepOutcome.GOAL_FLAG));
         if (reached != really) {
             found.add(new Violation("goal_predicate", "is_goal said " + reached
                                                       + ", the environment reported " + really));
         }
+        found.addAll(namedFlags(model, state, recorded));
+        return List.copyOf(found);
+    }
+
+    /** The disagreements about the flags the model names, or why it could not name them. */
+    private static List<Violation> namedFlags(WorldModel model, Object state,
+                                              Map<String, Object> recorded) {
         Map<String, Object> claimed;
         try {
             claimed = model.flags(state);
         } catch (ModelException failure) {
-            found.add(new Violation("flags", failure.getMessage()));
-            return List.copyOf(found);
+            return List.of(new Violation("flags", failure.getMessage()));
         }
+        List<Violation> found = new ArrayList<>();
         claimed.forEach((name, value) -> {
             boolean predicted = Json.truthy(value);
             boolean happened  = Json.truthy(recorded.get(name));
@@ -68,6 +75,6 @@ final class Flags {
                                                         + ", the environment reported " + happened));
             }
         });
-        return List.copyOf(found);
+        return found;
     }
 }

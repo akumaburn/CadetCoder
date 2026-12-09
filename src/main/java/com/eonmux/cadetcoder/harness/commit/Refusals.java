@@ -5,7 +5,6 @@ import com.eonmux.cadetcoder.harness.env.Environment;
 import com.eonmux.cadetcoder.harness.env.Reversibility;
 import com.eonmux.cadetcoder.harness.ledger.Ledger;
 import com.eonmux.cadetcoder.harness.model.WorldModel;
-import com.eonmux.cadetcoder.harness.plan.PlanAudit;
 
 import java.util.List;
 
@@ -80,20 +79,25 @@ final class Refusals {
      * something is not a reason to refuse the first three when the first three are all that will
      * run -- and the fourth will be asked about again, on its own evidence, when it is proposed
      * next.</p>
+     *
+     * @param env      the world, which says what each action spends
+     * @param running  the steps that will actually run, in order
+     * @param policy   what the gate allows
+     * @param evidence what stands behind the plan
+     * @return why a step may not happen, or {@code null} when every one may
      */
-    static String reversibility(Environment env, List<Object> actions, int count,
-                                CommitPolicy policy, WorldModel model, Certificate certificate,
-                                PlanAudit audit) {
-        for (int at = 0; at < count; at++) {
-            Object        action = actions.get(at);
+    static String reversibility(Environment env, List<Object> running, CommitPolicy policy,
+                                PlanEvidence evidence) {
+        for (int at = 0; at < running.size(); at++) {
+            Object        action = running.get(at);
             Reversibility kind   = env.reversibility(action);
             if (kind == Reversibility.IRREVERSIBLE) {
-                String refusal = irreversible(action, at, policy, model, certificate, audit);
+                String refusal = irreversible(action, at, policy, evidence);
                 if (refusal != null) {
                     return "step " + at + " is irreversible: " + refusal;
                 }
             } else if (kind == Reversibility.COSTLY && policy.costlyRequiresModel()
-                       && model == null) {
+                       && evidence.model() == null) {
                 return "step " + at + " is costly and this policy requires a certified model "
                        + "behind anything that spends something real";
             }
@@ -101,22 +105,21 @@ final class Refusals {
         return null;
     }
 
-    private static String irreversible(Object action, int at, CommitPolicy policy, WorldModel model,
-                                       Certificate certificate, PlanAudit audit) {
+    private static String irreversible(Object action, int at, CommitPolicy policy,
+                                       PlanEvidence evidence) {
         return switch (policy.irreversible()) {
             case ALLOW -> null;
             case DENY -> "this policy denies irreversible actions outright";
-            case CERTIFIED -> certified(at, model, certificate, audit);
-            case APPROVAL -> approved(action, at, policy, model, certificate, audit);
+            case CERTIFIED -> certified(at, evidence);
+            case APPROVAL -> approved(action, at, policy, evidence);
         };
     }
 
-    private static String certified(int at, WorldModel model, Certificate certificate,
-                                    PlanAudit audit) {
-        if (model == null || certificate == null || !certificate.green()) {
+    private static String certified(int at, PlanEvidence evidence) {
+        if (!evidence.certifiedGreen()) {
             return "it requires a green certified model";
         }
-        List<String> arms = audit.untestedArms().get(at);
+        List<String> arms = evidence.audit().untestedArms().get(at);
         if (arms != null) {
             return "this step exercises untested rules " + arms
                    + "; test them on a reversible path first";
@@ -124,21 +127,22 @@ final class Refusals {
         return null;
     }
 
-    private static String approved(Object action, int at, CommitPolicy policy, WorldModel model,
-                                   Certificate certificate, PlanAudit audit) {
+    private static String approved(Object action, int at, CommitPolicy policy,
+                                   PlanEvidence evidence) {
         if (policy.approval() == null) {
             return "this policy needs approval but nobody was given to approve it";
         }
-        return policy.approval().approves(action, context(at, model, certificate, audit))
+        return policy.approval().approves(action, context(at, evidence))
                ? null
                : "approval was refused";
     }
 
     /** What whoever is asked needs to know: which step, which model, and how much it is trusted. */
-    private static String context(int at, WorldModel model, Certificate certificate,
-                                  PlanAudit audit) {
+    private static String context(int at, PlanEvidence evidence) {
+        WorldModel  model       = evidence.model();
+        Certificate certificate = evidence.certificate();
         return "step " + at + ", model=" + (model == null ? "none" : model.digest())
                + ", certified=" + (certificate != null && certificate.green() ? "green" : "no")
-               + ", untested=" + audit.untestedArms().containsKey(at);
+               + ", untested=" + evidence.audit().untestedArms().containsKey(at);
     }
 }

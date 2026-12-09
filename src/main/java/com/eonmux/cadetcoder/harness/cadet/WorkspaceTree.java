@@ -60,18 +60,19 @@ public record WorkspaceTree(List<String> paths, int total, String digest) {
      * every other project walk in this codebase uses -- an agent that watched {@code target/} would
      * see a thousand files change every time it compiled and learn nothing from any of them.</p>
      *
-     * @param root the workspace root
+     * @param root     the workspace root
+     * @param treeWalk what of the workspace is skipped
      * @return what is in it
      * @throws IllegalArgumentException if the root is not a directory
      * @throws UncheckedIOException     if the root cannot be walked at all, which is a workspace
      *                                  that has gone away underneath the run rather than a file
      *                                  that could not be read
      */
-    public static WorkspaceTree of(Path root) {
+    public static WorkspaceTree of(Path root, ProjectTreeWalk treeWalk) {
         if (root == null || !Files.isDirectory(root)) {
             throw new IllegalArgumentException("there is no workspace at " + root);
         }
-        Map<String, String> found = walked(root);
+        Map<String, String> found = walked(root, treeWalk);
         List<String>        shown = new ArrayList<>(found.keySet());
         if (shown.size() > PATHS_SHOWN) {
             shown = new ArrayList<>(shown.subList(0, PATHS_SHOWN));
@@ -93,40 +94,51 @@ public record WorkspaceTree(List<String> paths, int total, String digest) {
      * make an unreadable file indistinguishable from a deleted one, and a permission change would
      * read as a deletion that never happened.</p>
      */
-    private static Map<String, String> walked(Path root) {
-        Map<String, String> found = new TreeMap<>();
+    private static Map<String, String> walked(Path root, ProjectTreeWalk treeWalk) {
+        Walk walk = new Walk(root, treeWalk);
         try {
-            Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
-
-                @Override
-                public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes about) {
-                    return ProjectTreeWalk.isPruned(root, directory) ? FileVisitResult.SKIP_SUBTREE
-                                                                     : FileVisitResult.CONTINUE;
-                }
-
-                @Override
-                public FileVisitResult visitFile(Path file, BasicFileAttributes about) {
-                    record(found, root, file, about.size(), about.lastModifiedTime().toMillis());
-                    return FileVisitResult.CONTINUE;
-                }
-
-                @Override
-                public FileVisitResult visitFileFailed(Path file, IOException failure) {
-                    record(found, root, file, UNREADABLE, UNREADABLE);
-                    return FileVisitResult.CONTINUE;
-                }
-            });
+            Files.walkFileTree(root, walk);
         } catch (IOException failure) {
             throw new UncheckedIOException("the workspace at " + root + " could not be read",
                                            failure);
         }
-        return found;
+        return walk.found;
     }
 
-    private static void record(Map<String, String> found, Path root, Path file, long size,
-                               long modified) {
-        String path = relative(root, file);
-        found.put(path, path + " " + size + " " + modified);
+    /** One walk of a workspace, collecting each file's path with its size and time. */
+    private static final class Walk extends SimpleFileVisitor<Path> {
+
+        private final Path                root;
+        private final ProjectTreeWalk     treeWalk;
+        private final Map<String, String> found = new TreeMap<>();
+
+        Walk(Path root, ProjectTreeWalk treeWalk) {
+            this.root     = root;
+            this.treeWalk = treeWalk;
+        }
+
+        @Override
+        public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes about) {
+            return treeWalk.isPruned(root, directory) ? FileVisitResult.SKIP_SUBTREE
+                                                      : FileVisitResult.CONTINUE;
+        }
+
+        @Override
+        public FileVisitResult visitFile(Path file, BasicFileAttributes about) {
+            record(file, about.size(), about.lastModifiedTime().toMillis());
+            return FileVisitResult.CONTINUE;
+        }
+
+        @Override
+        public FileVisitResult visitFileFailed(Path file, IOException failure) {
+            record(file, UNREADABLE, UNREADABLE);
+            return FileVisitResult.CONTINUE;
+        }
+
+        private void record(Path file, long size, long modified) {
+            String path = relative(root, file);
+            found.put(path, path + " " + size + " " + modified);
+        }
     }
 
     /**

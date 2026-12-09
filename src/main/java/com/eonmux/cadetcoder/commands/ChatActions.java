@@ -1,11 +1,12 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.OutputFormatter;
+import com.eonmux.cadetcoder.ai.parsing.AIAction;
 import com.eonmux.cadetcoder.ai.parsing.ParsedAction;
 import com.eonmux.cadetcoder.ai.parsing.ParsedResponse;
 import com.eonmux.cadetcoder.ai.parsing.ResponseParsingEngine;
 import com.eonmux.cadetcoder.ai.parsing.toolcalls.ToolCalls;
 import com.eonmux.cadetcoder.ui.CommandOutputVisibility;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -20,6 +21,8 @@ import java.util.regex.Pattern;
  * attempt at an action that came out malformed. The third is the one that costs something to get
  * wrong -- read as an answer, the run reports success having done nothing at all -- so it is
  * detected positively rather than assumed from the absence of a parse.</p>
+ *
+ * <p>Thread-safe: it holds no state.</p>
  */
 final class ChatActions {
 
@@ -54,6 +57,21 @@ final class ChatActions {
 
     /** A reasoning block some models write inline, which is not part of the reply. */
     private static final Pattern THINKING = Pattern.compile("<think>.*?</think>", Pattern.DOTALL);
+
+    /** The two replies a format correction accepts, as {@link #formatHint} states them. */
+    private static final String THE_FORMAT =
+            "\n\nReply with exactly ONE action block, in this format and no other:\n\n"
+            + "ACTION_START\n"
+            + "COMMAND: read\n"
+            + "ARGS: src/main/java/Example.java\n"
+            + "REASON: Read the example file to understand the structure\n"
+            + "ACTION_END\n\n"
+            + "COMMAND must be one of the available commands, ARGS the arguments it takes, "
+            + "and REASON why this step helps.\n\n"
+            + "If instead you already have everything you need, reply with a single line "
+            + "beginning:\n\n"
+            + "SUCCESS: <your complete answer>\n\n"
+            + "Generate your response now:";
 
     private ChatActions() {
     }
@@ -168,41 +186,57 @@ final class ChatActions {
     }
 
     /**
+     * The actions a parsed reply actually asks for.
+     *
+     * <p>A low-confidence fuzzy or semantic fallback means the model answered in prose rather than
+     * asking for a tool, so nothing is run for it: executing the parser's guess is how a run ends up
+     * reading a file nobody named.</p>
+     *
+     * @param parsed the engine's result
+     * @param log    where to record what was converted, skipped, and doubted
+     * @return the runnable actions, in order; empty for a fallback-only parse
+     */
+    static List<AIAction> requestedBy(ParsedResponse parsed, LoggingCommandSupport log) {
+        return isFallbackOnly(parsed) ? new ArrayList<>() : runnable(parsed, log);
+    }
+
+    /**
      * The actions of a parse, in the form the dispatcher takes them.
      *
      * @param parsed the engine's result
      * @param log    where to record what was converted, skipped, and doubted
      * @return the runnable actions, in order
      */
-    static List<ChatCommand.AIAction> runnable(ParsedResponse parsed, LoggingCommandSupport log) {
-        List<ChatCommand.AIAction> runnable = new ArrayList<>();
-
+    static List<AIAction> runnable(ParsedResponse parsed, LoggingCommandSupport log) {
+        List<AIAction> runnable = new ArrayList<>();
         for (ParsedAction action : parsed.getActions()) {
             log.logDebug("Action Conversion",
                     String.format("Converting action: %s (confidence: %.2f, validation: %s)",
                                   action.getCommand(), action.getConfidence(), action.getValidation()));
-
             if (isUnexecutable(action)) {
                 log.logWarning("Action Validation", String.format(
                         "Skipping unexecutable action '%s' (%s) - diverting to format correction",
                         action.getCommand(), action.getValidation()));
                 continue;
             }
-
             runnable.add(action.toLegacyAction());
-
-            if (action.getValidation() != ParsedAction.ValidationResult.VALID) {
-                log.logWarning("Action Validation",
-                        String.format("Action '%s' has validation issues: %s",
-                                      action.getCommand(), action.getValidationMessage()));
-            }
-            if (action.isLowConfidence()) {
-                log.logWarning("Action Confidence",
-                        String.format("Action '%s' has low confidence: %.2f",
-                                      action.getCommand(), action.getConfidence()));
-            }
+            logDoubts(action, log);
         }
         return runnable;
+    }
+
+    /** Records what makes a runnable action doubtful: a validation issue, or low confidence. */
+    private static void logDoubts(ParsedAction action, LoggingCommandSupport log) {
+        if (action.getValidation() != ParsedAction.ValidationResult.VALID) {
+            log.logWarning("Action Validation",
+                    String.format("Action '%s' has validation issues: %s",
+                                  action.getCommand(), action.getValidationMessage()));
+        }
+        if (action.isLowConfidence()) {
+            log.logWarning("Action Confidence",
+                    String.format("Action '%s' has low confidence: %.2f",
+                                  action.getCommand(), action.getConfidence()));
+        }
     }
 
     /**
@@ -234,14 +268,12 @@ final class ChatActions {
     /**
      * What to tell a model whose reply could not be parsed.
      *
-     * <h2>Why this restates the system prompt rather than offering a way round it</h2>
+     * <h2>Why this restates the system prompt</h2>
      *
-     * <p>The correction has to ask for the format the model was instructed to use. It asked for the
-     * opposite: it opened with "Please use this EXACT JSON format", showed a JSON object, and
-     * offered the ACTION block as the "Alternative" -- while the system prompt says to use only
-     * ACTION_START/ACTION_END and lists that same JSON object among the formats that must not be
-     * used. The one moment the model is being corrected was the moment it was told to switch to
-     * the format its instructions forbid, and a model that complied was corrected again.</p>
+     * <p>The correction asks for the format the model was instructed to use, and only that one. The
+     * system prompt lists a JSON object among the formats that must not be used, so a correction
+     * that offered it -- the one moment the model is being corrected -- would tell it to switch to
+     * the format its instructions forbid.</p>
      *
      * <p>The failure is a reply that carried neither an action nor a completion, so both accepted
      * replies are named: one ACTION block, or a SUCCESS line.</p>
@@ -252,7 +284,6 @@ final class ChatActions {
     static String formatHint(ParsedResponse parsed) {
         StringBuilder hint = new StringBuilder();
         hint.append("Your response could not be parsed. ");
-
         if (parsed.getStrategyUsed() != null) {
             hint.append(String.format("Last attempted strategy: %s. ", parsed.getStrategyUsed()));
         }
@@ -261,21 +292,7 @@ final class ChatActions {
             hint.append(String.join(", ", parsed.getErrors()));
             hint.append(". ");
         }
-
-        hint.append("\n\nReply with exactly ONE action block, in this format and no other:\n\n");
-        hint.append("ACTION_START\n");
-        hint.append("COMMAND: read\n");
-        hint.append("ARGS: src/main/java/Example.java\n");
-        hint.append("REASON: Read the example file to understand the structure\n");
-        hint.append("ACTION_END\n\n");
-        hint.append("COMMAND must be one of the available commands, ARGS the arguments it takes, "
-                    + "and REASON why this step helps.\n\n");
-        hint.append("If instead you already have everything you need, reply with a single line "
-                    + "beginning:\n\n");
-        hint.append("SUCCESS: <your complete answer>\n\n");
-        hint.append("Generate your response now:");
-
-        return hint.toString();
+        return hint.append(THE_FORMAT).toString();
     }
 
     /**
@@ -285,27 +302,27 @@ final class ChatActions {
      * command's result into a nested, Tab-navigable section, so each action the model takes becomes
      * one browsable step of the run.</p>
      *
-     * <p>The model's stated reason follows on its own line. It had been printed while
-     * {@code System.out} was still redirected into the capture buffer, and that buffer had already
-     * been snapshotted, so the reason reached neither the console nor the model -- it was simply
-     * discarded. It is the one piece of an action that explains the run, so it is worth a line.</p>
+     * <p>The model's stated reason follows on its own line. It is printed here, before the command
+     * runs and its output is captured, because printed inside the capture it would reach neither the
+     * console nor the model. It is the one piece of an action that explains the run, so it is worth
+     * a line.</p>
      *
      * @param action the action about to be executed
      */
-    static void announce(ChatCommand.AIAction action) {
+    static void announce(AIAction action) {
         if (action == null) {
             return;
         }
         StringBuilder step = new StringBuilder(CommandOutputVisibility.describe(
-                action.command,
-                action.arguments == null ? "" : String.join(" ", action.arguments)));
+                action.command(),
+                action.argumentLine()));
 
         // The reason goes on a continuation line of the announcement rather than on an information
         // line of its own. It is not the tool telling the user something; it is part of what this
         // step is, and read as a separate marked line it was indistinguishable from the run's
         // telemetry and from the step's outcome, which wore the same marker.
-        if (action.explanation != null && !action.explanation.isBlank()) {
-            step.append('\n').append(action.explanation.strip());
+        if (action.explanation() != null && !action.explanation().isBlank()) {
+            step.append('\n').append(action.explanation().strip());
         }
         OutputFormatter.printSubheader(step.toString());
     }
@@ -320,12 +337,12 @@ final class ChatActions {
      * @param action the action to describe
      * @return the descriptor
      */
-    static String describe(ChatCommand.AIAction action) {
+    static String describe(AIAction action) {
         if (action == null) {
             return "(no action)";
         }
-        String command = action.command != null ? action.command.trim() : "";
-        String joined  = action.arguments != null ? String.join(" ", action.arguments).trim() : "";
+        String command = action.command() != null ? action.command().trim() : "";
+        String joined  = action.argumentLine().trim();
         if (!command.isEmpty() && !joined.isEmpty()) {
             return command + " " + joined;
         }

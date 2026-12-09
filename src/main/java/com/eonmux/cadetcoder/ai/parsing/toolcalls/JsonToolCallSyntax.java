@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -90,7 +91,7 @@ final class JsonToolCallSyntax implements ToolCallSyntax {
     private void readNamedFunctionTags(String text, List<ToolCall> calls) {
         Matcher tagged = FUNCTION_TAG.matcher(text);
         while (tagged.find()) {
-            Map<String, Object> arguments = JsonText.objectIn(tagged.group(2).trim());
+            Map<String, Object> arguments = JsonText.objectIn(tagged.group(2).trim()).orElse(Map.of());
             ToolCall            call      = ToolCall.of(tagged.group(1), arguments, name());
             if (call != null) {
                 calls.add(call);
@@ -126,29 +127,28 @@ final class JsonToolCallSyntax implements ToolCallSyntax {
      */
     private void addValue(Object value, List<ToolCall> calls) {
         if (value instanceof List<?> listed) {
-            for (Object element : listed) {
-                addObject(JsonText.asObject(element), calls);
-            }
+            addElements(listed, calls);
             return;
         }
-        Map<String, Object> object = JsonText.asObject(value);
-        if (object == null) {
+        Optional<Map<String, Object>> object = JsonText.asObject(value);
+        if (object.isEmpty()) {
             return;
         }
-        if (object.get(CALLS_KEY) instanceof List<?> listed) {
-            for (Object element : listed) {
-                addObject(JsonText.asObject(element), calls);
-            }
+        if (object.get().get(CALLS_KEY) instanceof List<?> listed) {
+            addElements(listed, calls);
             return;
         }
-        addObject(object, calls);
+        addObject(object.get(), calls);
+    }
+
+    private void addElements(List<?> listed, List<ToolCall> calls) {
+        for (Object element : listed) {
+            JsonText.asObject(element).ifPresent(object -> addObject(object, calls));
+        }
     }
 
     private void addObject(Map<String, Object> object, List<ToolCall> calls) {
-        ToolCall call = ToolCallFields.readFrom(object, name());
-        if (call != null) {
-            calls.add(call);
-        }
+        ToolCallFields.readFrom(object, name()).ifPresent(calls::add);
     }
 
     /**

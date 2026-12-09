@@ -14,9 +14,10 @@ import java.util.Map;
  * <h2>Two lives</h2>
  *
  * <p>A transition starts as a {@link #proposal} -- what an environment just reported -- with no
- * index and no place in the chain. {@link Ledger#append} seals it: it takes the next index, the
- * current head as its {@link #prevHash()}, and a {@link #hash()} over everything else. After that
- * nothing about it may change, which is why every value it holds is frozen rather than copied.</p>
+ * index, no moment and no place in the chain. {@link Ledger#append} seals it: it takes the next
+ * index, the moment it was written down, the current head as its {@link #prevHash()}, and a
+ * {@link #hash()} over everything else. After that nothing about it may change, which is why every
+ * value it holds is frozen rather than copied.</p>
  *
  * <h2>Why the prediction's verdict is stored</h2>
  *
@@ -46,7 +47,7 @@ public final class Transition {
     private final String              hash;
 
     private Transition(int index, int episode, Object obsBefore, Object action, Object obsAfter,
-                       Map<String, Object> flags, Map<String, Object> info, String timestamp,
+                       Map<?, ?> flags, Map<?, ?> info, String timestamp,
                        String modelHash, Object predicted, Boolean predictionHeld, String note,
                        String prevHash, String hash) {
         this.index          = index;
@@ -71,28 +72,40 @@ public final class Transition {
      * @param episode   which episode it belongs to
      * @param obsBefore what could be seen before, or {@code null} for the first step of an episode
      * @param action    what was done
-     * @param obsAfter  what could be seen after
-     * @param flags     the environment's verdicts, conventionally {@code goal} and {@code terminal}
-     * @param info      diagnostics, never predicted and never checked
+     * @param outcome   what the environment reported after it: what could be seen, its verdicts,
+     *                  conventionally {@code goal} and {@code terminal}, and diagnostics, never
+     *                  predicted and never checked
      * @return the unsealed transition
      */
-    public static Transition proposal(int episode, Object obsBefore, Object action, Object obsAfter,
-                                      Map<String, Object> flags, Map<String, Object> info) {
-        return new Transition(-1, episode, obsBefore, action, obsAfter, flags, info,
-                              Instant.now().toString(), null, null, null, null, null, null);
+    public static Transition proposal(int episode, Object obsBefore, Object action,
+                                      StepOutcome outcome) {
+        return new Transition(-1, episode, obsBefore, action, outcome.observation(),
+                              outcome.flags(), outcome.info(), null, null,
+                              null, null, null, null, null);
     }
 
     /**
-     * The same transition, with what a model said would happen and whether it did.
+     * The same transition, with what a model said would happen, which reality agreed with.
      *
      * @param modelHash which model made the claim
      * @param predicted the claim: an exact observation, or the description of the constraints
-     * @param held      whether reality agreed
      * @return a copy carrying the prediction
      */
-    public Transition predicting(String modelHash, Object predicted, boolean held) {
+    public Transition predictedRightly(String modelHash, Object predicted) {
         return new Transition(index, episode, obsBefore, action, obsAfter, flags, info, timestamp,
-                              modelHash, predicted, held, note, prevHash, hash);
+                              modelHash, predicted, Boolean.TRUE, note, prevHash, hash);
+    }
+
+    /**
+     * The same transition, with what a model said would happen, which reality contradicted.
+     *
+     * @param modelHash which model made the claim
+     * @param predicted the claim: an exact observation, or the description of the constraints
+     * @return a copy carrying the prediction
+     */
+    public Transition mispredicted(String modelHash, Object predicted) {
+        return new Transition(index, episode, obsBefore, action, obsAfter, flags, info, timestamp,
+                              modelHash, predicted, Boolean.FALSE, note, prevHash, hash);
     }
 
     /**
@@ -106,12 +119,16 @@ public final class Transition {
                               modelHash, predicted, predictionHeld, text, prevHash, hash);
     }
 
-    /** Fixes this transition's place in the chain and hashes it. Only {@link Ledger} may do this. */
-    Transition sealed(int position, String previous) {
+    /**
+     * Fixes this transition's place in the chain and the moment it was written down, and hashes it.
+     * Only {@link Ledger} may do this.
+     */
+    Transition sealed(int position, String previous, Instant writtenAt) {
+        String     stamp  = writtenAt.toString();
         Transition placed = new Transition(position, episode, obsBefore, action, obsAfter, flags,
-                                           info, timestamp, modelHash, predicted, predictionHeld,
+                                           info, stamp, modelHash, predicted, predictionHeld,
                                            note, previous, null);
-        return new Transition(position, episode, obsBefore, action, obsAfter, flags, info, timestamp,
+        return new Transition(position, episode, obsBefore, action, obsAfter, flags, info, stamp,
                               modelHash, predicted, predictionHeld, note, previous,
                               Json.digest(placed.payload(), HASH_LENGTH));
     }
@@ -143,16 +160,15 @@ public final class Transition {
     }
 
     /** Reads back one line of the ledger file, without checking it. */
-    @SuppressWarnings ("unchecked")
-    static Transition fromValue(Map<String, Object> value) {
+    static Transition fromValue(Map<?, ?> value) {
         return new Transition(
                 asInt(value.get("index")),
                 asInt(value.get("episode")),
                 value.get("obs_before"),
                 value.get("action"),
                 value.get("obs_after"),
-                (Map<String, Object>) value.get("flags"),
-                (Map<String, Object>) value.get("info"),
+                (Map<?, ?>) value.get("flags"),
+                (Map<?, ?>) value.get("info"),
                 (String) value.get("ts"),
                 (String) value.get("model_hash"),
                 value.get("predicted"),
@@ -163,10 +179,10 @@ public final class Transition {
     }
 
     private static int asInt(Object value) {
-        if (!(value instanceof Number)) {
+        if (!(value instanceof Number number)) {
             throw new LedgerException("a transition needs a numeric index and episode, not " + value);
         }
-        return ((Number) value).intValue();
+        return number.intValue();
     }
 
     /** Whether the hash on the record still matches the record. */
@@ -189,42 +205,52 @@ public final class Transition {
         return Json.truthy(flags.get(StepOutcome.TERMINAL_FLAG));
     }
 
+    /** Where this transition sits in the ledger, counting from 0. */
     public int index() {
         return index;
     }
 
+    /** Which episode it happened in; a reset starts the next one. */
     public int episode() {
         return episode;
     }
 
+    /** What the environment reported before the action. */
     public Object obsBefore() {
         return obsBefore;
     }
 
+    /** What was done. */
     public Object action() {
         return action;
     }
 
+    /** What the environment reported after it. */
     public Object obsAfter() {
         return obsAfter;
     }
 
+    /** The signals the environment raised with the step, such as the goal being reached. */
     public Map<String, Object> flags() {
         return flags;
     }
 
+    /** Whatever else the environment said about the step, which nothing is checked against. */
     public Map<String, Object> info() {
         return info;
     }
 
+    /** When it was written down, or {@code null} on a proposal, which has not been yet. */
     public String timestamp() {
         return timestamp;
     }
 
+    /** The digest of the model that predicted this step, or {@code null} when none did. */
     public String modelHash() {
         return modelHash;
     }
 
+    /** What that model said would be observed, or {@code null} when it said nothing. */
     public Object predicted() {
         return predicted;
     }
@@ -234,14 +260,17 @@ public final class Transition {
         return predictionHeld;
     }
 
+    /** Why the step was taken, in the agent's words. */
     public String note() {
         return note;
     }
 
+    /** The hash of the transition before it, which is what chains the ledger. */
     public String prevHash() {
         return prevHash;
     }
 
+    /** The hash of this transition, which the next one carries as its {@link #prevHash()}. */
     public String hash() {
         return hash;
     }

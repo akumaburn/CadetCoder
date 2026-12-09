@@ -37,8 +37,8 @@ class EverySettingTheToolOffersDoesSomethingTest {
 
     private static final Path MAIN = Path.of("src", "main", "java");
 
-    /** The one file that may not count as a reader: a class reading its own fields proves nothing. */
-    private static final String DECLARING_FILE = "Configuration.java";
+    /** The files that may not count as readers: a class reading its own fields proves nothing. */
+    private static final Set<String> DECLARING_FILES = declaringFiles();
 
     /**
      * Getters no production code calls by name, and why that is right.
@@ -55,7 +55,7 @@ class EverySettingTheToolOffersDoesSomethingTest {
         StringBuilder all = new StringBuilder();
         try (Stream<Path> files = Files.walk(MAIN)) {
             for (Path file : files.filter(p -> p.toString().endsWith(".java"))
-                                  .filter(p -> !p.getFileName().toString().equals(DECLARING_FILE))
+                                  .filter(p -> !DECLARING_FILES.contains(p.getFileName().toString()))
                                   .toList()) {
                 all.append(Files.readString(file)).append('\n');
             }
@@ -74,15 +74,25 @@ class EverySettingTheToolOffersDoesSomethingTest {
         return getters;
     }
 
+    /** The settings tree and every section it holds, as the getters of the tree name them. */
     private static List<Class<?>> theSections() {
         List<Class<?>> sections = new ArrayList<>();
         sections.add(Configuration.class);
-        for (Class<?> nested : Configuration.class.getDeclaredClasses()) {
-            if (Modifier.isPublic(nested.getModifiers())) {
-                sections.add(nested);
+        for (Method getter : gettersOf(Configuration.class)) {
+            Class<?> type = getter.getReturnType();
+            if (type.getPackage() == Configuration.class.getPackage()) {
+                sections.add(type);
             }
         }
         return sections;
+    }
+
+    private static Set<String> declaringFiles() {
+        Set<String> files = new TreeSet<>();
+        for (Class<?> section : theSections()) {
+            files.add(section.getSimpleName() + ".java");
+        }
+        return files;
     }
 
     @Test

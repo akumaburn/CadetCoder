@@ -1,6 +1,5 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
-import com.eonmux.cadetcoder.commands.ChatCommand;
 import org.junit.Test;
 
 import java.lang.reflect.Field;
@@ -32,9 +31,9 @@ public class ActionBlockParserGlobTest {
                 .parse(block, new ParsingContext.Builder("review the code").build());
 
         assertThat(response.getActions()).isNotEmpty();
-        ChatCommand.AIAction legacy = response.getActions().get(0).toLegacyAction();
+        AIAction legacy = response.getActions().get(0).toLegacyAction();
 
-        Field f = ChatCommand.AIAction.class.getDeclaredField("arguments");
+        Field f = AIAction.class.getDeclaredField("arguments");
         f.setAccessible(true);
         return Arrays.asList((String[]) f.get(legacy));
     }
@@ -118,9 +117,9 @@ public class ActionBlockParserGlobTest {
 
         ParsedResponse response = new ActionBlockParser()
                 .parse(block, new ParsingContext.Builder("look around").build());
-        ChatCommand.AIAction legacy = response.getActions().get(0).toLegacyAction();
+        AIAction legacy = response.getActions().get(0).toLegacyAction();
 
-        Field f = ChatCommand.AIAction.class.getDeclaredField("arguments");
+        Field f = AIAction.class.getDeclaredField("arguments");
         f.setAccessible(true);
         List<String> args = Arrays.asList((String[]) f.get(legacy));
 

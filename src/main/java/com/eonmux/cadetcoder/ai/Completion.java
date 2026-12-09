@@ -43,11 +43,6 @@ public record Completion(String text, long tokensIn, long tokensOut, boolean est
         text = text == null ? "" : text;
     }
 
-    /** A completion of one attempt, whose prompt is everything that went in. */
-    public Completion(String text, long tokensIn, long tokensOut, boolean estimated) {
-        this(text, tokensIn, tokensOut, estimated, tokensIn);
-    }
-
     /**
      * The completion for one request whose figures have already been measured.
      *

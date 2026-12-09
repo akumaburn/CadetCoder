@@ -1,77 +1,33 @@
 package com.eonmux.cadetcoder.ai;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.ai.request.PromptData;
 
 import java.util.Map;
 
 /**
- * Mock AI client factory for testing purposes
+ * Mock AI client factory for testing purposes.
+ *
+ * <p>Its clients answer with what the test set and say what the test said about whether they are
+ * available. Nothing is probed or sent: neither a local server nor an API endpoint is contacted.</p>
  */
 public class MockAIClientFactory implements AIClientFactory {
 
-    private LocalAIClient mockLocalClient;
-    private APIClient     mockAPIClient;
-    private boolean       localClientAvailable = false;
-    private boolean       apiClientAvailable   = true;
-    private String        localResponse        = "Mock local response";
-    private String        apiResponse          = "Mock API response";
+    private final AIClient localClient = new StandIn("mock-local-model", true);
+    private final AIClient apiClient   = new StandIn("mock-api-model", false);
 
-    public MockAIClientFactory() {
-        // Ensure valid configuration is set up before any clients are created
-        ensureValidConfiguration();
-    }
+    private volatile boolean localClientAvailable = false;
+    private volatile boolean apiClientAvailable   = true;
+    private volatile String  localResponse        = "Mock local response";
+    private volatile String  apiResponse          = "Mock API response";
 
-    private void ensureValidConfiguration() {
-        // Ensure ConfigManager returns valid configuration to avoid URI errors
-        try {
-            ConfigManager configManager = ConfigManager.getInstance();
-            Configuration config        = configManager.getConfig();
-            if (config.getAi().getLocalEndpoint() == null) {
-                config.getAi().setLocalEndpoint("http://localhost:8012");
-            }
-            if (config.getAi().getApiEndpoint() == null) {
-                config.getAi().setApiEndpoint("https://api.openai.com/v1");
-            }
-            // Ensure LoggingConfig is not null
-            if (config.getLogging() == null) {
-                config.setLogging(new Configuration.LoggingConfig());
-            }
-        } catch (Exception e) {
-            // If ConfigManager is mocked, this might fail - that's OK
-        }
+    @Override
+    public AIClient createLocalAIClient() {
+        return localClient;
     }
 
     @Override
-    public LocalAIClient createLocalAIClient() {
-        if (mockLocalClient == null) {
-            mockLocalClient = new MockLocalAIClient();
-        }
-        return mockLocalClient;
-    }
-
-    @Override
-    public APIClient createAPIClient() {
-        if (mockAPIClient == null) {
-            // Create an APIClient that overrides key methods for testing
-            mockAPIClient = new APIClient() {
-                @Override
-                public String complete(PromptData promptData, Map<String, Object> options) {
-                    return apiResponse;
-                }
-
-                @Override
-                public boolean isAvailable() {
-                    return apiClientAvailable;
-                }
-
-                @Override
-                public String getModelName() {
-                    return "mock-api-model";
-                }
-            };
-        }
-        return mockAPIClient;
+    public AIClient createAPIClient() {
+        return apiClient;
     }
 
     // Configuration methods for tests
@@ -91,22 +47,30 @@ public class MockAIClientFactory implements AIClientFactory {
         this.apiResponse = response;
     }
 
-    // Mock implementations
-    private class MockLocalAIClient extends LocalAIClient {
+    /** One of the two clients, answering with whatever the test has set for it. */
+    private final class StandIn implements AIClient {
+
+        private final String  modelName;
+        private final boolean local;
+
+        private StandIn(String modelName, boolean local) {
+            this.modelName = modelName;
+            this.local     = local;
+        }
+
         @Override
-        public String complete(PromptData promptData, Map<String, Object> options) {
-            return localResponse;
+        public String complete(PromptData promptData, Map<String, Object> parameters) {
+            return local ? localResponse : apiResponse;
         }
 
         @Override
         public boolean isAvailable() {
-            return localClientAvailable;
+            return local ? localClientAvailable : apiClientAvailable;
         }
 
         @Override
         public String getModelName() {
-            return "mock-local-model";
+            return modelName;
         }
     }
-
 }

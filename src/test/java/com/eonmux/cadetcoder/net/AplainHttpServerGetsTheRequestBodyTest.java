@@ -1,7 +1,7 @@
 package com.eonmux.cadetcoder.net;
 
-import com.eonmux.cadetcoder.ai.PromptData;
-import com.eonmux.cadetcoder.ai.providers.AuthScheme;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.testing.TestClock;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.After;
 import org.junit.Before;
@@ -74,7 +74,9 @@ public class AplainHttpServerGetsTheRequestBodyTest {
     @Test
     public void acompletionToAplainAddressAsksForNoUpgrade() throws Exception {
         OpenAICompatibleBackend backend = new OpenAICompatibleBackend(
-                "m", base() + "/v1", "k", AuthScheme.BEARER, Map.of(), Map.of());
+                BackendSettings.builder("m").baseUrl(base() + "/v1").apiKey("k").authScheme(AuthScheme.BEARER)
+                               .clock(TestClock.standing())
+                               .build());
 
         assertThat(backend.complete(new PromptData("sys", "hi"), new HashMap<>())).isEqualTo("ok");
 

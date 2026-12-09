@@ -1,5 +1,9 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.agents.WorkerRegistry;
+import com.eonmux.cadetcoder.jobs.JobRegistry;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+
 import org.junit.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -27,7 +31,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class TheConsoleRemembersWhereItIsScrolledTest {
 
-    private final ShellConsoleView console = new ShellConsoleView();
+    private final ShellConsoleView console =
+            new ShellConsoleView(new BackgroundPanes(new WorkerRegistry(), new JobRegistry(ManualTicker.standing())));
 
     @Test
     public void aPageOverlapsThePreviousScreenByOneRow() {

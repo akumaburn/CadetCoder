@@ -1,7 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 
 import org.junit.After;
@@ -11,7 +10,6 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import com.eonmux.cadetcoder.test.ProjectFolder;
-import org.mockito.MockedStatic;
 
 import java.io.IOException;
 import java.nio.file.FileSystemException;
@@ -20,9 +18,6 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * Where a search may look is decided by the resolved file, not by the name it was reached under.
@@ -88,16 +83,10 @@ public class AsearchStaysInsideWhatItIsAllowedToReadTest {
 
     /** Runs one search over the temporary project and returns what the user would see. */
     private String grep(String pattern) {
-        try (MockedStatic<ConfigManager> configured = mockStatic(ConfigManager.class)) {
-            ConfigManager manager = mock(ConfigManager.class);
-            Configuration config  = new Configuration();
-            config.getUi().setColorEnabled(false);
-            when(manager.getConfig()).thenReturn(config);
-            configured.when(ConfigManager::getInstance).thenReturn(manager);
-
-            new GrepCommand().execute(new String[] {
-                    pattern, "-p", project.getRoot().getAbsolutePath()});
-        }
+        TestServices services = TestServices.create();
+        services.settings().getUi().setColorEnabled(false);
+        services.command(GrepCommand.class).execute(new String[] {
+                pattern, "-p", project.getRoot().getAbsolutePath()});
         return output.getAllOutput();
     }
 

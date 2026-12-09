@@ -1,109 +1,113 @@
 package com.eonmux.cadetcoder.ai;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
-import com.eonmux.cadetcoder.net.OpenAIBackend;
+import com.eonmux.cadetcoder.ai.catalog.ModelCatalog;
+import com.eonmux.cadetcoder.ai.providers.ProviderRegistry;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.config.AiConfig;
+import com.eonmux.cadetcoder.config.UiConfig;
+import com.eonmux.cadetcoder.net.BackendLink;
+import com.eonmux.cadetcoder.net.LLMException;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestClock;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.MockedConstruction;
-import org.mockito.MockedStatic;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
+import java.io.OutputStream;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
-import java.net.http.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.Mockito.*;
 
+/**
+ * The legacy API client, against endpoints served on this machine.
+ *
+ * <p>The client probes its endpoints when it is built and posts to the one that answered, so each
+ * test serves the endpoints it needs on loopback and the client is given the client every provider
+ * call shares to reach them.</p>
+ */
 public class APIClientTest {
+
+    private static final String A_COMPLETION =
+            "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"Generated response\"}}]}";
 
     private APIClient         client;
     private TestOutputCapture outputCapture;
+    private HttpServer        server;
+    private String            base;
+
+    /** The bodies of the completion requests the local endpoint was sent, in order. */
+    private final List<String> asked = new CopyOnWriteArrayList<>();
+
+    /** Where the catalogue the client's image channel reads would keep its copy of models.dev. */
+    @TempDir
+    Path baseDir;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws IOException {
         outputCapture = new TestOutputCapture();
-        System.setProperty("cadet.test.mode", "true");
+        server        = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.start();
+        base = "http://127.0.0.1:" + server.getAddress().getPort();
     }
 
     @AfterEach
     void tearDown() {
+        server.stop(0);
         outputCapture.restore();
-        System.clearProperty("cadet.test.mode");
     }
 
-    @Test
-    void testConstructor_OpenAI() throws Exception {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class);
-             MockedConstruction<OpenAIBackend> backendMock = mockConstruction(OpenAIBackend.class)) {
+    /** @return which images the client's endpoint can be sent, as the catalogue says */
+    private ImageChannel images() {
+        return new ImageChannel(new ModelCatalog(baseDir, new ProviderRegistry(),
+                                                 TestClock.standing()));
+    }
 
-            // Mock configuration for OpenAI
-            ConfigManager          mockConfigManager = mock(ConfigManager.class);
-            Configuration          mockConfig        = mock(Configuration.class);
-            Configuration.AiConfig mockAiConfig      = mock(Configuration.AiConfig.class);
+    /** Serves {@code path} with one status and body, whatever it is asked. */
+    private void serve(String path, int status, String body) {
+        server.createContext(path, exchange -> answer(exchange, status, body));
+    }
 
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-            when(mockConfig.getAi()).thenReturn(mockAiConfig);
-            when(mockAiConfig.getLocalEndpoint()).thenReturn("http://localhost:8080");
-            when(mockAiConfig.getLocalModel()).thenReturn("local-model");
-            when(mockAiConfig.getApiKey()).thenReturn("api-key");
+    /** Serves the local endpoint's completions, keeping each request's body. */
+    private void serveCompletions(int status, String body) {
+        server.createContext("/v1/chat/completions", exchange -> {
+            asked.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            answer(exchange, status, body);
+        });
+    }
 
-            client = new APIClient();
-
-            assertThat(client.isAvailable()).isTrue(); // test mode
-            assertThat(backendMock.constructed()).hasSize(1);
+    private static void answer(HttpExchange exchange, int status, String body) throws IOException {
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().add("Content-Type", "application/json");
+        exchange.sendResponseHeaders(status, bytes.length == 0 ? -1 : bytes.length);
+        try (OutputStream out = exchange.getResponseBody()) {
+            out.write(bytes);
         }
     }
 
-    @Test
-    void testComplete_Success() throws Exception {
-        // Enable test mode
-        System.setProperty("cadet.test.mode", "true");
+    /** Settings that name the served local endpoint, a model on it, and a key. */
+    private AiConfig localSettings(String model) {
+        AiConfig ai = new AiConfig();
+        ai.setLocalEndpoint(base);
+        ai.setLocalModel(model);
+        ai.setApiKey("test-key");
+        return ai;
+    }
 
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class);
-             MockedConstruction<OpenAIBackend> backendMock = mockConstruction(OpenAIBackend.class)) {
-
-            // Mock configuration
-            ConfigManager          mockConfigManager = mock(ConfigManager.class);
-            Configuration          mockConfig        = mock(Configuration.class);
-            Configuration.AiConfig mockAiConfig      = mock(Configuration.AiConfig.class);
-            Configuration.UiConfig mockUiConfig      = mock(Configuration.UiConfig.class);
-
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-            when(mockConfig.getAi()).thenReturn(mockAiConfig);
-            when(mockConfig.getUi()).thenReturn(mockUiConfig);
-            when(mockAiConfig.getLocalEndpoint()).thenReturn("http://localhost:8080");
-            when(mockAiConfig.getLocalModel()).thenReturn("test-model");
-            when(mockAiConfig.getApiKey()).thenReturn("test-key");
-            when(mockAiConfig.getTemperature()).thenReturn(0.7f);
-            when(mockAiConfig.getMaxTokens()).thenReturn(2048);
-            when(mockAiConfig.getCompletionTimeoutSeconds()).thenReturn(30);
-            when(mockUiConfig.getVerbosityLevel()).thenReturn(0);
-
-            client = new APIClient();
-
-            // Get the mocked backend
-            OpenAIBackend mockBackend = backendMock.constructed().get(0);
-            when(mockBackend.complete(any(PromptData.class), anyMap())).thenReturn("Generated response");
-
-            PromptData          promptData = new PromptData("System prompt", "User prompt");
-            Map<String, Object> context    = new HashMap<>();
-
-            String response = client.complete(promptData, context);
-
-            assertThat(response).isEqualTo("Generated response");
-            verify(mockBackend).complete(any(PromptData.class), argThat(map ->
-                            map.get("temperature").equals(0.7f) &&
-                            map.get("maxTokens").equals(2048)
-                                                                       ));
-        }
+    private APIClient clientOver(AiConfig ai) {
+        return new APIClient(ai, new UiConfig(), images(), BackendLink.shared(TestClock.standing()));
     }
 
     /**
@@ -113,175 +117,104 @@ public class APIClientTest {
      * and on a machine where anything listens there the client was available and the test failed.
      * A port just released by the system has no listener.</p>
      */
-    private static String anEndpointNothingListensOn() throws Exception {
+    private static String anEndpointNothingListensOn() throws IOException {
         try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             return "http://127.0.0.1:" + socket.getLocalPort();
         }
     }
 
     @Test
+    void anEndpointThatAnswersItsHealthCheckIsAvailable() {
+        serve("/health", 200, "ok");
+
+        client = clientOver(localSettings("local-model"));
+
+        assertThat(client.isAvailable()).isTrue();
+        assertThat(client.getModelName()).isEqualTo("local-model");
+    }
+
+    @Test
+    void testComplete_Success() {
+        serve("/health", 200, "ok");
+        serveCompletions(200, A_COMPLETION);
+        AiConfig ai = localSettings("test-model");
+        ai.setTemperature(0.25f);
+        ai.setMaxTokens(2048);
+        client = clientOver(ai);
+
+        String response = client.complete(new PromptData("System prompt", "User prompt"),
+                                          new HashMap<>());
+
+        assertThat(response).isEqualTo("Generated response");
+        assertThat(asked).hasSize(1);
+        assertThat(asked.get(0))
+                .as("what the request did not ask for is filled in from the settings")
+                .contains("\"temperature\":0.25")
+                .contains("\"max_tokens\":2048")
+                .contains("User prompt");
+    }
+
+    @Test
+    void theCallersSettingsAreLeftAsTheyWereFound() {
+        serve("/health", 200, "ok");
+        serveCompletions(200, A_COMPLETION);
+        client = clientOver(localSettings("test-model"));
+        Map<String, Object> context = new HashMap<>();
+
+        client.complete(new PromptData("System prompt", "User prompt"), context);
+
+        assertThat(context).isEmpty();
+    }
+
+    @Test
     void testComplete_NotAvailable() throws Exception {
-        // Clear test mode to simulate unavailable API
-        System.clearProperty("cadet.test.mode");
-        String unanswered = anEndpointNothingListensOn();
+        AiConfig ai = localSettings("test-model");
+        ai.setLocalEndpoint(anEndpointNothingListensOn());
+        ai.setApiEndpoint(anEndpointNothingListensOn());
+        client = clientOver(ai);
 
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class);
-             MockedConstruction<OpenAIBackend> backendMock = mockConstruction(OpenAIBackend.class)) {
+        PromptData          promptData = new PromptData("System prompt", "User prompt");
+        Map<String, Object> context    = new HashMap<>();
 
-            // Mock configuration
-            ConfigManager          mockConfigManager = mock(ConfigManager.class);
-            Configuration          mockConfig        = mock(Configuration.class);
-            Configuration.AiConfig mockAiConfig      = mock(Configuration.AiConfig.class);
-
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-            when(mockConfig.getAi()).thenReturn(mockAiConfig);
-            when(mockAiConfig.getLocalEndpoint()).thenReturn(unanswered);
-            when(mockAiConfig.getLocalModel()).thenReturn("test-model");
-            when(mockAiConfig.getApiKey()).thenReturn("test-key");
-
-            client = new APIClient();
-
-            PromptData          promptData = new PromptData("System prompt", "User prompt");
-            Map<String, Object> context    = new HashMap<>();
-
-            assertThatThrownBy(() -> client.complete(promptData, context))
-                    .isInstanceOf(Exception.class)
-                    .hasMessage("API client is not available");
-        }
+        assertThat(client.isAvailable()).isFalse();
+        assertThatThrownBy(() -> client.complete(promptData, context))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("API client is not available");
     }
 
     @Test
-    void testComplete_ExceptionFromBackend() throws Exception {
-        // Enable test mode
-        System.setProperty("cadet.test.mode", "true");
+    void testComplete_ExceptionFromBackend() {
+        serve("/health", 200, "ok");
+        serveCompletions(401, "{\"error\":{\"message\":\"Incorrect API key provided\"}}");
+        client = clientOver(localSettings("test-model"));
 
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class);
-             MockedConstruction<OpenAIBackend> backendMock = mockConstruction(OpenAIBackend.class)) {
+        PromptData          promptData = new PromptData("System prompt", "User prompt");
+        Map<String, Object> context    = new HashMap<>();
 
-            // Mock configuration
-            ConfigManager          mockConfigManager = mock(ConfigManager.class);
-            Configuration          mockConfig        = mock(Configuration.class);
-            Configuration.AiConfig mockAiConfig      = mock(Configuration.AiConfig.class);
-            Configuration.UiConfig mockUiConfig      = mock(Configuration.UiConfig.class);
-
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-            when(mockConfig.getAi()).thenReturn(mockAiConfig);
-            when(mockConfig.getUi()).thenReturn(mockUiConfig);
-            when(mockAiConfig.getLocalEndpoint()).thenReturn("http://localhost:8080");
-            when(mockAiConfig.getLocalModel()).thenReturn("test-model");
-            when(mockAiConfig.getApiKey()).thenReturn("test-key");
-            when(mockAiConfig.getTemperature()).thenReturn(0.7f);
-            when(mockAiConfig.getMaxTokens()).thenReturn(2048);
-            when(mockAiConfig.getCompletionTimeoutSeconds()).thenReturn(30);
-            when(mockUiConfig.getVerbosityLevel()).thenReturn(0);
-
-            client = new APIClient();
-
-            // Get the mocked backend
-            OpenAIBackend mockBackend = backendMock.constructed().get(0);
-            when(mockBackend.complete(any(PromptData.class), anyMap())).thenThrow(new RuntimeException("API error"));
-
-            PromptData          promptData = new PromptData("System prompt", "User prompt");
-            Map<String, Object> context    = new HashMap<>();
-
-            assertThatThrownBy(() -> client.complete(promptData, context))
-                    .isInstanceOf(Exception.class)
-                    .hasMessageContaining("API error");
-        }
+        assertThatThrownBy(() -> client.complete(promptData, context))
+                .isInstanceOfSatisfying(LLMException.class, refused ->
+                        assertThat(refused.getKind()).isEqualTo(LLMException.Kind.AUTH));
     }
 
     @Test
-    void testIsAvailable() throws Exception {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class);
-             MockedConstruction<OpenAIBackend> backendMock = mockConstruction(OpenAIBackend.class)) {
+    void anEndpointThatDoesNotAnswerItsHealthCheckIsLeftForTheApiEndpoint() {
+        // The local endpoint is up but has no health check; the API endpoint, under its own
+        // path on the same server, has one.
+        serve("/health", 404, "not here");
+        serve("/api/health", 200, "ok");
+        AiConfig ai = localSettings("test-model");
+        ai.setApiEndpoint(base + "/api");
+        ai.setModel("gpt-3.5");
 
-            // Mock configuration
-            ConfigManager          mockConfigManager = mock(ConfigManager.class);
-            Configuration          mockConfig        = mock(Configuration.class);
-            Configuration.AiConfig mockAiConfig      = mock(Configuration.AiConfig.class);
+        client = clientOver(ai);
 
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-            when(mockConfig.getAi()).thenReturn(mockAiConfig);
-            when(mockAiConfig.getLocalEndpoint()).thenReturn("http://localhost:8080");
-            when(mockAiConfig.getLocalModel()).thenReturn("test-model");
-            when(mockAiConfig.getApiKey()).thenReturn("test-key");
-
-            client = new APIClient();
-
-            assertThat(client.isAvailable()).isTrue(); // test mode
-        }
-    }
-
-    @Test
-    void testGetModelName() throws Exception {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class);
-             MockedConstruction<OpenAIBackend> backendMock = mockConstruction(OpenAIBackend.class)) {
-
-            // Mock configuration
-            ConfigManager          mockConfigManager = mock(ConfigManager.class);
-            Configuration          mockConfig        = mock(Configuration.class);
-            Configuration.AiConfig mockAiConfig      = mock(Configuration.AiConfig.class);
-
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-            when(mockConfig.getAi()).thenReturn(mockAiConfig);
-            when(mockAiConfig.getLocalEndpoint()).thenReturn("http://localhost:8080");
-            when(mockAiConfig.getLocalModel()).thenReturn("test-model-name");
-            when(mockAiConfig.getApiKey()).thenReturn("test-key");
-
-            client = new APIClient();
-
-            assertThat(client.getModelName()).isEqualTo("test-model-name");
-        }
-    }
-
-    @Test
-    void testCheckAvailability_NonTestMode() throws Exception {
-        // Clear test mode
-        System.clearProperty("cadet.test.mode");
-
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class);
-             MockedConstruction<OpenAIBackend> backendMock = mockConstruction(OpenAIBackend.class);
-             MockedStatic<HttpClient> httpClientMock = mockStatic(HttpClient.class)) {
-
-            // Mock configuration
-            ConfigManager          mockConfigManager = mock(ConfigManager.class);
-            Configuration          mockConfig        = mock(Configuration.class);
-            Configuration.AiConfig mockAiConfig      = mock(Configuration.AiConfig.class);
-
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-            when(mockConfig.getAi()).thenReturn(mockAiConfig);
-            when(mockAiConfig.getLocalEndpoint()).thenReturn("http://localhost:8080");
-            when(mockAiConfig.getLocalModel()).thenReturn("test-model");
-            when(mockAiConfig.getApiKey()).thenReturn("test-key");
-            when(mockAiConfig.getApiEndpoint()).thenReturn("https://api.openai.com");
-            when(mockAiConfig.getModel()).thenReturn("gpt-3.5");
-
-            // Mock HTTP client
-            HttpClient           mockHttpClient = mock(HttpClient.class);
-            HttpResponse<String> mockResponse   = mock(HttpResponse.class);
-            when(mockResponse.statusCode()).thenReturn(404); // Local endpoint fails
-            when(mockHttpClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(
-                    mockResponse);
-
-            HttpClient.Builder mockBuilder = mock(HttpClient.Builder.class);
-            when(mockBuilder.connectTimeout(any())).thenReturn(mockBuilder);
-            when(mockBuilder.build()).thenReturn(mockHttpClient);
-            httpClientMock.when(() -> HttpClient.newBuilder()).thenReturn(mockBuilder);
-
-            client = new APIClient();
-
-            // The fallback is asserted by WHERE it ended up, not by the narration it used to print.
-            // Which endpoint this client settled on is internal bookkeeping; the user asked a
-            // question, not for a tour of the selection algorithm.
-            // The local model is "test-model" and the API model is "gpt-3.5", so the model this
-            // client ended up on is what says which endpoint it settled for.
-            assertThat(client.getModelName()).isEqualTo("gpt-3.5");
-            assertThat(outputCapture.getOutput()).doesNotContain("falling back");
-        }
+        // The fallback is asserted by WHERE it ended up, not by the narration it used to print.
+        // Which endpoint this client settled on is internal bookkeeping; the user asked a
+        // question, not for a tour of the selection algorithm.
+        // The local model is "test-model" and the API model is "gpt-3.5", so the model this
+        // client ended up on is what says which endpoint it settled for.
+        assertThat(client.isAvailable()).isTrue();
+        assertThat(client.getModelName()).isEqualTo("gpt-3.5");
+        assertThat(outputCapture.getOutput()).doesNotContain("falling back");
     }
 }

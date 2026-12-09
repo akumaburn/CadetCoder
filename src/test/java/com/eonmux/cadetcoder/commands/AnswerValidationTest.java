@@ -1,5 +1,11 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.ai.RecentRequests;
+import com.eonmux.cadetcoder.security.PermissionModes;
+import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.ai.StandInAnswer;
+import com.eonmux.cadetcoder.testing.TestServices;
+import com.eonmux.cadetcoder.test.StubbedProvider;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -18,7 +24,18 @@ class AnswerValidationTest {
 
     /** @return the complaint to show before re-asking, or {@code null} when the answer stands */
     private static String reason(String input, String prompt) {
-        return new UserAsk(true).rejectionReason(input, prompt);
+        return UserAsk.ofPerson(standIn()).rejectionReason(input, prompt);
+    }
+
+    /**
+     * Answers for the person as the shipped permission mode allows, which leaves every question
+     * here to the person: a model asked in their place would fail.
+     */
+    private static StandInAnswer standIn() {
+        return new StandInAnswer(new PermissionModes(new Configuration().getSecurity()),
+                                 RecentRequests.NONE,
+                                 TestServices.answeredBy(StubbedProvider.failing(
+                                         "the person answers, not the model")).completions());
     }
 
     @Test

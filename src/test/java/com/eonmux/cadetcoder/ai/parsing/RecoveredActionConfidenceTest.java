@@ -1,5 +1,7 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Test;
 
 import java.lang.reflect.Method;
@@ -9,7 +11,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * A recovered action is a guess, and a guess must never be dispatched as though it were read.
  *
- * <p>{@code ErrorRecoveryManager}'s last-resort strategy always "succeeds", by emitting a
+ * <p>{@code ReplyRecovery}'s last-resort strategy always "succeeds", by emitting a
  * parameterless {@code {"action":"read"}} at confidence 0.1. {@code attemptErrorRecovery} discards
  * that below the threshold, with a comment saying exactly why: accepting it turns every unparseable
  * answer into a fabricated read that the harness runs and reports as a failed step.</p>
@@ -22,7 +24,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class RecoveredActionConfidenceTest {
 
     private static ParsedResponse circuitBreakerResult(String aiResponse) throws Exception {
-        ResponseParsingEngine engine = new ResponseParsingEngine();
+        ResponseParsingEngine engine = engineOver(TestServices.create());
         Method handler = ResponseParsingEngine.class.getDeclaredMethod(
                 "handleCircuitBreakerFailure", String.class, ParsingContext.class,
                 long.class, String.class);
@@ -70,5 +72,9 @@ public class RecoveredActionConfidenceTest {
                 .as("degrading gracefully must not mean discarding a valid action")
                 .isNotEmpty();
         assertThat(result.getActions().get(0).getCommand()).isEqualTo("read");
+    }
+
+    private static ResponseParsingEngine engineOver(TestServices services) {
+        return new ResponseParsingEngine(services.commandNames(), services.services().safeguards(), ManualTicker.standing());
     }
 }

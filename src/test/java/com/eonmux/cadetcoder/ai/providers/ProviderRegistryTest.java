@@ -2,9 +2,11 @@ package com.eonmux.cadetcoder.ai.providers;
 
 import com.eonmux.cadetcoder.net.AmazonBedrockBackend;
 import com.eonmux.cadetcoder.net.AnthropicBackend;
+import com.eonmux.cadetcoder.net.AuthScheme;
 import com.eonmux.cadetcoder.net.GoogleGenerativeAIBackend;
 import com.eonmux.cadetcoder.net.LLMBackend;
 import com.eonmux.cadetcoder.net.OpenAICompatibleBackend;
+import com.eonmux.cadetcoder.testing.TestClock;
 import org.junit.Test;
 
 import java.util.Map;
@@ -13,7 +15,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 public class ProviderRegistryTest {
 
-    private final ProviderRegistry registry = ProviderRegistry.getInstance();
+    private final ProviderRegistry registry = new ProviderRegistry();
+
+    /** @return the registered connector, given a clock so that it can build backends */
+    private ProviderConnector clocked(String id) {
+        return registry.get(id).onClock(TestClock.standing());
+    }
 
     @Test
     public void registersTheOpencodeConnectorSet() {
@@ -40,7 +47,7 @@ public class ProviderRegistryTest {
         assertThat(zen.getAuthScheme()).isEqualTo(AuthScheme.BEARER);
         assertThat(zen.getEnv()).contains("OPENCODE_API_KEY");
 
-        ProviderConnector go = registry.get("opencode-go");
+        ProviderConnector go = clocked("opencode-go").inSession(() -> "a-session");
         assertThat(go.getProtocol()).isEqualTo(ConnectorProtocol.OPENAI_CHAT);
         assertThat(go.getAuthScheme()).isEqualTo(AuthScheme.BEARER);
         assertThat(go.getEnv()).contains("OPENCODE_API_KEY");
@@ -64,13 +71,13 @@ public class ProviderRegistryTest {
 
     @Test
     public void createsCorrectBackendType() {
-        assertThat(registry.get("anthropic").createBackend("claude-x", "k", Map.of()))
+        assertThat(clocked("anthropic").createBackend("claude-x", "k", Map.of()))
                 .isInstanceOf(AnthropicBackend.class);
-        assertThat(registry.get("google").createBackend("gemini-x", "k", Map.of()))
+        assertThat(clocked("google").createBackend("gemini-x", "k", Map.of()))
                 .isInstanceOf(GoogleGenerativeAIBackend.class);
-        assertThat(registry.get("amazon-bedrock").createBackend("m", "bearer", Map.of()))
+        assertThat(clocked("amazon-bedrock").createBackend("m", "bearer", Map.of()))
                 .isInstanceOf(AmazonBedrockBackend.class);
-        LLMBackend openai = registry.get("openai").createBackend("gpt-x", "k", Map.of());
+        LLMBackend openai = clocked("openai").createBackend("gpt-x", "k", Map.of());
         assertThat(openai).isInstanceOf(OpenAICompatibleBackend.class);
         assertThat(openai.isAvailable()).isTrue();
         assertThat(openai.getModelName()).isEqualTo("gpt-x");
@@ -78,7 +85,7 @@ public class ProviderRegistryTest {
 
     @Test
     public void bearerBackendAvailableOnlyWithKey() {
-        assertThat(registry.get("openai").createBackend("gpt", "", Map.of()).isAvailable()).isFalse();
-        assertThat(registry.get("openai").createBackend("gpt", "key", Map.of()).isAvailable()).isTrue();
+        assertThat(clocked("openai").createBackend("gpt", "", Map.of()).isAvailable()).isFalse();
+        assertThat(clocked("openai").createBackend("gpt", "key", Map.of()).isAvailable()).isTrue();
     }
 }

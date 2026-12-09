@@ -1,6 +1,6 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
-import com.eonmux.cadetcoder.commands.ChatCommand;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Test;
 
 import java.lang.reflect.Field;
@@ -50,13 +50,12 @@ public class AnactionIsReadAsTheCommandItWillRunTest {
     /** A context that knows which commands exist, which is what a real run hands the parser. */
     private ParsedResponse parseAgainstTheRealCommands(String response) {
         ParsingContext context = new ParsingContext.Builder("run the suite")
-                .setAvailableCommands(
-                        new com.eonmux.cadetcoder.CommandRegistry().getCommands().keySet())
+                .setAvailableCommands(TestServices.create().commandNames())
                 .build();
         return parser.parse(response, context);
     }
 
-    private ChatCommand.AIAction dispatched(String command, String args) {
+    private AIAction dispatched(String command, String args) {
         String response = "ACTION_START\n"
                           + "COMMAND: " + command + "\n"
                           + "ARGS: " + args + "\n"
@@ -69,7 +68,7 @@ public class AnactionIsReadAsTheCommandItWillRunTest {
 
     @Test
     public void asynonymKeepsTheArgumentsItWasGiven() throws Exception {
-        ChatCommand.AIAction action = dispatched("list", "src/main/java -R");
+        AIAction action = dispatched("list", "src/main/java -R");
 
         assertThat(commandOf(action)).isEqualTo("ls");
         assertThat(argsOf(action)).contains("src/main/java");
@@ -77,7 +76,7 @@ public class AnactionIsReadAsTheCommandItWillRunTest {
 
     @Test
     public void asynonymForReadingAfileStillNamesTheFile() throws Exception {
-        ChatCommand.AIAction action = dispatched("cat", "pom.xml");
+        AIAction action = dispatched("cat", "pom.xml");
 
         assertThat(commandOf(action)).isEqualTo("read");
         assertThat(argsOf(action)).containsExactly("pom.xml");
@@ -85,7 +84,7 @@ public class AnactionIsReadAsTheCommandItWillRunTest {
 
     @Test
     public void asynonymForWritingAfileStillCarriesThePath() throws Exception {
-        ChatCommand.AIAction action = dispatched("create", "notes.txt\nthe body");
+        AIAction action = dispatched("create", "notes.txt\nthe body");
 
         assertThat(commandOf(action)).isEqualTo("write");
         assertThat(argsOf(action)).as("the path and the content both survive").hasSize(2);
@@ -94,7 +93,7 @@ public class AnactionIsReadAsTheCommandItWillRunTest {
 
     @Test
     public void aquotedShellArgumentSurvivesBeingRead() throws Exception {
-        ChatCommand.AIAction action = dispatched("bash", "grep -r \"foo bar\" .");
+        AIAction action = dispatched("bash", "grep -r \"foo bar\" .");
 
         assertThat(commandOf(action)).isEqualTo("bash");
         assertThat(argsOf(action)).hasSize(1);
@@ -105,7 +104,7 @@ public class AnactionIsReadAsTheCommandItWillRunTest {
 
     @Test
     public void asynonymForTheShellIsReadTheSameWay() throws Exception {
-        ChatCommand.AIAction action = dispatched("run", "echo \"two words\"");
+        AIAction action = dispatched("run", "echo \"two words\"");
 
         assertThat(commandOf(action)).isEqualTo("bash");
         assertThat(argsOf(action)).containsExactly("echo \"two words\"");
@@ -113,7 +112,7 @@ public class AnactionIsReadAsTheCommandItWillRunTest {
 
     @Test
     public void ajobStartsWithTheCommandItWasGiven() throws Exception {
-        ChatCommand.AIAction action = dispatched("job", "start mvn -o test -d \"the full suite\"");
+        AIAction action = dispatched("job", "start mvn -o test -d \"the full suite\"");
 
         assertThat(commandOf(action)).isEqualTo("job");
         assertThat(argsOf(action)).startsWith("start");
@@ -124,7 +123,7 @@ public class AnactionIsReadAsTheCommandItWillRunTest {
 
     @Test
     public void asynonymForAjobIsReadTheSameWay() throws Exception {
-        ChatCommand.AIAction action = dispatched("jobs", "list");
+        AIAction action = dispatched("jobs", "list");
 
         assertThat(commandOf(action)).isEqualTo("job");
         assertThat(argsOf(action)).containsExactly("list");
@@ -132,7 +131,7 @@ public class AnactionIsReadAsTheCommandItWillRunTest {
 
     @Test
     public void grepsContextFlagIsNotReadAsThePathToSearch() throws Exception {
-        ChatCommand.AIAction action = dispatched("grep", "\"TODO\" --include=*.java -C 3");
+        AIAction action = dispatched("grep", "\"TODO\" --include=*.java -C 3");
 
         assertThat(commandOf(action)).isEqualTo("grep");
         String line = String.join(" ", argsOf(action));
@@ -161,7 +160,7 @@ public class AnactionIsReadAsTheCommandItWillRunTest {
 
     @Test
     public void adelimitedPayloadKeepsAlineThatReadsAsAlabel() throws Exception {
-        ChatCommand.AIAction action = parse("ACTION_START\n"
+        AIAction action = parse("ACTION_START\n"
                                             + "COMMAND: write\n"
                                             + "ARGS_BEGIN\n"
                                             + "notes.md The format is simple.\n"
@@ -179,7 +178,7 @@ public class AnactionIsReadAsTheCommandItWillRunTest {
 
     @Test
     public void adiffReachesThePatchCommandAsOneArgument() throws Exception {
-        ChatCommand.AIAction action = parse("ACTION_START\n"
+        AIAction action = parse("ACTION_START\n"
                                             + "COMMAND: patch\n"
                                             + "ARGS_BEGIN\n"
                                             + "--- a/notes.txt\n"
@@ -201,7 +200,7 @@ public class AnactionIsReadAsTheCommandItWillRunTest {
 
     @Test
     public void aprosePayloadWithAcommaIsNotReadAsPairs() throws Exception {
-        ChatCommand.AIAction action = dispatched("commit", "message=fix: nulls, and empties");
+        AIAction action = dispatched("commit", "message=fix: nulls, and empties");
 
         assertThat(commandOf(action)).isEqualTo("commit");
         assertThat(String.join(" ", argsOf(action)))
@@ -211,7 +210,7 @@ public class AnactionIsReadAsTheCommandItWillRunTest {
 
     @Test
     public void bundledShortFlagsAreBothRead() throws Exception {
-        ChatCommand.AIAction action = dispatched("ls", "-la src");
+        AIAction action = dispatched("ls", "-la src");
 
         assertThat(commandOf(action)).isEqualTo("ls");
         String line = String.join(" ", argsOf(action));
@@ -223,7 +222,7 @@ public class AnactionIsReadAsTheCommandItWillRunTest {
 
     @Test
     public void apatternThatBeginsWithAdashIsStillSearchedFor() throws Exception {
-        ChatCommand.AIAction action = dispatched("grep", "-- -Xmx src");
+        AIAction action = dispatched("grep", "-- -Xmx src");
 
         assertThat(commandOf(action)).isEqualTo("grep");
         String[] args = argsOf(action);
@@ -258,7 +257,7 @@ public class AnactionIsReadAsTheCommandItWillRunTest {
                 .as("`job start` names a command that exists")
                 .isEqualTo(ParsedAction.ValidationResult.VALID);
 
-        ChatCommand.AIAction action = parsed.toLegacyAction();
+        AIAction action = parsed.toLegacyAction();
         assertThat(commandOf(action)).isEqualTo("job");
         assertThat(argsOf(action)).containsExactly("start", "mvn -o test");
     }
@@ -273,27 +272,27 @@ public class AnactionIsReadAsTheCommandItWillRunTest {
                 + "ACTION_END");
 
         assertThat(result.getActions()).hasSize(1);
-        ChatCommand.AIAction action = result.getActions().get(0).toLegacyAction();
+        AIAction action = result.getActions().get(0).toLegacyAction();
         assertThat(commandOf(action)).isEqualTo("job");
         assertThat(argsOf(action)).containsExactly("list");
     }
 
     @Test
     public void ajobsDescriptionDoesNotEndUpInsideTheCommandItRuns() throws Exception {
-        ChatCommand.AIAction action =
+        AIAction action =
                 dispatched("job", "start -d \"the full suite\" mvn -o test");
 
         assertThat(argsOf(action)).containsExactly("start", "-d", "the full suite", "mvn -o test");
     }
 
-    private String commandOf(ChatCommand.AIAction action) throws ReflectiveOperationException {
-        Field field = ChatCommand.AIAction.class.getDeclaredField("command");
+    private String commandOf(AIAction action) throws ReflectiveOperationException {
+        Field field = AIAction.class.getDeclaredField("command");
         field.setAccessible(true);
         return (String) field.get(action);
     }
 
-    private String[] argsOf(ChatCommand.AIAction action) throws ReflectiveOperationException {
-        Field field = ChatCommand.AIAction.class.getDeclaredField("arguments");
+    private String[] argsOf(AIAction action) throws ReflectiveOperationException {
+        Field field = AIAction.class.getDeclaredField("arguments");
         field.setAccessible(true);
         return (String[]) field.get(action);
     }

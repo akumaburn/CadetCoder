@@ -1,5 +1,7 @@
 package com.eonmux.cadetcoder.ai;
 
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.ai.request.PromptImage;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -28,23 +30,27 @@ import java.util.concurrent.atomic.AtomicReference;
  * <p>"Once" means once delivered, not once read: a request that failed, and is about to be retried,
  * has not shown the model anything. {@link #delivered()} is called after a completion comes back,
  * so a retry still carries the image.</p>
+ *
+ * <h2>Why there is one for the process</h2>
+ *
+ * <p>The person at the terminal sends one line at a time, so there is one turn's pictures to hold.
+ * The program builds one and hands it to the shell, which attaches, and to the completion service,
+ * which sends; both must see the same one.</p>
+ *
+ * <p>Thread-safe: what is pending is held in an atomic reference to an immutable list.</p>
  */
 public final class PromptAttachments {
 
     /** The images this turn is waiting to send; never null, empty when there are none. */
-    private static final AtomicReference<List<PromptImage>> PENDING =
-            new AtomicReference<>(List.of());
-
-    private PromptAttachments() {
-    }
+    private final AtomicReference<List<PromptImage>> pending = new AtomicReference<>(List.of());
 
     /**
      * Holds images for the turn that is about to run.
      *
      * @param images what the turn brought; {@code null} or empty clears whatever was held
      */
-    public static void attach(List<PromptImage> images) {
-        PENDING.set(images == null || images.isEmpty() ? List.of() : List.copyOf(images));
+    public void attach(List<PromptImage> images) {
+        pending.set(images == null || images.isEmpty() ? List.of() : List.copyOf(images));
     }
 
     /**
@@ -52,17 +58,17 @@ public final class PromptAttachments {
      *
      * @return the images, in the order they were attached; empty when there are none
      */
-    public static List<PromptImage> pending() {
-        return PENDING.get();
+    public List<PromptImage> pending() {
+        return pending.get();
     }
 
     /** A request carrying the pending images reached the model, so the turn owes nothing more. */
-    public static void delivered() {
-        PENDING.set(List.of());
+    public void delivered() {
+        pending.set(List.of());
     }
 
-    /** Drops whatever is held, for the end of a turn and for tests. */
-    public static void clear() {
-        PENDING.set(List.of());
+    /** Drops whatever is held, for the end of a turn. */
+    public void clear() {
+        pending.set(List.of());
     }
 }

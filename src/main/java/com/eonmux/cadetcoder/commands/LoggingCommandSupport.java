@@ -1,6 +1,8 @@
 package com.eonmux.cadetcoder.commands;
 
 import com.eonmux.cadetcoder.logging.ObservabilityLogger;
+import com.eonmux.cadetcoder.logging.OperationOutcome;
+import com.eonmux.cadetcoder.logging.ProtocolCall;
 import com.eonmux.cadetcoder.logging.SecurityOutcome;
 import com.eonmux.cadetcoder.logging.SessionLogger;
 
@@ -10,44 +12,77 @@ import java.util.Map;
 /**
  * Base support class for commands that provides observability logging capabilities.
  * Commands can extend this class or use it as a mixin to get comprehensive logging.
+ *
+ * <h2>Where a run's state lives</h2>
+ *
+ * <p>The registry holds one instance of each command, and the same instance can be running on the
+ * shell's command thread and on a worker's at once. So the name, start time and context of a run
+ * are not fields of the instance: the run opened by {@link #startCommandLogging} is kept for the
+ * thread it runs on until {@link #completeCommandLogging} closes it, and a run started on a thread
+ * replaces one that thread left open. A run on one thread never logs another's name, duration or
+ * context.</p>
+ *
+ * <p>The run is found through the thread rather than handed along as an object because nearly
+ * every logging method here adds to it, and those methods are called from each subclass and from
+ * the collaborators the commands hand themselves to as their logger: a run object passed
+ * explicitly would have to appear in the signature of each of those calls. A run spans one
+ * {@code execute} on one thread, which is the span a thread-local already describes. A
+ * collaborator that logs from a thread of its own adds to a scratch context, never to another
+ * run's.</p>
+ *
+ * <p>Thread-safe: the loggers it holds are, and the state of a run is confined to its thread.</p>
  */
 public abstract class LoggingCommandSupport {
-    protected final ObservabilityLogger logger;
-    protected final SessionLogger sessionLogger;
-    protected final Map<String, Object> executionContext;
-    private String currentCommandName;
-    private long commandStartTime;
-    
+    private final ObservabilityLogger logger;
+    private final SessionLogger sessionLogger;
+    /** The run open on each thread; removed when it closes. */
+    private final ThreadLocal<CommandRun> runs = new ThreadLocal<>();
+
+    /**
+     * One run of the command: what it is called, when it began, and the context it gathered.
+     *
+     * <p>Not thread-safe; confined to the thread that opened it.</p>
+     */
+    private static final class CommandRun {
+        private final String              name;
+        private final long                startTime = System.currentTimeMillis();
+        private final Map<String, Object> context   = new HashMap<>();
+
+        CommandRun(String name) {
+            this.name = name;
+        }
+    }
+
     protected LoggingCommandSupport() {
         this.logger = ObservabilityLogger.forCommand(this.getClass());
         this.sessionLogger = SessionLogger.getInstance();
-        this.executionContext = new HashMap<>();
     }
     
     /**
      * Start logging for command execution
      */
     protected void startCommandLogging(String commandName, String[] args) {
-        this.currentCommandName = commandName;
-        this.commandStartTime = System.currentTimeMillis();
-        this.executionContext.clear();
-        
-        logger.commandStart(commandName, args, executionContext);
+        CommandRun run = new CommandRun(commandName);
+        runs.set(run);
+        logger.commandStart(commandName, args, run.context);
     }
     
     /**
-     * Complete command logging
+     * Complete command logging: closes this thread's run, and does nothing when this thread has
+     * none open, so a completion without its start never logs a stale name.
      */
     protected void completeCommandLogging(int exitCode) {
-        if (currentCommandName != null) {
-            long duration = System.currentTimeMillis() - commandStartTime;
-            logger.commandComplete(currentCommandName, exitCode, duration);
-            // Reset per-invocation state so a later completeCommandLogging() without a matching
-            // startCommandLogging() (re-entrant/concurrent use on the reused singleton) cannot log
-            // a stale command name and a duration carried over from a previous run.
-            currentCommandName = null;
-            commandStartTime = 0L;
+        CommandRun run = runs.get();
+        runs.remove();
+        if (run != null) {
+            logger.commandComplete(run.name, exitCode, System.currentTimeMillis() - run.startTime);
         }
+    }
+
+    /** @return the context of this thread's run, or a scratch map when none is open */
+    private Map<String, Object> context() {
+        CommandRun run = runs.get();
+        return run == null ? new HashMap<>() : run.context;
     }
     
     /**
@@ -68,23 +103,24 @@ public abstract class LoggingCommandSupport {
      * Add context to the execution
      */
     protected void addContext(String key, Object value) {
-        executionContext.put(key, value);
+        context().put(key, value);
     }
     
     /**
      * Log file operation
      */
-    protected void logFileOperation(String operation, String filePath, boolean success, String details) {
-        logger.fileOperation(operation, filePath, success, details);
-        sessionLogger.logFileOperation(operation, filePath, success);
+    protected void logFileOperation(String operation, String filePath, OperationOutcome outcome,
+                                    String details) {
+        logger.fileOperation(operation, filePath, outcome, details);
+        sessionLogger.logFileOperation(operation, filePath, outcome);
         addContext("lastFileOperation", operation + ":" + (filePath != null ? filePath : "<null>"));
     }
     
     /**
      * Log file operation without details
      */
-    protected void logFileOperation(String operation, String filePath, boolean success) {
-        logFileOperation(operation, filePath, success, null);
+    protected void logFileOperation(String operation, String filePath, OperationOutcome outcome) {
+        logFileOperation(operation, filePath, outcome, null);
     }
     
     /**
@@ -114,14 +150,7 @@ public abstract class LoggingCommandSupport {
     }
     
     /**
-     * Log security event
-     */
-    protected void logSecurityEvent(String event, String details, boolean allowed) {
-        logSecurityEvent(event, details, SecurityOutcome.of(allowed));
-    }
-
-    /**
-     * Log a security decision that may also be a referral to review.
+     * Log a security decision, which may also be a referral to review.
      */
     protected void logSecurityEvent(String event, String details,
                                     SecurityOutcome outcome) {
@@ -133,9 +162,9 @@ public abstract class LoggingCommandSupport {
     /**
      * Log network/protocol operation
      */
-    protected void logProtocolOperation(String protocol, String endpoint, String operation, boolean success, long durationMs) {
-        logger.protocolOperation(protocol, endpoint, operation, success, durationMs);
-        addContext("lastProtocolOp", protocol + ":" + operation);
+    protected void logProtocolOperation(ProtocolCall call, OperationOutcome outcome, long durationMs) {
+        logger.protocolOperation(call, outcome, durationMs);
+        addContext("lastProtocolOp", call.protocol() + ":" + call.operation());
     }
     
     /**
@@ -150,7 +179,7 @@ public abstract class LoggingCommandSupport {
      * Log performance metric with simple context
      */
     protected void logPerformance(String operation, long durationMs) {
-        logPerformance(operation, durationMs, executionContext);
+        logPerformance(operation, durationMs, context());
     }
     
     /**
@@ -227,44 +256,5 @@ public abstract class LoggingCommandSupport {
      */
     protected ObservabilityLogger.OperationTrace startTrace(String operationName) {
         return logger.startTrace(operationName);
-    }
-    
-    /**
-     * Helper method to execute code with automatic error logging
-     */
-    protected <T> T executeWithLogging(String operation, SupplierWithException<T> supplier) throws Exception {
-        long startTime = System.currentTimeMillis();
-        try {
-            logStep("Starting " + operation);
-            T result = supplier.get();
-            long duration = System.currentTimeMillis() - startTime;
-            logStep("Completed " + operation, "Duration: " + duration + "ms");
-            logPerformance(operation, duration);
-            return result;
-        } catch (Exception e) {
-            long duration = System.currentTimeMillis() - startTime;
-            logError(operation, "Failed after " + duration + "ms", e);
-            throw e;
-        }
-    }
-    
-    /**
-     * Helper method to execute void operations with automatic error logging
-     */
-    protected void executeWithLogging(String operation, RunnableWithException runnable) throws Exception {
-        executeWithLogging(operation, () -> {
-            runnable.run();
-            return null;
-        });
-    }
-    
-    @FunctionalInterface
-    protected interface SupplierWithException<T> {
-        T get() throws Exception;
-    }
-    
-    @FunctionalInterface
-    protected interface RunnableWithException {
-        void run() throws Exception;
     }
 }

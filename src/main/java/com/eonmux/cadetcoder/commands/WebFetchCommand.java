@@ -1,43 +1,80 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
-import com.eonmux.cadetcoder.OutputFormatter;
-import com.eonmux.cadetcoder.ai.AIManager;
-import com.eonmux.cadetcoder.ai.PromptData;
-import com.eonmux.cadetcoder.net.BoundedBody;
-import com.eonmux.cadetcoder.net.OutboundAddress;
-import com.eonmux.cadetcoder.net.PinnedConnection;
-import com.eonmux.cadetcoder.prompts.TemplatePromptBuilder;
-import com.eonmux.cadetcoder.ui.UnifiedOutput;
-import com.eonmux.cadetcoder.util.URLUtils;
+import com.eonmux.cadetcoder.config.SecurityConfig;
+import com.eonmux.cadetcoder.ui.CommandUsage;
 import com.eonmux.cadetcoder.ui.InteractivePrompts;
-import picocli.CommandLine.*;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
+import picocli.CommandLine.Command;
+import picocli.CommandLine.Option;
+import picocli.CommandLine.Parameters;
 
-import java.io.InputStream;
-import java.net.*;
-import java.nio.charset.Charset;
-import java.util.*;
+import java.io.IOException;
+import java.net.URISyntaxException;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.Callable;
 
+/**
+ * Fetches a web page and has the AI answer a prompt about it, as a sequence of steps.
+ *
+ * <p>The steps are: settle the URL ({@link FetchAddress}), settle the prompt, confirm the fetch
+ * where the configuration asks for that, fetch the page ({@link PageFetch}), and answer the prompt
+ * and any follow-up questions ({@link PageAnalysis}). Each step is named in the context, so the
+ * {@link IterativeExecutor} can stop for an answer between any two of them.</p>
+ */
 @Command (name = "webfetch", description = "Fetch a web page and answer a question about it")
-public class WebFetchCommand extends LoggingCommandSupport implements IterativeCommand, CommandRegistry.InterruptibleCommand, Callable<Integer> {
+public final class WebFetchCommand extends LoggingCommandSupport implements IterativeCommand, CommandRegistry.InterruptibleCommand, Callable<Integer> {
 
-    // Hard cap on the response body read into memory, counted in bytes taken from the socket
-    // rather than characters produced, so the cut is deterministic whatever the page's charset.
-    private static final int    MAX_CONTENT_BYTES = 1024 * 1024; // 1MB limit (bytes)
-    private static final int    MAX_REDIRECTS     = 5;
-    private static final int    DEFAULT_TIMEOUT   = 30;
     // Default analysis prompt used when the caller supplies only a URL ("webfetch <url>"), so the
     // command succeeds non-interactively instead of dead-ending while waiting for a prompt.
-    private static final String DEFAULT_PROMPT    = "Summarize this page";
+    private static final String DEFAULT_PROMPT = "Summarize this page";
     @Parameters (index = "0", description = "The URL to fetch content from")
     private String url;
     @Parameters (index = "1..*", description = "The prompt to run on the fetched content")
     private       String[] promptParts;
     @Option (names = {"-t", "--timeout"}, description = "Timeout in seconds")
-    private Integer  timeout = DEFAULT_TIMEOUT;
-    
+    private Integer  timeout = WebFetchOptions.DEFAULT_TIMEOUT;
+    @Option (names = {"-f", "--force"}, description = "Force fetch without confirmation")
+    private       boolean  force;
+
     private CommandRegistry.InterruptionContext interruptionContext;
+
+    /** The model settings and permission modes the dialogue runs under. */
+    private final ConversationSettings         conversation;
+    /** The security settings, which say whether a fetch is confirmed first. */
+    private final SecurityConfig security;
+
+    /**
+     * @param conversation the model settings and permission modes the dialogue runs under
+     * @param security     the security settings, which say whether a fetch is confirmed first
+     */
+    public WebFetchCommand(ConversationSettings conversation, SecurityConfig security) {
+        this.conversation = Objects.requireNonNull(conversation, "conversation");
+        this.security     = Objects.requireNonNull(security, "security");
+        this.analysis     = new PageAnalysis(this, conversation.model());
+    }
+
+    private final FetchAddress address  = new FetchAddress(this);
+    private final PageAnalysis analysis;
+
+    private final Map<String, IterativeStep> steps = Map.of(
+            "initial", (args, context, reply) -> initial(args, context),
+            "get_url", (args, context, reply) -> address.fromReply(context, reply),
+            "confirm_placeholder_substitution",
+            (args, context, reply) -> address.fromSubstitution(context, reply),
+            "get_prompt", this::getPrompt,
+            "confirm_fetch", (args, context, reply) -> confirmFetch(args, context),
+            "await_confirmation", this::awaitConfirmation,
+            "fetch_content", (args, context, reply) -> fetchContent(args, context),
+            "process_content", (args, context, reply) -> analysed(context),
+            "ask_follow_up", (args, context, reply) -> PageAnalysis.followUpWanted(context, reply),
+            "get_follow_up", this::getFollowUp);
+
+    /** The {@code process_content} step, which the page's analysis takes. */
+    private StepResult analysed(Map<String, Object> context) {
+        return analysis.analysed(context);
+    }
 
     @Override
     public void setInterruptionContext(CommandRegistry.InterruptionContext context) {
@@ -59,505 +96,175 @@ public class WebFetchCommand extends LoggingCommandSupport implements IterativeC
     }
 
     /** What a fetch says when it is taken back, wherever it notices. */
-    private IterativeCommand.StepResult takenBack(Map<String, Object> context) {
+    private static StepResult takenBack(Map<String, Object> context) {
         OutputFormatter.printWarning("Fetch interrupted by user request");
         return StepResult.interrupted("Fetch interrupted by user", context);
     }
-    @Option (names = {"-f", "--force"}, description = "Force fetch without confirmation")
-    private       boolean  force;
 
     @Override
     public StepResult executeStep(String[] args, Map<String, Object> context, String llmResponse) {
-        String step = (String) context.getOrDefault("step", "initial");
-
-        switch (step) {
-            case "initial":
-                if (args.length == 0) {
-                    // In non-interactive mode, show usage
-                    boolean isInteractive = InteractivePrompts.isOn();
-                    if (!isInteractive) {
-                        OutputFormatter.printError("No URL provided");
-                        OutputFormatter.printInfo("Usage: " + CommandUsage.render(getUsage()));
-                        return StepResult.failure("Error: No URL provided", context);
-                    }
-                    context.put("step", "get_url");
-                    return new StepResult(false, "No URL provided", context,
-                            "What URL would you like to fetch content from?");
-                }
-
-                // Parse arguments
-                String rawTargetUrl = args[0];
-
-                // Validate, normalize, and screen the directly-supplied URL up front so the
-                // direct-args path enforces the same guarantees as the interactive get_url
-                // branch. Without this, a placeholder or scheme-less URL is stored verbatim
-                // and only fails later with a generic "Failed to fetch" instead of clear
-                // validation guidance. (The SSRF check in fetch_content remains the final guard.)
-                if (URLUtils.isPlaceholderURL(rawTargetUrl)) {
-                    String suggestion = URLUtils.substitutePlaceholderURL(rawTargetUrl);
-                    logWarning("Placeholder URL", "Detected placeholder URL: " + rawTargetUrl);
-                    OutputFormatter.printError(
-                            "The URL provided appears to be a placeholder: " + rawTargetUrl +
-                            "\nDid you mean: " + suggestion + " ? Please supply a real URL.");
-                    return StepResult.failure("Error: placeholder URL provided: " + rawTargetUrl, context);
-                }
-
-                String targetUrl = URLUtils.normalizeURL(rawTargetUrl);
-                if (!targetUrl.equals(rawTargetUrl)) {
-                    logStep("URL normalization", "Normalized URL: " + targetUrl);
-                    OutputFormatter.printInfo("Normalized URL: " + targetUrl);
-                }
-
-                URLUtils.ValidationResult directValidation = URLUtils.validateURL(targetUrl);
-                if (!directValidation.isValid()) {
-                    logErrorQuietly("URL validation", "Invalid URL: " + directValidation.getMessage());
-                    OutputFormatter.printError("Invalid URL: " + directValidation.getMessage());
-                    return StepResult.failure("Error: invalid URL: " + directValidation.getMessage(), context);
-                }
-
-                // Single, unified argument parser (shared by the picocli call() entry point, which
-                // funnels its bound values back through this same path as a String[]). Keeping one
-                // parser avoids the prior divergence between picocli and this manual loop.
-                ParsedArgs parsed = parseTrailingArgs(args);
-                if (parsed.error != null) {
-                    OutputFormatter.printError(parsed.error);
-                    return StepResult.failure("Error: " + parsed.error, context);
-                }
-
-                context.put("url", targetUrl);
-                context.put("forceFlag", parsed.force);
-                context.put("timeoutSec", parsed.timeoutSec);
-
-                if (parsed.prompt.isEmpty()) {
-                    // No prompt supplied. Interactively, ask for one. Non-interactively, fall back to a
-                    // sane default ("Summarize this page") so "webfetch <url>" succeeds instead of
-                    // dead-ending while waiting for a prompt that will never arrive.
-                    boolean isInteractive = InteractivePrompts.isOn();
-                    if (isInteractive) {
-                        context.put("step", "get_prompt");
-                        return new StepResult(false, "URL: " + targetUrl, context,
-                                "What would you like me to analyze or do with the content from this URL?");
-                    }
-                    context.put("prompt", DEFAULT_PROMPT);
-                    OutputFormatter.printInfo("No prompt provided; using default: " + DEFAULT_PROMPT);
-                } else {
-                    context.put("prompt", parsed.prompt);
-                }
-
-                context.put("step", "confirm_fetch");
-                return executeStep(args, context, null);
-
-            case "get_url":
-                if (llmResponse != null && !llmResponse.trim().isEmpty()) {
-                    String providedUrl = llmResponse.trim();
-                    
-                    // Check if this is a placeholder URL
-                    if (URLUtils.isPlaceholderURL(providedUrl)) {
-                        String suggestion = URLUtils.substitutePlaceholderURL(providedUrl);
-                        logWarning("Placeholder URL", "Detected placeholder URL: " + providedUrl);
-                        logStep("URL substitution", "Substituting with: " + suggestion);
-                        
-                        context.put("step", "confirm_placeholder_substitution");
-                        context.put("originalUrl", providedUrl);
-                        context.put("suggestedUrl", suggestion);
-                        return new StepResult(false, "Placeholder URL detected", context,
-                                "The URL you provided appears to be a placeholder: " + providedUrl + 
-                                "\nWould you like to use this real URL instead: " + suggestion + "? (yes/no)");
-                    }
-                    
-                    // Normalize the URL
-                    String normalizedUrl = URLUtils.normalizeURL(providedUrl);
-                    if (!normalizedUrl.equals(providedUrl)) {
-                        logStep("URL normalization", "Normalized URL: " + normalizedUrl);
-                        OutputFormatter.printInfo("Normalized URL: " + normalizedUrl);
-                    }
-                    
-                    // Validate the URL
-                    URLUtils.ValidationResult validation = URLUtils.validateURL(normalizedUrl);
-                    if (!validation.isValid()) {
-                        logError("URL validation", "Invalid URL: " + validation.getMessage());
-                        return new StepResult(false, "Invalid URL: " + validation.getMessage(), context,
-                                "The URL you provided is invalid: " + validation.getMessage() + 
-                                "\nPlease provide a valid URL (must start with http:// or https:// and have a valid domain):");
-                    }
-                    
-                    context.put("url", normalizedUrl);
-                    context.put("forceFlag", false);
-                    context.put("timeoutSec", 30);
-                    context.put("step", "get_prompt");
-                    return new StepResult(false, "URL: " + normalizedUrl, context,
-                            "What would you like me to analyze or do with the content from this URL?");
-                }
-                return StepResult.failure("No URL provided, cancelled", context);
-
-            case "confirm_placeholder_substitution":
-                String placeholderResponse = llmResponse == null ? "" : llmResponse.trim().toLowerCase();
-                boolean useSuggested = placeholderResponse.equals("y") ||
-                                       placeholderResponse.equals("yes") ||
-                                       placeholderResponse.startsWith("yes ");
-                String chosenUrl = useSuggested
-                        ? (String) context.get("suggestedUrl")
-                        : (String) context.get("originalUrl");
-                if (chosenUrl == null || chosenUrl.trim().isEmpty()) {
-                    context.put("step", "get_url");
-                    return new StepResult(false, "No URL available", context,
-                            "Please provide a valid URL (must start with http:// or https:// and have a valid domain):");
-                }
-
-                // Normalize the chosen URL
-                String normalizedChosenUrl = URLUtils.normalizeURL(chosenUrl);
-                if (!normalizedChosenUrl.equals(chosenUrl)) {
-                    logStep("URL normalization", "Normalized URL: " + normalizedChosenUrl);
-                    OutputFormatter.printInfo("Normalized URL: " + normalizedChosenUrl);
-                }
-
-                // Validate the chosen URL
-                URLUtils.ValidationResult chosenValidation = URLUtils.validateURL(normalizedChosenUrl);
-                if (!chosenValidation.isValid()) {
-                    logError("URL validation", "Invalid URL: " + chosenValidation.getMessage());
-                    context.put("step", "get_url");
-                    return new StepResult(false, "Invalid URL: " + chosenValidation.getMessage(), context,
-                            "The URL is invalid: " + chosenValidation.getMessage() +
-                            "\nPlease provide a valid URL (must start with http:// or https:// and have a valid domain):");
-                }
-
-                context.put("url", normalizedChosenUrl);
-                context.put("forceFlag", false);
-                context.put("timeoutSec", 30);
-                context.put("step", "get_prompt");
-                return new StepResult(false, "URL: " + normalizedChosenUrl, context,
-                        "What would you like me to analyze or do with the content from this URL?");
-
-            case "get_prompt":
-                if (llmResponse != null && !llmResponse.trim().isEmpty()) {
-                    context.put("prompt", llmResponse.trim());
-                    context.put("step", "confirm_fetch");
-                    return executeStep(args, context, null);
-                }
-                return StepResult.failure("No prompt provided, cancelled", context);
-
-            case "confirm_fetch":
-                String urlToFetch = (String) context.get("url");
-                if (urlToFetch == null) {
-                    OutputFormatter.printError("No URL found in context");
-                    return StepResult.failure("Error: no URL in context", context);
-                }
-                Object forceFlagObj = context.get("forceFlag");
-                boolean force = forceFlagObj != null && (boolean) forceFlagObj;
-
-                if (!force && com.eonmux.cadetcoder.config.ConfigManager.getInstance()
-                                                                        .getConfig()
-                                                                        .getSecurity()
-                                                                        .isRequireConfirmation()) {
-                    context.put("step", "await_confirmation");
-                    return new StepResult(false, "Security check", context,
-                            "About to fetch content from: " + urlToFetch + "\nDo you want to continue? (yes/no)");
-                }
-
-                context.put("step", "fetch_content");
-                return executeStep(args, context, null);
-
-            case "await_confirmation":
-                String confirmation = llmResponse == null ? "" : llmResponse.trim().toLowerCase();
-                boolean confirmed = confirmation.equals("y") ||
-                                    confirmation.equals("yes") ||
-                                    confirmation.startsWith("yes ");
-                if (confirmed) {
-                    context.put("step", "fetch_content");
-                    return executeStep(args, context, null);
-                } else {
-                    // Declined, not failed: nothing was fetched because the user said not to.
-                    return StepResult.interrupted("Fetch cancelled by user", context);
-                }
-
-            case "fetch_content":
-                try {
-                    String fetchUrl = (String) context.get("url");
-                    int    timeout  = (int) context.get("timeoutSec");
-
-                    // Use long arithmetic and clamp so a large timeout (seconds) does not
-                    // overflow int when converted to milliseconds and trigger a spurious
-                    // "timeout can not be negative" failure.
-                    int timeoutMillis = (int) Math.min((long) timeout * 1000L, Integer.MAX_VALUE);
-
-                    // Asked before the URL is dialled, not after: a fetch already taken back must
-                    // not open a connection at all.
-                    if (shouldInterrupt()) {
-                        return takenBack(context);
-                    }
-
-                    OutputFormatter.printInfo("Fetching content from: " + fetchUrl);
-
-                    URI uri    = new URI(fetchUrl);
-                    URL urlObj = uri.toURL();
-
-                    HttpURLConnection connection = null;
-                    StringBuilder     content    = new StringBuilder();
-                    int responseCode = 0;
-                    long requestDuration = 0;
-                    long startTime = System.currentTimeMillis();
-
-                    try {
-                        // Follow redirects manually so each hop is re-screened for SSRF.
-                        // Automatic redirect following would bypass the SSRF gate and let a public
-                        // host redirect us to a private/metadata address.
-                        int redirectsRemaining = MAX_REDIRECTS;
-                        while (true) {
-                            // At the top of every hop, so a redirect chain stops where it is instead
-                            // of running out its five remaining connections.
-                            if (shouldInterrupt()) {
-                                return takenBack(context);
-                            }
-                            // Resolve the host exactly once and connect to that address, so a record
-                            // that flips to a private/metadata IP between the check and the connect
-                            // cannot be reached. Loopback stays allowed for local development.
-                            OutboundAddress resolved = OutboundAddress.of(urlObj);
-                            if (resolved.refusal() != null) {
-                                logErrorQuietly("SSRF validation", resolved.refusal());
-                                OutputFormatter.printError(resolved.refusal());
-                                return StepResult.failure("Error: " + resolved.refusal(), context);
-                            }
-
-                            connection = PinnedConnection.open(urlObj, resolved.pinned(), timeoutMillis);
-
-                            long startHop = System.currentTimeMillis();
-                            responseCode = connection.getResponseCode();
-                            requestDuration = System.currentTimeMillis() - startHop;
-
-                            // Log the protocol operation
-                            logProtocolOperation("HTTP", fetchUrl, "GET", responseCode == HttpURLConnection.HTTP_OK, requestDuration);
-
-                            // Each hop is screened and pinned by the next turn of this loop.
-                            if (PinnedConnection.isRedirect(responseCode)) {
-                                String location = connection.getHeaderField("Location");
-                                connection.disconnect();
-                                connection = null;
-
-                                if (redirectsRemaining-- <= 0) {
-                                    logError("HTTP redirect", "Too many redirects following: " + fetchUrl);
-                                    return StepResult.failure("Error: too many redirects", context);
-                                }
-                                if (location == null || location.trim().isEmpty()) {
-                                    logError("HTTP redirect", "Redirect with no Location header from: " + fetchUrl);
-                                    return StepResult.failure("Error: redirect missing Location header", context);
-                                }
-
-                                // Resolve relative redirects against the current URL. The next loop
-                                // iteration re-resolves and re-validates this hop before connecting.
-                                URL redirectUrl = new URL(urlObj, location.trim());
-                                urlObj   = redirectUrl;
-                                fetchUrl = redirectUrl.toString();
-                                continue;
-                            }
-
-                            break;
-                        }
-
-                        if (responseCode != HttpURLConnection.HTTP_OK) {
-                            logError("HTTP request", "HTTP " + responseCode + ": " + connection.getResponseMessage());
-                            return StepResult.failure("HTTP error code: " + responseCode, context);
-                        }
-
-                        // Decode through the charset Content-Type declares, stopping at
-                        // MAX_CONTENT_BYTES taken from the socket rather than characters produced,
-                        // so an adversarial server cannot stream unbounded data in whatever
-                        // encoding it names.
-                        // Before the body is pulled off the socket, which is the longest single
-                        // blocking span here -- up to a megabyte from a server setting the pace.
-                        if (shouldInterrupt()) {
-                            return takenBack(context);
-                        }
-
-                        Charset charset = BoundedBody.charsetOf(connection.getContentType());
-                        boolean truncated;
-                        try (InputStream rawIn = connection.getInputStream()) {
-                            truncated = BoundedBody.readInto(rawIn, charset, MAX_CONTENT_BYTES, content);
-                        }
-
-                        if (truncated) {
-                            logWarning("Content size limit", "Content truncated at " + MAX_CONTENT_BYTES + " bytes");
-                            OutputFormatter.printWarning("Content truncated at " +
-                                                         MAX_CONTENT_BYTES +
-                                                         " bytes");
-                        }
-
-                        // Log data processing metrics
-                        logDataProcessing("Content fetch", "text", content.length(), System.currentTimeMillis() - startTime);
-                    } finally {
-                        if (connection != null) {
-                            connection.disconnect();
-                        }
-                    }
-
-                    String fetchedContent = content.toString();
-                    OutputFormatter.printSuccess("Fetched " + fetchedContent.length() + " characters");
-                    
-                    // Log fetched web content to debug log
-                    logDebug("Web Fetch", String.format("URL: %s", fetchUrl));
-                    logDebug("Web Fetch", String.format("RESPONSE_CODE: %d", responseCode));
-                    logDebug("Web Fetch", String.format("CONTENT_LENGTH: %d characters", fetchedContent.length()));
-                    logDebug("Web Fetch", String.format("FETCH_DURATION: %dms", requestDuration));
-                    logDebug("Web Fetch", "=== WEB CONTENT START ===");
-                    logDebug("Web Fetch", fetchedContent);
-                    logDebug("Web Fetch", "=== WEB CONTENT END ===");
-                    
-                    context.put("content", fetchedContent);
-                    context.put("step", "process_content");
-                    return executeStep(args, context, null);
-
-                } catch (Exception e) {
-                    // Surface a friendly, bounded message rather than the raw exception text, which
-                    // can be a long, type-prefixed, or even null string that is noisy/misleading to
-                    // the model. The full detail is preserved in the debug log.
-                    String fetchUrl = (String) context.get("url");
-                    logError("Web fetch", "Failed to fetch or process " + fetchUrl, e);
-                    return StepResult.failure(
-                            "Error: Failed to fetch or process: " + describeFetchFailure(e),
-                            context);
-                }
-
-            case "process_content":
-                try {
-                    String fetchedUrl     = (String) context.get("url");
-                    String userPrompt     = (String) context.get("prompt");
-                    String fetchedContent = (String) context.get("content");
-
-                    OutputFormatter.printInfo("Processing with AI...");
-
-                    // Use the template engine for the prompt
-                    String fullPrompt = TemplatePromptBuilder.webFetch()
-                                                             .with("url", fetchedUrl)
-                                                             .with("user_prompt", userPrompt)
-                                                             .with("web_content", fetchedContent)
-                                                             .build();
-
-                    PromptData promptData = new PromptData("", fullPrompt);
-                    // Log AI interaction
-                    logAIStart("webfetch-analysis", fullPrompt, Map.of("temperature", 0.7));
-                    long aiStartTime = System.currentTimeMillis();
-                    String     aiResponse = AIManager.getInstance().complete(promptData, new HashMap<>());
-                    long aiDuration = System.currentTimeMillis() - aiStartTime;
-                    logAIComplete("webfetch-analysis", aiResponse, aiDuration);
-
-                    // Log AI analysis to debug log
-                    logDebug("AI Analysis", String.format("URL: %s", fetchedUrl));
-                    logDebug("AI Analysis", String.format("USER_PROMPT: %s", userPrompt));
-                    logDebug("AI Analysis", String.format("DURATION: %dms", aiDuration));
-                    logDebug("AI Analysis", String.format("RESPONSE_LENGTH: %d characters", aiResponse != null ? aiResponse.length() : 0));
-                    logDebug("AI Analysis", "=== AI ANALYSIS START ===");
-                    logDebug("AI Analysis", aiResponse != null ? aiResponse : "<null>");
-                    logDebug("AI Analysis", "=== AI ANALYSIS END ===");
-
-                    OutputFormatter.printHeader("AI Analysis:");
-                    UnifiedOutput.println(aiResponse);
-
-                    context.put("analysis", aiResponse);
-                    context.put("step", "ask_follow_up");
-                    return new StepResult(false, "", context,
-                            "Would you like to ask any follow-up questions about this content? (yes/no)");
-
-                } catch (Exception e) {
-                    return StepResult.failure("Error processing content: " + e.getMessage(), context);
-                }
-
-            case "ask_follow_up":
-                if (llmResponse != null && llmResponse.toLowerCase().contains("yes")) {
-                    context.put("step", "get_follow_up");
-                    return new StepResult(false, "", context,
-                            "What follow-up question would you like to ask?");
-                } else {
-                    return StepResult.success("Analysis complete", context);
-                }
-
-            case "get_follow_up":
-                if (llmResponse != null && !llmResponse.trim().isEmpty()) {
-                    context.put("prompt", llmResponse.trim());
-                    context.put("step", "process_content");
-                    return executeStep(args, context, null);
-                }
-                return StepResult.success("No follow-up question provided", context);
+        String        step = (String) context.getOrDefault("step", "initial");
+        IterativeStep next = steps.get(step);
+        if (next == null) {
+            return StepResult.failure("Unknown step: " + step, context);
         }
+        return next.take(args, context, llmResponse);
+    }
 
-        return StepResult.failure("Unknown step: " + step, context);
+    /** Moves straight on to whatever step the context now names. */
+    private StepResult advance(String[] args, Map<String, Object> context) {
+        return executeStep(args, context, null);
+    }
+
+    private StepResult initial(String[] args, Map<String, Object> context) {
+        if (args.length == 0) {
+            return askForUrl(context);
+        }
+        FetchAddress.Checked target = address.given(args[0], context);
+        if (target.refusal() != null) {
+            return target.refusal();
+        }
+        WebFetchOptions parsed = WebFetchOptions.parse(args);
+        if (parsed.error() != null) {
+            OutputFormatter.printError(parsed.error());
+            return StepResult.failure("Error: " + parsed.error(), context);
+        }
+        context.put("url", target.url());
+        context.put("forceFlag", parsed.force());
+        context.put("timeoutSec", parsed.timeoutSec());
+        return withPrompt(args, context, target.url(), parsed.prompt());
+    }
+
+    /** Asks for the URL, or shows the usage when nobody is there to ask. */
+    private StepResult askForUrl(Map<String, Object> context) {
+        if (!InteractivePrompts.isOn()) {
+            OutputFormatter.printError("No URL provided");
+            OutputFormatter.printInfo("Usage: " + CommandUsage.render(getUsage()));
+            return StepResult.failure("Error: No URL provided", context);
+        }
+        context.put("step", "get_url");
+        return StepResult.continuing("No URL provided", context,
+                "What URL would you like to fetch content from?");
     }
 
     /**
-     * Produces a friendly, bounded one-line description of a fetch failure for the model, avoiding
-     * raw/null/overlong exception text. Full detail is kept in the debug log by the caller.
-     */
-    private String describeFetchFailure(Throwable e) {
-        if (e instanceof UnknownHostException) {
-            return "the host could not be resolved";
-        }
-        if (e instanceof SocketTimeoutException) {
-            return "the request timed out";
-        }
-        if (e instanceof java.net.ConnectException) {
-            return "the connection was refused";
-        }
-        if (e instanceof MalformedURLException || e instanceof URISyntaxException) {
-            return "the URL is malformed";
-        }
-        String message = e.getMessage();
-        if (message == null || message.trim().isEmpty()) {
-            return e.getClass().getSimpleName();
-        }
-        message = message.trim();
-        int max = 200;
-        return message.length() > max ? message.substring(0, max) + "..." : message;
-    }
-
-    /** Result of parsing the trailing arguments (everything after the URL at index 0). */
-    private static final class ParsedArgs {
-        final String  prompt;
-        final boolean force;
-        final int     timeoutSec;
-        final String  error; // null when parsing succeeded
-
-        private ParsedArgs(String prompt, boolean force, int timeoutSec, String error) {
-            this.prompt     = prompt;
-            this.force      = force;
-            this.timeoutSec = timeoutSec;
-            this.error      = error;
-        }
-    }
-
-    /**
-     * Single source of truth for trailing-argument semantics. Parses {@code -t/--timeout},
-     * {@code -f/--force}, and treats every other token as part of the prompt. {@code args[0]} is the
-     * URL and is not consulted here.
+     * Settles the prompt of a fetch whose URL came in the arguments.
      *
-     * @param args the full argument array (index 0 is the URL)
-     * @return parsed values, or a result whose {@code error} field is non-null on invalid input
+     * <p>With none given, interactively one is asked for. Non-interactively the default ("Summarize
+     * this page") is used, so "webfetch &lt;url&gt;" succeeds instead of dead-ending while waiting
+     * for a prompt that will never arrive.</p>
      */
-    private ParsedArgs parseTrailingArgs(String[] args) {
-        StringBuilder promptBuilder = new StringBuilder();
-        boolean       forceFlag     = false;
-        int           timeoutSec    = DEFAULT_TIMEOUT;
-
-        for (int i = 1; i < args.length; i++) {
-            if ((args[i].equals("-t") || args[i].equals("--timeout")) && i + 1 < args.length) {
-                String raw = args[++i];
-                try {
-                    int parsedTimeout = Integer.parseInt(raw);
-                    if (parsedTimeout <= 0) {
-                        return new ParsedArgs(null, false, 0, "Timeout must be a positive integer");
-                    }
-                    timeoutSec = parsedTimeout;
-                } catch (NumberFormatException e) {
-                    return new ParsedArgs(null, false, 0, "Invalid timeout value: " + raw);
-                }
-            } else if (args[i].equals("-f") || args[i].equals("--force")) {
-                forceFlag = true;
-            } else {
-                if (promptBuilder.length() > 0) {
-                    promptBuilder.append(" ");
-                }
-                promptBuilder.append(args[i]);
-            }
+    private StepResult withPrompt(String[] args, Map<String, Object> context, String targetUrl,
+                                  String prompt) {
+        if (!prompt.isEmpty()) {
+            context.put("prompt", prompt);
+        } else if (InteractivePrompts.isOn()) {
+            context.put("step", "get_prompt");
+            return StepResult.continuing("URL: " + targetUrl, context, FetchAddress.ASK_FOR_PROMPT);
+        } else {
+            context.put("prompt", DEFAULT_PROMPT);
+            OutputFormatter.printInfo("No prompt provided; using default: " + DEFAULT_PROMPT);
         }
+        context.put("step", "confirm_fetch");
+        return advance(args, context);
+    }
 
-        return new ParsedArgs(promptBuilder.toString(), forceFlag, timeoutSec, null);
+    private StepResult getPrompt(String[] args, Map<String, Object> context, String reply) {
+        if (reply == null || reply.trim().isEmpty()) {
+            return StepResult.failure("No prompt provided, cancelled", context);
+        }
+        context.put("prompt", reply.trim());
+        context.put("step", "confirm_fetch");
+        return advance(args, context);
+    }
+
+    private StepResult confirmFetch(String[] args, Map<String, Object> context) {
+        String urlToFetch = (String) context.get("url");
+        if (urlToFetch == null) {
+            OutputFormatter.printError("No URL found in context");
+            return StepResult.failure("Error: no URL in context", context);
+        }
+        boolean forced = Boolean.TRUE.equals(context.get("forceFlag"));
+        if (!forced && security.isRequireConfirmation()) {
+            context.put("step", "await_confirmation");
+            return StepResult.continuing("Security check", context,
+                    "About to fetch content from: " + urlToFetch + "\nDo you want to continue? (yes/no)");
+        }
+        context.put("step", "fetch_content");
+        return advance(args, context);
+    }
+
+    private StepResult awaitConfirmation(String[] args, Map<String, Object> context, String reply) {
+        if (!FetchAddress.saidYes(reply)) {
+            // Declined, not failed: nothing was fetched because the user said not to.
+            return StepResult.interrupted("Fetch cancelled by user", context);
+        }
+        context.put("step", "fetch_content");
+        return advance(args, context);
+    }
+
+    private StepResult fetchContent(String[] args, Map<String, Object> context) {
+        String fetchUrl      = (String) context.get("url");
+        int    timeoutMillis = millis((int) context.get("timeoutSec"));
+
+        // Asked before the URL is dialled, not after: a fetch already taken back must not open a
+        // connection at all.
+        if (shouldInterrupt()) {
+            return takenBack(context);
+        }
+        OutputFormatter.printInfo("Fetching content from: " + fetchUrl);
+        PageFetch.Outcome outcome;
+        try {
+            outcome = new PageFetch(this, this::shouldInterrupt, timeoutMillis).fetch(fetchUrl);
+        } catch (IOException | URISyntaxException | IllegalArgumentException e) {
+            // A friendly, bounded message rather than the raw exception text; the full detail is
+            // kept in the debug log.
+            logError("Web fetch", "Failed to fetch or process " + fetchUrl, e);
+            return StepResult.failure(
+                    "Error: Failed to fetch or process: " + PageFetch.describe(e), context);
+        }
+        return switch (outcome.status()) {
+            case TAKEN_BACK -> takenBack(context);
+            case FAILED -> StepResult.failure(outcome.failure(), context);
+            case FETCHED -> fetched(args, context, outcome.page());
+        };
+    }
+
+    /**
+     * A timeout in seconds as milliseconds.
+     *
+     * <p>Long arithmetic, clamped, so a large timeout does not overflow int when converted and
+     * trigger a spurious "timeout can not be negative" failure.</p>
+     */
+    private static int millis(int seconds) {
+        return (int) Math.min((long) seconds * 1000L, Integer.MAX_VALUE);
+    }
+
+    /** Says how much was fetched, records the page for the debug log, and goes on to analyse it. */
+    private StepResult fetched(String[] args, Map<String, Object> context, PageFetch.Page page) {
+        String fetchedContent = page.content();
+        OutputFormatter.printSuccess("Fetched " + fetchedContent.length() + " characters");
+
+        logDebug("Web Fetch", String.format("URL: %s", page.url()));
+        logDebug("Web Fetch", String.format("RESPONSE_CODE: %d", page.responseCode()));
+        logDebug("Web Fetch", String.format("CONTENT_LENGTH: %d characters", fetchedContent.length()));
+        logDebug("Web Fetch", String.format("FETCH_DURATION: %dms", page.hopMillis()));
+        logDebug("Web Fetch", "=== WEB CONTENT START ===");
+        logDebug("Web Fetch", fetchedContent);
+        logDebug("Web Fetch", "=== WEB CONTENT END ===");
+
+        context.put("content", fetchedContent);
+        context.put("step", "process_content");
+        return advance(args, context);
+    }
+
+    private StepResult getFollowUp(String[] args, Map<String, Object> context, String reply) {
+        if (reply == null || reply.trim().isEmpty()) {
+            return StepResult.success("No follow-up question provided", context);
+        }
+        context.put("prompt", reply.trim());
+        context.put("step", "process_content");
+        return advance(args, context);
     }
 
     @Override
@@ -578,47 +285,36 @@ public class WebFetchCommand extends LoggingCommandSupport implements IterativeC
         return true;
     }
 
+    /**
+     * The picocli entry point.
+     *
+     * <p>The bound fields are turned back into an argument vector and run through {@link #execute}
+     * and the one argument parser, {@link WebFetchOptions#parse}, so the two entry points cannot
+     * diverge. {@link IterativeExecutor} reports anything a step throws, so nothing is caught
+     * here; the command's log is completed either way.</p>
+     */
     @Override
-    public Integer call() throws Exception {
+    public Integer call() {
         startCommandLogging("webfetch", new String[]{url != null ? url : "", promptParts != null ? String.join(" ", promptParts) : ""});
-        
+        int result = 1;
         try {
-            // Reconstruct a canonical String[] from the picocli-bound fields and funnel it through
-            // execute() -> the single manual parser in executeStep(). This keeps one parsing path:
-            // picocli is only the entry binding; argument semantics (defaults, force, timeout,
-            // prompt) live in parseTrailingArgs(), so the two reps can no longer diverge.
-            List<String> args = new ArrayList<>();
-            if (url != null) {
-                args.add(url);
-            }
-            if (promptParts != null) {
-                Collections.addAll(args, promptParts);
-            }
-            if (timeout != null && timeout != DEFAULT_TIMEOUT) {
-                args.add("-t");
-                args.add(timeout.toString());
-            }
+            List<String> args = WebFetchOptions.argv(url, promptParts, timeout);
             if (force) {
                 args.add("-f");
             }
-
-            int result = execute(args.toArray(new String[0]));
-            completeCommandLogging(result);
+            result = execute(args.toArray(new String[0]));
             return result;
-        } catch (Exception e) {
-            logError("webfetch", "Command execution failed", e);
-            completeCommandLogging(1);
-            throw e;
+        } finally {
+            completeCommandLogging(result);
         }
     }
 
     @Override
     public int execute(String[] args) {
         // Use iterative executor for better multi-step handling
-        IterativeExecutor executor = new IterativeExecutor();
+        IterativeExecutor executor = new IterativeExecutor(conversation);
         return executor.execute(this, args);
     }
-
 
     @Override
     public String getUsage() {

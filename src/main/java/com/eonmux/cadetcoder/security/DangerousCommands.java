@@ -8,15 +8,12 @@ import java.util.Set;
  * The verbs CadetCoder runs only when the person at the terminal allows them, and the one place
  * that decides.
  *
- * <p>Two classes named {@code SecurityValidator} each kept a private copy of this list.
- * {@link com.eonmux.cadetcoder.ai.parsing.SecurityValidator} screens what the model proposes;
+ * <p>Two classes named {@code SecurityValidator} consult this list.
+ * {@code ai.parsing.SecurityValidator} screens what the model proposes;
  * {@link SecurityValidator} is the gate {@code bash} passes through before a process is started.
- * They were written apart and drifted apart: the screen knew {@code chmod}, {@code chown},
- * {@code halt}, {@code init}, {@code useradd}, {@code userdel}, {@code iptables}, {@code ufw},
- * {@code mount}, {@code umount} and {@code fsck}, the gate knew {@code killall}, {@code pkill} and
- * the {@code mkfs.ext4} family, and neither knew the other's. A verb was therefore too dangerous
- * for the model to suggest and safe enough for the user to run, or the reverse, depending only on
- * which file had been edited more recently.</p>
+ * A private copy in each drifts apart from the other, and a verb becomes too dangerous for the
+ * model to suggest and safe enough for the user to run, or the reverse, depending only on which
+ * file was edited more recently.</p>
  *
  * <h2>What belongs here</h2>
  *
@@ -26,6 +23,8 @@ import java.util.Set;
  * direction is the expensive one. The safety check under {@code auto} approval is a model too, so
  * it is not asked: the person sees the whole line and decides. When nobody can be asked, as in a
  * worker, the line is refused.</p>
+ *
+ * <p>Stateless and thread-safe.</p>
  */
 public final class DangerousCommands {
 
@@ -53,8 +52,8 @@ public final class DangerousCommands {
      * Verbs that are ordinary work in one form and harmful in another, so a person or the safety
      * check decides from the whole line.
      *
-     * <p>{@code chmod} was refused by name with {@code chown}. {@code chmod +x scripts/reset.sh}
-     * is how a script that was just written becomes runnable, and refusing it left a run unable
+     * <p>{@code chmod} is not refused by name with {@code chown}. {@code chmod +x scripts/reset.sh}
+     * is how a script that was just written becomes runnable, and refusing it leaves a run unable
      * to finish its own work. {@code chmod -R 777 ~} and a setuid bit are what the review is for.</p>
      */
     private static final Map<String, String> REVIEWED = Map.of(
@@ -64,8 +63,8 @@ public final class DangerousCommands {
     /**
      * {@code mkfs} names one program per filesystem.
      *
-     * <p>The gate used to enumerate {@code mkfs.ext4}, {@code mkfs.ext3}, {@code mkfs.xfs} and
-     * {@code mkfs.btrfs}, which is a list of the filesystems whoever wrote it thought of;
+     * <p>Enumerating {@code mkfs.ext4}, {@code mkfs.ext3}, {@code mkfs.xfs} and
+     * {@code mkfs.btrfs} gives a list of the filesystems whoever wrote it thought of;
      * {@code mkfs.vfat} formats a disk exactly as thoroughly. The family is the rule.</p>
      */
     private static final String MAKE_FILESYSTEM_PREFIX = "mkfs.";

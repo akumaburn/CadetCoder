@@ -1,16 +1,12 @@
 package com.eonmux.cadetcoder.auth;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import java.time.Instant;
+import com.eonmux.cadetcoder.testing.TestClock;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import org.mockito.MockedStatic;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * A credential that expires during a run is re-read, not remembered.
@@ -37,7 +33,7 @@ public class AtokenThatExpiresMidRunIsMintedAgainTest {
         // The only constructor is package-private to this package, which is where this test lives,
         // but it is reached through the parser so the test also covers the shape GitHub sends.
         return GitHubCopilotAuth.parseCopilotToken(
-                "{\"token\":\"tok_abc\",\"expires_at\":" + epochSeconds + "}");
+                "{\"token\":\"tok_abc\",\"expires_at\":" + epochSeconds + "}", NOW);
     }
 
     @Test
@@ -71,25 +67,21 @@ public class AtokenThatExpiresMidRunIsMintedAgainTest {
         // GitHub always sends expires_at; a token with none would otherwise be treated as expiring
         // at epoch zero and re-minted before every single request.
         GitHubCopilotAuth.CopilotToken token =
-                GitHubCopilotAuth.parseCopilotToken("{\"token\":\"tok_abc\"}");
+                GitHubCopilotAuth.parseCopilotToken("{\"token\":\"tok_abc\"}", NOW);
 
-        assertThat(token.expiresAt).isGreaterThan(System.currentTimeMillis() / 1000L);
-        assertThat(GitHubCopilotAuth.isUsableAt(token, System.currentTimeMillis() / 1000L)).isTrue();
+        assertThat(token.expiresAt()).isGreaterThan(NOW);
+        assertThat(GitHubCopilotAuth.isUsableAt(token, NOW)).isTrue();
     }
 
     @Test
     public void withNoStoredLoginThereIsNoTokenAndNoExchangeAttempt() {
         // Reached from the AI client's constructor, which runs on every invocation, so it has to
         // answer without a network call when nobody has connected Copilot.
-        Configuration config = new Configuration();
-        config.setBaseDir(noLogin.getRoot().getAbsolutePath());
-        ConfigManager manager = mock(ConfigManager.class);
-        when(manager.getConfig()).thenReturn(config);
+        FakeGitHub        gitHub = new FakeGitHub();
+        GitHubCopilotAuth auth   = new GitHubCopilotAuth(noLogin.getRoot().toPath(),
+                                                         TestClock.at(Instant.ofEpochSecond(NOW)), gitHub);
 
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            configMock.when(ConfigManager::getInstance).thenReturn(manager);
-
-            assertThat(new GitHubCopilotAuth().getValidCopilotTokenAt(NOW)).isNull();
-        }
+        assertThat(auth.getValidCopilotToken()).isNull();
+        assertThat(gitHub.requests()).isEmpty();
     }
 }

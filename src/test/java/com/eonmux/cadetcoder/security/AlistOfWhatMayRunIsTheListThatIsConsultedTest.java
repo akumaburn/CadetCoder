@@ -2,17 +2,13 @@ package com.eonmux.cadetcoder.security;
 
 import com.eonmux.cadetcoder.ai.parsing.ParsedAction;
 import com.eonmux.cadetcoder.ai.parsing.ParsingContext;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.SecurityConfig;
+import com.eonmux.cadetcoder.ui.ConsoleNotices;
 import org.junit.jupiter.api.Test;
-import org.mockito.MockedStatic;
 
 import java.util.HashMap;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * {@code security.allowedCommands} restricts what the shell may start, and nothing else.
@@ -25,8 +21,8 @@ import static org.mockito.Mockito.when;
  */
 class AlistOfWhatMayRunIsTheListThatIsConsultedTest {
 
-    private static Configuration.SecurityConfig allowing(String... commands) {
-        Configuration.SecurityConfig security = new Configuration.SecurityConfig();
+    private static SecurityConfig allowing(String... commands) {
+        SecurityConfig security = new SecurityConfig();
         security.setAllowedCommands(commands);
         return security;
     }
@@ -39,7 +35,7 @@ class AlistOfWhatMayRunIsTheListThatIsConsultedTest {
 
     @Test
     void thelistTheUserSetIsTheOneTheSandboxConsults() {
-        Configuration.SecurityConfig narrowed = allowing("git");
+        SecurityConfig narrowed = allowing("git");
 
         assertThat(SecurityValidator.sandboxAllows(narrowed, "git")).isTrue();
         assertThat(SecurityValidator.sandboxAllows(narrowed, "ls"))
@@ -49,24 +45,17 @@ class AlistOfWhatMayRunIsTheListThatIsConsultedTest {
 
     @Test
     void narrowingWhatTheShellMayStartDoesNotStopTheAgentReadingAfile() {
-        Configuration configuration = new Configuration();
-        configuration.getSecurity().setAllowedCommands(new String[]{"git", "ls"});
+        SecurityConfig security = allowing("git", "ls");
+        com.eonmux.cadetcoder.ai.parsing.SecurityValidator validator =
+                new com.eonmux.cadetcoder.ai.parsing.SecurityValidator(new Safeguards(
+                        new SecurityValidator(security), security, new PermissionModes(security),
+                        new ConsoleNotices()));
+        ParsedAction read = new ParsedAction("read", new HashMap<>(), "look at a file");
 
-        ConfigManager manager = mock(ConfigManager.class);
-        when(manager.getConfig()).thenReturn(configuration);
+        var verdict = validator.validateAction(read, new ParsingContext("look at a file", "."));
 
-        try (MockedStatic<ConfigManager> statics = mockStatic(ConfigManager.class)) {
-            statics.when(ConfigManager::getInstance).thenReturn(manager);
-
-            com.eonmux.cadetcoder.ai.parsing.SecurityValidator validator =
-                    new com.eonmux.cadetcoder.ai.parsing.SecurityValidator();
-            ParsedAction read = new ParsedAction("read", new HashMap<>(), "look at a file");
-
-            var verdict = validator.validateAction(read, new ParsingContext("look at a file", "."));
-
-            assertThat(verdict.getViolations())
-                    .as("a list of shell programs says nothing about this tool's own actions")
-                    .isEmpty();
-        }
+        assertThat(verdict.getViolations())
+                .as("a list of shell programs says nothing about this tool's own actions")
+                .isEmpty();
     }
 }

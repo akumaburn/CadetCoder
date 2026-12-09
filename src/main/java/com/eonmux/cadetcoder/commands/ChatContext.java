@@ -1,18 +1,23 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.ai.parsing.AIAction;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Represents the context for a chat command execution.
- * 
+ *
  * This class maintains the state of the chat command execution across multiple steps,
  * including the current step, user request, actions, and error information.
  * It is serialized to a map and passed between steps in the executeStep method.
+ *
+ * <p>Not thread-safe: a run's steps are taken one at a time, on one thread.</p>
  */
-public class ChatContext {
+public final class ChatContext {
 
     /** The current step in the execution flow (e.g., "initial", "analyze_request", "execute_single_action") */
     private String step;
@@ -24,10 +29,10 @@ public class ChatContext {
     private int formatRetryCount;
     
     /** The current action being executed */
-    private ChatCommand.AIAction currentAction;
+    private AIAction currentAction;
     
     /** The action that failed during execution, used for error handling and recovery */
-    private ChatCommand.AIAction failedAction;
+    private AIAction failedAction;
     
     /** Output captured from the last command execution */
     private String lastCommandOutput;
@@ -106,15 +111,15 @@ public class ChatContext {
     private ActionLoopGuard loopGuard = new ActionLoopGuard();
 
     /**
-     * The executor's transcript of this run, the live list rather than a copy.
+     * The executor's transcript of this run, the live one rather than a copy.
      *
      * <p>Carried through {@link #toMap()} like the loop guard, and for the same reason: a fresh
      * context is rebuilt from the map on every step, including the steps the chat runs within one
-     * executor step. The first turn of a chat is sent by the chat itself, and has to reach this list
-     * so that the executor's next turn repeats it. {@code null} when the step runs outside an
-     * executor.</p>
+     * executor step. The first turn of a chat is sent by the chat itself, and has to reach this
+     * transcript so that the executor's next turn repeats it. {@code null} when the step runs outside
+     * an executor.</p>
      */
-    private List<String> transcript;
+    private RunTranscript transcript;
 
     /** Map of found files (filename -> full path) for path resolution and substitution */
     private Map<String, String> foundFiles = new HashMap<>();
@@ -131,10 +136,10 @@ public class ChatContext {
     /**
      * Returns the executor's transcript of this run.
      *
-     * @return the live list, or {@code null} when the step runs outside an executor
+     * @return the live transcript, or empty when the step runs outside an executor
      */
-    public List<String> getTranscript() {
-        return transcript;
+    Optional<RunTranscript> getTranscript() {
+        return Optional.ofNullable(transcript);
     }
 
     /**
@@ -172,19 +177,19 @@ public class ChatContext {
         this.formatRetryCount = formatRetryCount;
     }
 
-    public ChatCommand.AIAction getCurrentAction() {
+    public AIAction getCurrentAction() {
         return currentAction;
     }
 
-    public void setCurrentAction(ChatCommand.AIAction currentAction) {
+    public void setCurrentAction(AIAction currentAction) {
         this.currentAction = currentAction;
     }
 
-    public ChatCommand.AIAction getFailedAction() {
+    public AIAction getFailedAction() {
         return failedAction;
     }
 
-    public void setFailedAction(ChatCommand.AIAction failedAction) {
+    public void setFailedAction(AIAction failedAction) {
         this.failedAction = failedAction;
     }
 
@@ -271,250 +276,75 @@ public class ChatContext {
         this.refusedActionCount = Math.max(0, refusedActionCount);
     }
 
+    /** @return the signatures of the actions this run has taken, oldest first, read-only */
     public List<String> getActionHistory() {
-        return actionHistory;
+        return Collections.unmodifiableList(actionHistory);
     }
 
     public void setActionHistory(List<String> actionHistory) {
-        this.actionHistory = actionHistory;
+        this.actionHistory = actionHistory == null ? new ArrayList<>()
+                                                   : new ArrayList<>(actionHistory);
     }
-    
+
     /**
-     * Trims the action history to the specified maximum size.
-     * This helps prevent the context from growing too large over time.
-     * 
-     * @param maxSize The maximum number of actions to keep in history
+     * Records an action's signature, keeping only the newest {@code maxSize} of them so the context
+     * does not grow for the whole of a long run.
+     *
+     * @param signature the action's signature
+     * @param maxSize   the most signatures to keep
      */
-    public void trimActionHistory(int maxSize) {
-        if (actionHistory != null && actionHistory.size() > maxSize) {
-            // Copy the retained tail first (subList is a view backed by the
-            // original list, so it must be materialized before clearing), then
-            // mutate the existing list in place. Reassigning the field instead
-            // would leave any caller that already holds a reference to this
-            // list pointing at the untrimmed instance.
-            List<String> retained = new ArrayList<>(actionHistory.subList(
-                actionHistory.size() - maxSize, actionHistory.size()));
-            actionHistory.clear();
-            actionHistory.addAll(retained);
+    public void recordAction(String signature, int maxSize) {
+        actionHistory.add(signature);
+        if (actionHistory.size() > maxSize) {
+            actionHistory.subList(0, actionHistory.size() - maxSize).clear();
         }
     }
 
+    /** @return the files this run has found, by name, read-only */
     public Map<String, String> getFoundFiles() {
-        return foundFiles;
+        return Collections.unmodifiableMap(foundFiles);
     }
 
     public void setFoundFiles(Map<String, String> foundFiles) {
-        this.foundFiles = foundFiles;
+        this.foundFiles = foundFiles == null ? new HashMap<>() : new HashMap<>(foundFiles);
     }
 
+    /**
+     * Remembers where a file was found, so a later action that names it can be pointed there.
+     *
+     * @param fileName the file's name
+     * @param path     where it is
+     */
+    public void rememberFoundFile(String fileName, String path) {
+        foundFiles.put(fileName, path);
+    }
+
+    /**
+     * Adopts the executor's transcript, the live one rather than a copy.
+     *
+     * @param transcript the transcript
+     */
+    void adoptTranscript(RunTranscript transcript) {
+        this.transcript = transcript;
+    }
+
+    /**
+     * The context as the map the executor carries to the next step.
+     *
+     * @return a new map; see {@link ChatContextMap} for what it holds
+     */
     public Map<String, Object> toMap() {
-        Map<String, Object> map = new HashMap<>();
-        if (step != null) {
-            map.put("step", step);
-        }
-        if (userRequest != null) {
-            map.put("userRequest", userRequest);
-        }
-        map.put("formatRetryCount", formatRetryCount);
-        if (currentAction != null) {
-            map.put("currentAction", currentAction);
-        }
-        if (failedAction != null) {
-            map.put("failedAction", failedAction);
-        }
-        if (lastCommandOutput != null) {
-            map.put("lastCommandOutput", lastCommandOutput);
-        }
-        if (lastCommandError != null) {
-            map.put("lastCommandError", lastCommandError);
-        }
-        if (lastErrorType != null) {
-            map.put("lastErrorType", lastErrorType);
-        }
-        if (lastErrorDetails != null) {
-            map.put("lastErrorDetails", lastErrorDetails);
-        }
-        map.put("actionRetryCount", actionRetryCount);
-        map.put("refusedActionCount", refusedActionCount);
-        map.put("uberChecksPassed", uberChecksPassed);
-        if (plan != null) {
-            map.put("plan", plan);
-        }
-        map.put(JobsLeftRunning.ASKED_KEY, jobsAskedAbout);
-        if (actionHistory != null) {
-            map.put("actionHistory", actionHistory);
-        }
-        map.put("loopGuard", loopGuard);
-        if (transcript != null) {
-            map.put("conversationHistory", transcript);
-        }
-        if (foundFiles != null) {
-            map.put("foundFiles", foundFiles);
-        }
-        return map;
+        return ChatContextMap.of(this);
     }
 
     /**
      * The context a step was left in, rebuilt from the map the executor carries between steps.
-     *
-     * <h2>Why every read is type-checked</h2>
-     *
-     * <p>The map is a plain {@code Map<String, Object>} crossing a step boundary, so nothing in the
-     * type system says the value under {@code "step"} is still a {@code String}. An unchecked cast
-     * would fail deep inside a later step, in a message naming a field this class never mentions. A
-     * value of the wrong type is dropped and reported by name here instead.</p>
-     *
-     * <h2>Why the collections are copied element by element</h2>
-     *
-     * <p>{@code instanceof List} says nothing about what is in the list: generics are erased, so a
-     * cast to {@code List<String>} succeeds over a list of anything at all and only fails later, at
-     * whichever unrelated line first reads an element. Guarding that cast with
-     * {@code catch (ClassCastException)} -- which is what this used to do -- therefore caught
-     * nothing. Copying out only the elements of the expected type moves the failure here, where it
-     * can be named.</p>
      *
      * @param map what the previous step left behind, or {@code null} before any step has run
      * @param log where a value of the wrong type is reported
      * @return the rebuilt context; never null
      */
     static ChatContext fromMap(Map<String, Object> map, LoggingCommandSupport log) {
-        ChatContext context = new ChatContext();
-        if (map == null) {
-            return context;
-        }
-        context.setStep(text(map, "step", log, context.getStep()));
-        context.setUserRequest(text(map, "userRequest", log, context.getUserRequest()));
-        context.setLastCommandOutput(
-                text(map, "lastCommandOutput", log, context.getLastCommandOutput()));
-        context.setLastCommandError(
-                text(map, "lastCommandError", log, context.getLastCommandError()));
-        context.setLastErrorType(text(map, "lastErrorType", log, context.getLastErrorType()));
-        context.setLastErrorDetails(
-                text(map, "lastErrorDetails", log, context.getLastErrorDetails()));
-
-        context.setFormatRetryCount(count(map, "formatRetryCount", log, context.getFormatRetryCount()));
-        context.setActionRetryCount(count(map, "actionRetryCount", log, context.getActionRetryCount()));
-        context.setRefusedActionCount(
-                count(map, "refusedActionCount", log, context.getRefusedActionCount()));
-        context.setUberChecksPassed(
-                count(map, "uberChecksPassed", log, context.getUberChecksPassed()));
-        context.setPlan(text(map, "plan", log, context.getPlan()));
-
-        context.setCurrentAction(action(map, "currentAction", log, context.getCurrentAction()));
-        context.setFailedAction(action(map, "failedAction", log, context.getFailedAction()));
-
-        List<String> history = strings(map, "actionHistory", log);
-        if (history != null) {
-            context.setActionHistory(history);
-        }
-        List<String> askedAbout = strings(map, JobsLeftRunning.ASKED_KEY, log);
-        if (askedAbout != null) {
-            context.setJobsAskedAbout(askedAbout);
-        }
-        Map<String, String> files = pairs(map, "foundFiles", log);
-        if (files != null) {
-            context.setFoundFiles(files);
-        }
-
-        context.transcript = IterativeExecutor.transcriptIn(map);
-
-        // The loop guard must survive across steps: a fresh ChatContext is built here on EVERY step,
-        // so a guard that were only a field would be reset before it had observed anything.
-        if (map.get("loopGuard") instanceof ActionLoopGuard) {
-            context.setLoopGuard((ActionLoopGuard) map.get("loopGuard"));
-        }
-        return context;
-    }
-
-    /** The value under {@code key} when it is text, otherwise {@code fallback} and a warning. */
-    private static String text(Map<String, Object> map, String key, LoggingCommandSupport log,
-                               String fallback) {
-        Object value = map.get(key);
-        if (value instanceof String) {
-            return (String) value;
-        }
-        wrongType(value, key, log);
-        return fallback;
-    }
-
-    /** The value under {@code key} when it is a whole number, otherwise {@code fallback}. */
-    private static int count(Map<String, Object> map, String key, LoggingCommandSupport log,
-                             int fallback) {
-        Object value = map.get(key);
-        if (value instanceof Integer) {
-            return (Integer) value;
-        }
-        wrongType(value, key, log);
-        return fallback;
-    }
-
-    /** The value under {@code key} when it is an action, otherwise {@code fallback}. */
-    private static ChatCommand.AIAction action(Map<String, Object> map, String key,
-                                               LoggingCommandSupport log,
-                                               ChatCommand.AIAction fallback) {
-        Object value = map.get(key);
-        if (value instanceof ChatCommand.AIAction) {
-            return (ChatCommand.AIAction) value;
-        }
-        wrongType(value, key, log);
-        return fallback;
-    }
-
-    /**
-     * The text elements of the list under {@code key}, or {@code null} when there is no list there.
-     *
-     * <p>An element of another type is dropped rather than carried, so the caller cannot be handed a
-     * {@code List<String>} that throws on iteration.</p>
-     */
-    private static List<String> strings(Map<String, Object> map, String key,
-                                        LoggingCommandSupport log) {
-        Object value = map.get(key);
-        if (!(value instanceof List)) {
-            wrongType(value, key, log);
-            return null;
-        }
-        List<String> kept = new ArrayList<>();
-        for (Object element : (List<?>) value) {
-            if (element instanceof String) {
-                kept.add((String) element);
-            } else {
-                wrongType(element, key + " entry", log);
-            }
-        }
-        return kept;
-    }
-
-    /**
-     * The text-to-text entries of the map under {@code key}, or {@code null} when there is no map
-     * there. An entry of another type is dropped, for the reason {@link #strings} gives.
-     */
-    private static Map<String, String> pairs(Map<String, Object> map, String key,
-                                             LoggingCommandSupport log) {
-        Object value = map.get(key);
-        if (!(value instanceof Map)) {
-            wrongType(value, key, log);
-            return null;
-        }
-        Map<String, String> kept = new HashMap<>();
-        for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
-            if (entry.getKey() instanceof String && entry.getValue() instanceof String) {
-                kept.put((String) entry.getKey(), (String) entry.getValue());
-            } else {
-                wrongType(entry.getValue(), key + " entry", log);
-            }
-        }
-        return kept;
-    }
-
-    /**
-     * Reports a value that is present but of the wrong type. An absent value is not wrong -- most of
-     * these keys are only written once the run reaches the step that sets them.
-     */
-    private static void wrongType(Object value, String key, LoggingCommandSupport log) {
-        if (value != null && log != null) {
-            log.logWarning("Context Deserialization",
-                           "Ignoring " + key + ": expected a different type, got "
-                           + value.getClass().getSimpleName());
-        }
+        return ChatContextMap.read(map, log);
     }
 }

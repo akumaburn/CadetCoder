@@ -1,19 +1,21 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.ai.AIManager;
-import com.eonmux.cadetcoder.ai.PromptData;
+import com.eonmux.cadetcoder.ai.CompletionService;
 import com.eonmux.cadetcoder.ai.UberMode;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.config.AiConfig;
 import com.eonmux.cadetcoder.context.ContextEngine;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.AgentStandIns;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.testing.TestServices;
 
-import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,28 +39,25 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class TheAgentLoopIsHeldToTheEndTest {
 
-    private final AgentCommand agent = new AgentCommand();
+    private final TestServices services = TestServices.create();
 
-    private boolean wasOn;
+    private final AgentCommand agent = services.agent();
 
     @Before
-    public void rememberTheSetting() {
-        Configuration.AiConfig ai = ConfigManager.getInstance().getConfig().getAi();
-        wasOn = ai.isUberMode();
-        ai.setUberMode(true);
+    public void turnTheModeOn() {
+        ai().setUberMode(true);
     }
 
-    @After
-    public void restoreTheSetting() {
-        ConfigManager.getInstance().getConfig().getAi().setUberMode(wasOn);
+    private AiConfig ai() {
+        return services.settings().getAi();
     }
 
-    private static void theModeIsOff() {
-        ConfigManager.getInstance().getConfig().getAi().setUberMode(false);
+    private void theModeIsOff() {
+        ai().setUberMode(false);
     }
 
     private static AgentState runDoing(String task) {
-        return new AgentState(task, 0, System::currentTimeMillis);
+        return new AgentState(task, 0, ManualTicker.standing());
     }
 
     /**
@@ -67,27 +66,27 @@ public class TheAgentLoopIsHeldToTheEndTest {
      */
     @Test
     public void theAgentsSystemPromptCarriesTheDirectiveOnlyWhileTheModeIsOn() {
-        String directive = UberMode.directive();
+        String directive = UberMode.directive(ai(), services.model().prompts());
         assertThat(directive).isNotEmpty();
 
         String held = AgentPrompts.system(runDoing("add a retry"), AgentOptions.UNLIMITED,
-                                          message -> { });
+                                          services.harness());
         assertThat(held).contains(directive);
 
         theModeIsOff();
         assertThat(AgentPrompts.system(runDoing("add a retry"), AgentOptions.UNLIMITED,
-                                       message -> { }))
+                                       services.harness()))
                 .doesNotContain(directive);
     }
 
     @Test
     public void thechatLoopsSystemPromptCarriesTheDirectiveOnlyWhileTheModeIsOn() {
-        String directive = UberMode.directive();
+        String directive = UberMode.directive(ai(), services.model().prompts());
 
-        assertThat(new ChatCommand().getIterativeSystemPrompt()).contains(directive);
+        assertThat(services.command(ChatCommand.class).getIterativeSystemPrompt()).contains(directive);
 
         theModeIsOff();
-        assertThat(new ChatCommand().getIterativeSystemPrompt()).doesNotContain(directive);
+        assertThat(services.command(ChatCommand.class).getIterativeSystemPrompt()).doesNotContain(directive);
     }
 
     @Test
@@ -124,7 +123,9 @@ public class TheAgentLoopIsHeldToTheEndTest {
         Map<String, Object> context = new HashMap<>();
         agent.questionedCompletion(state, context, "TASK COMPLETE: added the retry");
 
-        assertThat(AgentPrompts.user(state, context, noProjectContext()))
+        assertThat(AgentPrompts.user(state, context, new AgentPrompts.Surroundings(
+                noProjectContext(), services.harness().project().repository(),
+                services.background().notices())))
                 .contains("add a retry to the uploader")
                 .contains("TASK COMPLETE: added the retry");
     }
@@ -164,7 +165,7 @@ public class TheAgentLoopIsHeldToTheEndTest {
      */
     @Test
     public void workDoneSinceTheLastQuestionStartsThemAgain() throws Exception {
-        AIManager model = Mockito.mock(AIManager.class);
+        CompletionService model = Mockito.mock(CompletionService.class);
         Mockito.when(model.complete(Mockito.any(PromptData.class), Mockito.anyMap()))
                .thenReturn("TASK COMPLETE: added the retry",
                            "ACTION_START\nCOMMAND: todoread\nARGS:\nREASON: see what is left"
@@ -173,10 +174,7 @@ public class TheAgentLoopIsHeldToTheEndTest {
                            "TASK COMPLETE: still is",
                            "TASK COMPLETE: still is");
 
-        TestableAgentCommand agent = new TestableAgentCommand();
-        agent.setCommandRegistry(Mockito.mock(com.eonmux.cadetcoder.CommandRegistry.class));
-        agent.setMockAIManager(model);
-        agent.setMockContextEngine(Mockito.mock(ContextEngine.class));
+        AgentCommand agent = classicAgentAsking(model);
 
         TestOutputCapture quiet = new TestOutputCapture();
         try {
@@ -202,7 +200,7 @@ public class TheAgentLoopIsHeldToTheEndTest {
      */
     @Test
     public void aclaimMadeOnTheLastAllowedStepIsBelieved() {
-        AgentState          state   = new AgentState("add a retry", 3, System::currentTimeMillis);
+        AgentState          state   = new AgentState("add a retry", 3, ManualTicker.standing());
         Map<String, Object> context = new HashMap<>();
         state.incrementStep();
         state.incrementStep();
@@ -219,7 +217,7 @@ public class TheAgentLoopIsHeldToTheEndTest {
     /** With a step still to spare, the claim is questioned as usual. */
     @Test
     public void aclaimMadeWithAstepInHandIsStillQuestioned() {
-        AgentState          state   = new AgentState("add a retry", 3, System::currentTimeMillis);
+        AgentState          state   = new AgentState("add a retry", 3, ManualTicker.standing());
         Map<String, Object> context = new HashMap<>();
         state.incrementStep();
         state.incrementStep();
@@ -231,11 +229,11 @@ public class TheAgentLoopIsHeldToTheEndTest {
     /** A run whose time is already up has no turn left either. */
     @Test
     public void aclaimMadeAfterTheTimeBudgetIsBelieved() {
-        java.util.concurrent.atomic.AtomicLong clock = new java.util.concurrent.atomic.AtomicLong(0);
-        AgentState state = new AgentState("add a retry", AgentOptions.UNLIMITED, clock::get);
+        ManualTicker ticker = ManualTicker.standing();
+        AgentState   state  = new AgentState("add a retry", AgentOptions.UNLIMITED, ticker);
         Map<String, Object> context = new HashMap<>();
         context.put("timeoutSec", 1);
-        clock.set(5_000);
+        ticker.advance(Duration.ofSeconds(5));
 
         assertThat(agent.questionedCompletion(state, context, "TASK COMPLETE: added the retry"))
                 .as("the next step would be refused by the time budget")
@@ -251,15 +249,12 @@ public class TheAgentLoopIsHeldToTheEndTest {
      */
     @Test
     public void aclaimIsNotBelievedTheFirstTimeTheClassicLoopHearsIt() throws Exception {
-        AIManager        model     = Mockito.mock(AIManager.class);
+        CompletionService        model     = Mockito.mock(CompletionService.class);
         ArgumentCaptor<PromptData> asked = ArgumentCaptor.forClass(PromptData.class);
         Mockito.when(model.complete(Mockito.any(PromptData.class), Mockito.anyMap()))
                .thenReturn("TASK COMPLETE: added the retry");
 
-        TestableAgentCommand agent = new TestableAgentCommand();
-        agent.setCommandRegistry(Mockito.mock(com.eonmux.cadetcoder.CommandRegistry.class));
-        agent.setMockAIManager(model);
-        agent.setMockContextEngine(Mockito.mock(ContextEngine.class));
+        AgentCommand agent = classicAgentAsking(model);
 
         TestOutputCapture quiet = new TestOutputCapture();
         try {
@@ -293,15 +288,12 @@ public class TheAgentLoopIsHeldToTheEndTest {
      */
     @Test
     public void acorrectionTheModelHasAlreadyReadIsNotRepeatedBackToIt() throws Exception {
-        AIManager model = Mockito.mock(AIManager.class);
+        CompletionService model = Mockito.mock(CompletionService.class);
         Mockito.when(model.complete(Mockito.any(PromptData.class), Mockito.anyMap()))
                .thenReturn("TASK COMPLETE: added the retry");
-        ConfigManager.getInstance().getConfig().getAi().setUberMode(false);
+        theModeIsOff();
 
-        TestableAgentCommand agent = new TestableAgentCommand();
-        agent.setCommandRegistry(Mockito.mock(com.eonmux.cadetcoder.CommandRegistry.class));
-        agent.setMockAIManager(model);
-        agent.setMockContextEngine(Mockito.mock(ContextEngine.class));
+        AgentCommand agent = classicAgentAsking(model);
 
         Map<String, Object> run = classicRunAwaitingConsent();
         run.put("loopGuidance", "You have run that command twice; try something else.");
@@ -318,6 +310,14 @@ public class TheAgentLoopIsHeldToTheEndTest {
         assertThat(result.getContext())
                 .as("a correction survives only until the reply that answers it")
                 .doesNotContainKey("loopGuidance");
+    }
+
+    /** An agent command whose classic loop puts its requests to {@code model}. */
+    private AgentCommand classicAgentAsking(CompletionService model) {
+        HarnessSettings settings = AgentStandIns.searching(
+                AgentStandIns.answeredBy(services.harness(), model), Mockito.mock(ContextEngine.class));
+        return new AgentCommand(Mockito.mock(CommandRegistry.class), settings,
+                                services.agentHarness());
     }
 
     /** A classic run that has been proposed and is one "yes" away from starting. */

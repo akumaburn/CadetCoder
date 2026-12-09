@@ -1,7 +1,9 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.ai.parsing.AIAction;
 import com.eonmux.cadetcoder.ai.parsing.ParsedAction;
 import com.eonmux.cadetcoder.ai.parsing.ParsedResponse;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Test;
 
 import java.util.List;
@@ -21,12 +23,14 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class AVerdictOfDangerousStopsTheActionTest {
 
+    private final TestServices services = TestServices.create();
+
     /** The reasoning field is never what these tests are about. */
     private static final String WHY = "because the model asked for it";
 
     @Test
     public void anActionTheParserCalledASecurityRiskIsNotHandedOnToBeRun() {
-        List<ChatCommand.AIAction> dispatched =
+        List<AIAction> dispatched =
                 convert(actionJudged("bash", ParsedAction.ValidationResult.SECURITY_RISK));
 
         assertThat(dispatched).isEmpty();
@@ -34,7 +38,7 @@ public class AVerdictOfDangerousStopsTheActionTest {
 
     @Test
     public void anActionWhoseCommandTheParserDidNotRecogniseIsNotHandedOnToBeRun() {
-        List<ChatCommand.AIAction> dispatched =
+        List<AIAction> dispatched =
                 convert(actionJudged("frobnicate", ParsedAction.ValidationResult.INVALID_COMMAND));
 
         assertThat(dispatched).isEmpty();
@@ -42,11 +46,11 @@ public class AVerdictOfDangerousStopsTheActionTest {
 
     @Test
     public void anActionMissingAnArgumentIsStillRunSoThatTheCommandCanSayWhatItNeeded() {
-        List<ChatCommand.AIAction> dispatched =
+        List<AIAction> dispatched =
                 convert(actionJudged("read", ParsedAction.ValidationResult.INVALID_PARAMETERS));
 
         assertThat(dispatched).hasSize(1);
-        assertThat(dispatched.get(0).command).isEqualTo("read");
+        assertThat(dispatched.get(0).command()).isEqualTo("read");
     }
 
     @Test
@@ -58,22 +62,23 @@ public class AVerdictOfDangerousStopsTheActionTest {
                 .addAction(actionJudged("read", ParsedAction.ValidationResult.VALID))
                 .build();
 
-        List<ChatCommand.AIAction> dispatched = ChatActions.runnable(response, new ChatCommand());
+        List<AIAction> dispatched = ChatActions.runnable(response,
+                services.command(ChatCommand.class));
 
         assertThat(dispatched).hasSize(1);
-        assertThat(dispatched.get(0).command).isEqualTo("read");
+        assertThat(dispatched.get(0).command()).isEqualTo("read");
     }
 
-    private static List<ChatCommand.AIAction> convert(ParsedAction action) {
+    private static List<AIAction> convert(ParsedAction action) {
         return ChatActions.runnable(
                 new ParsedResponse.Builder(ParsedResponse.ParseResult.SUCCESS,
                                            ParsedResponse.ParsingStrategy.ACTION_BLOCK, "")
                         .addAction(action)
-                        .build(), new ChatCommand());
+                        .build(), TestServices.create().command(ChatCommand.class));
     }
 
     /** An action the parser has already reached a verdict on, whatever the command happens to be. */
     private static ParsedAction actionJudged(String command, ParsedAction.ValidationResult verdict) {
-        return new ParsedAction(command, Map.of(), WHY, 1.0, verdict, null);
+        return new ParsedAction.Builder(command).setReasoning(WHY).setValidation(verdict, null).build();
     }
 }

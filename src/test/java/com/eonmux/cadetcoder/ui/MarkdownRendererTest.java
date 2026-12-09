@@ -17,7 +17,7 @@ public class MarkdownRendererTest {
 
     @Before
     public void setUp() {
-        TuiTheme theme = TuiThemeManager.getTheme("matrix");
+        TuiTheme theme = TuiThemes.getTheme("matrix");
         md = new MarkdownRenderer(theme, Glyphs.UNICODE);
     }
 
@@ -163,7 +163,7 @@ public class MarkdownRendererTest {
 
     @Test
     public void asciiGlyphsUsedWhenConfigured() {
-        MarkdownRenderer ascii = new MarkdownRenderer(TuiThemeManager.getTheme("matrix"), Glyphs.ASCII);
+        MarkdownRenderer ascii = new MarkdownRenderer(TuiThemes.getTheme("matrix"), Glyphs.ASCII);
         String r = ascii.render(Arrays.asList("- item"), 40).get(0).rawContent();
         assertThat(r).startsWith("-"); // ASCII bullet
         // Rule uses ASCII dashes.

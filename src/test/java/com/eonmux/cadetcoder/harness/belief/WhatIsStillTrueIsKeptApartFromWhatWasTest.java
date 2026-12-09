@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.harness.belief;
 
 import com.eonmux.cadetcoder.harness.Json;
+import com.eonmux.cadetcoder.testing.TestClock;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -9,9 +10,12 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
@@ -33,13 +37,15 @@ public class WhatIsStillTrueIsKeptApartFromWhatWasTest {
     @Rule
     public TemporaryFolder workspace = new TemporaryFolder();
 
+    private final TestClock clock = TestClock.standing();
+
     private Path file;
 
     private BeliefStore freshStore() throws IOException {
         if (file == null) {
             file = workspace.newFolder("ws").toPath().resolve("beliefs.jsonl");
         }
-        return new BeliefStore(file);
+        return new BeliefStore(file, clock);
     }
 
     @Test
@@ -107,8 +113,8 @@ public class WhatIsStillTrueIsKeptApartFromWhatWasTest {
         BeliefStore store = freshStore();
         Belief      first = store.claim("the gate needs a key", 4, List.of(1), List.of());
 
-        Belief second = store.claim("the gate needs a key and a plate", 40, List.of(38),
-                                    List.of(), first.id());
+        Belief second = store.claim(new Claim("the gate needs a key and a plate", List.of(38),
+                                              List.of()), 40, first.id());
 
         assertThat(second.supersedes()).isEqualTo(first.id());
         assertThat(store.get(first.id()).status()).isEqualTo(BeliefStatus.SUPERSEDED);
@@ -122,7 +128,7 @@ public class WhatIsStillTrueIsKeptApartFromWhatWasTest {
         BeliefStore store = freshStore();
         store.claim("the gate needs a key", 4, List.of(1), List.of());
 
-        assertThatThrownBy(() -> store.claim("something better", 5, List.of(), List.of(), "B99"))
+        assertThatThrownBy(() -> store.claim(new Claim("something better", List.of(), List.of()), 5, "B99"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("B99");
 
@@ -221,6 +227,22 @@ public class WhatIsStillTrueIsKeptApartFromWhatWasTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("B7");
         assertThat(store.get("B7")).isNull();
+    }
+
+    @Test
+    public void eachEventIsWrittenDownWithTheMomentItHappened() throws IOException {
+        long        claimed = clock.millis();
+        BeliefStore store   = freshStore();
+        store.claim("the door is locked", 1, List.of(), List.of());
+        long refuted = clock.advance(Duration.ofMinutes(2)).toEpochMilli();
+
+        store.refute("B1", List.of(3), "it opened");
+
+        List<BeliefEvent> written = new ArrayList<>();
+        new BeliefLog(file).replay(written::add);
+        assertThat(written).extracting(BeliefEvent::kind, BeliefEvent::at)
+                           .containsExactly(tuple(BeliefEventKind.ADD, claimed),
+                                            tuple(BeliefEventKind.REFUTE, refuted));
     }
 
     @Test

@@ -1,7 +1,7 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
-import com.eonmux.cadetcoder.commands.ChatCommand;
-import org.junit.After;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -30,23 +30,17 @@ public class ResponseParsingEngineTest {
 
     @Before
     public void setUp() {
-        System.setProperty("cadet.test.mode", "true");
-        engine = new ResponseParsingEngine();
+        engine = engineOver(TestServices.create());
     }
 
-    @After
-    public void tearDown() {
-        System.clearProperty("cadet.test.mode");
-    }
-
-    private String[] argsOf(ChatCommand.AIAction action) throws Exception {
-        Field field = ChatCommand.AIAction.class.getDeclaredField("arguments");
+    private String[] argsOf(AIAction action) throws Exception {
+        Field field = AIAction.class.getDeclaredField("arguments");
         field.setAccessible(true);
         return (String[]) field.get(action);
     }
 
-    private String commandOf(ChatCommand.AIAction action) throws Exception {
-        Field field = ChatCommand.AIAction.class.getDeclaredField("command");
+    private String commandOf(AIAction action) throws Exception {
+        Field field = AIAction.class.getDeclaredField("command");
         field.setAccessible(true);
         return (String) field.get(action);
     }
@@ -147,9 +141,9 @@ public class ResponseParsingEngineTest {
 
     @Test
     public void plainProse_isReportedAsFormatErrorNotSilentSuccess() {
-        String response = "The AIManager class is a singleton that manages the AI backends.";
+        String response = "The CompletionService class is a singleton that manages the AI backends.";
 
-        ParsedResponse result = engine.parseResponse(response, "explain AIManager");
+        ParsedResponse result = engine.parseResponse(response, "explain CompletionService");
 
         // "The model answered" and "the parse failed" must be distinguishable: only fallback parsers
         // matched, so this is a FORMAT error the caller re-prompts for - not a success whose invented
@@ -335,5 +329,9 @@ public class ResponseParsingEngineTest {
         ParsedResponse result = parseBlock("read", "a.java", "Read the file");
         assertThat(result.getStrategyUsed()).isEqualTo(ParsedResponse.ParsingStrategy.ACTION_BLOCK);
         assertThat(result.isSuccessful()).isTrue();
+    }
+
+    private static ResponseParsingEngine engineOver(TestServices services) {
+        return new ResponseParsingEngine(services.commandNames(), services.services().safeguards(), ManualTicker.standing());
     }
 }

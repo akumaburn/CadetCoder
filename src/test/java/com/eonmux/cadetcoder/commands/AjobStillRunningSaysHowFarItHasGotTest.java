@@ -3,12 +3,17 @@ package com.eonmux.cadetcoder.commands;
 import com.eonmux.cadetcoder.jobs.BackgroundJob;
 import com.eonmux.cadetcoder.jobs.JobRegistry;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.Await;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.testing.TestClock;
+import com.eonmux.cadetcoder.testing.TestServices;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.io.File;
+import java.time.Duration;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -32,12 +37,14 @@ class AjobStillRunningSaysHowFarItHasGotTest {
 
     private static final File HERE = new File(System.getProperty("user.dir"));
 
-    private final JobCommand        job = new JobCommand();
+    private final ManualTicker      ticker   = ManualTicker.standing();
+    private final TestServices      services = TestServices.at(TestClock.standing(), ticker);
+    private final JobCommand        job      = services.command(JobCommand.class);
+    private final JobRegistry       jobs     = services.background().jobs();
     private       TestOutputCapture output;
 
     @BeforeEach
     void startCapturing() {
-        JobRegistry.clear();
         output = new TestOutputCapture();
         output.startCapture();
     }
@@ -45,17 +52,14 @@ class AjobStillRunningSaysHowFarItHasGotTest {
     @AfterEach
     void stopCapturing() {
         output.stopCapture();
-        JobRegistry.stopAll();
-        JobRegistry.clear();
+        jobs.stopAll();
     }
 
     /** Starts a job that prints two lines and then keeps running. */
     private BackgroundJob printingThenQuiet() throws Exception {
         BackgroundJob started =
-                JobRegistry.start("printf 'loading\\nfitting tau 0.7\\n'; sleep 30", null, HERE);
-        for (int i = 0; i < 250 && started.output().produced() < 2; i++) {
-            Thread.sleep(20);
-        }
+                jobs.start("printf 'loading\\nfitting tau 0.7\\n'; sleep 30", null, HERE);
+        Await.until("the job has printed both lines", () -> started.output().produced() >= 2);
         assertThat(started.output().produced()).isEqualTo(2);
         return started;
     }
@@ -70,11 +74,13 @@ class AjobStillRunningSaysHowFarItHasGotTest {
     void awaitThatRunsOutSaysHowLongTheJobHasRunAndWhatItLastPrinted() throws Exception {
         BackgroundJob started = printingThenQuiet();
 
-        String said = said("wait", "-t", "1", started.id());
+        ticker.advance(Duration.ofMinutes(3));
+
+        String said = said("wait", "-t", "0", started.id());
 
         assertThat(said)
                 .contains(started.id())
-                .contains("still running")
+                .contains("still running after 3m")
                 .contains("2 lines")
                 .contains("fitting tau 0.7");
     }
@@ -83,8 +89,9 @@ class AjobStillRunningSaysHowFarItHasGotTest {
     void twoWaitsThatRunOutDoNotSayTheSameThing() throws Exception {
         BackgroundJob started = printingThenQuiet();
 
-        String first  = said("wait", "-t", "1", started.id());
-        String second = said("wait", "-t", "1", started.id());
+        String first  = said("wait", "-t", "0", started.id());
+        ticker.advance(Duration.ofSeconds(10));
+        String second = said("wait", "-t", "0", started.id());
 
         assertThat(second)
                 .as("a wait on a running job is not a repeat of the one before it")
@@ -93,7 +100,7 @@ class AjobStillRunningSaysHowFarItHasGotTest {
 
     @Test
     void ajobThatHasPrintedNothingYetIsSaidToHavePrintedNothing() throws Exception {
-        BackgroundJob started = JobRegistry.start("sleep 30", null, HERE);
+        BackgroundJob started = jobs.start("sleep 30", null, HERE);
 
         String said = said("wait", "-t", "0", started.id());
 
@@ -104,10 +111,10 @@ class AjobStillRunningSaysHowFarItHasGotTest {
     void lookingAgainWithNothingNewSaysHowLongItHasRun() throws Exception {
         BackgroundJob started = printingThenQuiet();
         said("output", started.id());
-        Thread.sleep(1100);
+        ticker.advance(Duration.ofSeconds(42));
 
         String said = said("output", started.id());
 
-        assertThat(said).contains("Nothing new").contains("still running").containsPattern("\\d+s");
+        assertThat(said).contains("Nothing new").contains("still running").contains("42s");
     }
 }

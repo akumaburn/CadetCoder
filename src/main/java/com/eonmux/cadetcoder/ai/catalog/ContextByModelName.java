@@ -15,9 +15,9 @@ import java.util.stream.Collectors;
  * {@link ModelCatalog#findServedModel} covers the ordinary shape of that: a gateway names the
  * vendor in the model id, as {@code deepseek/deepseek-v4-flash}, so the vendor is asked instead.
  * That fails when the prefix is a brand rather than a provider id. {@code commandcode} serving
- * {@code z-ai/glm-5.3-flash} is the case: no provider is called {@code z-ai}, so nothing was
- * found, and 65,536 tokens were assumed for a model with a million-token window. Every prompt was
- * then measured against a number fifteen times too small.</p>
+ * {@code z-ai/glm-5.3-flash} is the case: no provider is called {@code z-ai}, so nothing is
+ * found, and 65,536 tokens would be assumed for a model with a million-token window. Every prompt
+ * would then be measured against a number fifteen times too small.</p>
  *
  * <p>The model's own name settles it. {@code glm-5.3-flash} is in the catalog once for every
  * provider serving it, under ids as unalike as {@code zai-org/GLM-5.3-Flash} and
@@ -30,7 +30,7 @@ import java.util.stream.Collectors;
  * against 200,000 -- and some of it is a shortened variant served under the full model's name.
  * Counting is the one rule that needs no judgement about which provider to believe, and in the
  * catalog as it stands four listings in five already agree with it. A tie goes to the wider
- * window, for the reason {@link com.eonmux.cadetcoder.ai.ContextWindow#DEFAULT_TOKENS} is
+ * window, for the reason {@code ContextWindow.DEFAULT_TOKENS} is
  * generous: assuming too little refuses work the model would have taken and says nothing about
  * why, while assuming too much costs one refused request that names the real limit.</p>
  */
@@ -51,14 +51,15 @@ public final class ContextByModelName {
     }
 
     /**
-     * Searches the loaded catalog.
+     * Searches a catalog, loading it if nothing has yet.
      *
+     * @param catalog    the catalog to search
      * @param providerId the provider the request goes to
      * @param modelId    the model id as configured
      * @return what the catalog publishes, or {@code null} when no listing publishes a window
      */
-    public static Found search(String providerId, String modelId) {
-        return searchIn(ModelCatalog.getInstance().getProviders(), providerId, modelId);
+    public static Found search(ModelCatalog catalog, String providerId, String modelId) {
+        return searchIn(catalog.getProviders(), providerId, modelId);
     }
 
     /**

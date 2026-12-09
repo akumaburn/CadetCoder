@@ -2,6 +2,7 @@ package com.eonmux.cadetcoder.harness.tools;
 
 import com.eonmux.cadetcoder.harness.Json;
 import com.eonmux.cadetcoder.harness.certify.Certificate;
+import com.eonmux.cadetcoder.harness.certify.Grounding;
 import com.eonmux.cadetcoder.harness.model.ModelRegistry;
 import com.eonmux.cadetcoder.harness.model.WorldModel;
 
@@ -32,7 +33,7 @@ final class ModelTools {
         String     note   = args.text("note", "");
         WorldModel model  = session.registry().save(source, session.ledger().size(), note);
 
-        Certificate  certificate = session.certify(model, false);
+        Certificate  certificate = session.certify(model, Grounding.LENIENT);
         List<String> lines       = new ArrayList<>();
         lines.add(session.registry().record(model.digest()).render());
         lines.add(certificate.render());
@@ -47,14 +48,16 @@ final class ModelTools {
     /** Replays the ledger through a version again. */
     static String certify(ToolSession session, ToolArgs args) {
         WorldModel  model       = session.model(args.text("model", ModelRegistry.LATEST));
-        Certificate certificate = session.certify(model, args.flag("strict_grounding", false));
+        Certificate certificate = session.certify(model, args.flag("strict_grounding")
+                                                         ? Grounding.STRICT
+                                                         : Grounding.LENIENT);
         return certificate.render() + System.lineSeparator() + certificate.coverage().render();
     }
 
     /** Which of a version's rules reality has never exercised. */
     static String coverage(ToolSession session, ToolArgs args) {
         WorldModel  model       = session.model(args.text("model", ModelRegistry.LATEST));
-        Certificate certificate = session.certified(model, false);
+        Certificate certificate = session.certified(model, Grounding.LENIENT);
         return certificate.summary() + System.lineSeparator() + certificate.coverage().render();
     }
 

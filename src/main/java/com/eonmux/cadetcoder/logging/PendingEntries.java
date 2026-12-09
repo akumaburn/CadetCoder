@@ -12,15 +12,18 @@ import java.util.concurrent.atomic.AtomicLong;
  * <h2>Why a full queue is not silence</h2>
  *
  * <p>The queue is bounded so that a long burst of output cannot grow it until the process runs out
- * of memory, and everything a command prints comes through it. The offer that did not fit used to
- * return {@code false} to nobody, so the entries beyond the bound were dropped without a word. What
- * was left looked complete -- nothing in the file said anything was missing -- and a session log is
- * read to work out what happened, so a reader would take the absence of a line as the absence of
- * the event.</p>
+ * of memory, and everything a command prints comes through it. An offer that does not fit and
+ * returns {@code false} to nobody drops the entries beyond the bound without a word. What is left
+ * looks complete -- nothing in the file says anything is missing -- and a session log is read to
+ * work out what happened, so a reader would take the absence of a line as the absence of the
+ * event.</p>
  *
  * <p>What did not fit is counted here and handed to the writer, which records it in the log at the
  * point where the hole is. The entries are still lost: making the thread that logged wait, so that
  * the tool stops in order to keep its diary, would be the worse trade. The loss is not.</p>
+ *
+ * <p>Thread-safe: any thread may add, and the writer takes; both the queue and the count of what
+ * was lost are concurrent.</p>
  */
 final class PendingEntries {
 

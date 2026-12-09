@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
+import com.eonmux.cadetcoder.config.SecurityConfig;
 import org.junit.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -11,7 +12,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class JSONSchemaParserFlatTest {
 
-    private final JSONSchemaParser parser = new JSONSchemaParser();
+    private final JSONSchemaParser parser = new JSONSchemaParser(gate());
 
     /** A context with no command whitelist, so command validity is not the thing under test here. */
     private ParsingContext ctx(String userRequest) {
@@ -36,7 +37,7 @@ public class JSONSchemaParserFlatTest {
         assertThat(result.getConfidence()).isGreaterThanOrEqualTo(0.7);
 
         // And it converts to a clean single-positional read with no stray "[...]" token.
-        com.eonmux.cadetcoder.commands.ChatCommand.AIAction legacy = action.toLegacyAction();
+        AIAction legacy = action.toLegacyAction();
         assertThat(argsOf(legacy)).containsExactly("README.md");
     }
 
@@ -150,14 +151,18 @@ public class JSONSchemaParserFlatTest {
         assertThat(argsOf(action.toLegacyAction())).containsExactly("foo");
     }
 
-    private String[] argsOf(com.eonmux.cadetcoder.commands.ChatCommand.AIAction action) throws RuntimeException {
+    private String[] argsOf(AIAction action) throws RuntimeException {
         try {
             java.lang.reflect.Field f =
-                    com.eonmux.cadetcoder.commands.ChatCommand.AIAction.class.getDeclaredField("arguments");
+                    AIAction.class.getDeclaredField("arguments");
             f.setAccessible(true);
             return (String[]) f.get(action);
         } catch (ReflectiveOperationException e) {
             throw new RuntimeException(e);
         }
+    }
+
+    private static com.eonmux.cadetcoder.security.SecurityValidator gate() {
+        return new com.eonmux.cadetcoder.security.SecurityValidator(new SecurityConfig());
     }
 }

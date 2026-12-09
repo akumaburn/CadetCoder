@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -86,12 +87,9 @@ public final class Ledger {
 
     private Transition read(String line, int number) {
         try {
-            Object value = Json.parse(line);
-            if (!(value instanceof Map)) {
+            if (!(Json.parse(line) instanceof Map<?, ?> record)) {
                 throw new LedgerException("ledger line " + number + " is not a record");
             }
-            @SuppressWarnings ("unchecked")
-            Map<String, Object> record = (Map<String, Object>) value;
             return Transition.fromValue(record);
         } catch (IllegalArgumentException e) {
             throw new LedgerException("ledger line " + number + " is not a record: " + e.getMessage(), e);
@@ -116,12 +114,13 @@ public final class Ledger {
     /**
      * Records a transition that really happened.
      *
-     * @param proposal the unsealed transition
-     * @return the same transition with its index, place in the chain, and hash
+     * @param proposal  the unsealed transition
+     * @param writtenAt the moment it is written down
+     * @return the same transition with its index, its moment, its place in the chain, and its hash
      * @throws LedgerException if it cannot be written
      */
-    public Transition append(Transition proposal) {
-        Transition sealed = proposal.sealed(transitions.size(), head());
+    public Transition append(Transition proposal, Instant writtenAt) {
+        Transition sealed = proposal.sealed(transitions.size(), head(), writtenAt);
         try {
             Files.writeString(path, Json.canonical(sealed.toValue()) + System.lineSeparator(),
                               StandardCharsets.UTF_8,

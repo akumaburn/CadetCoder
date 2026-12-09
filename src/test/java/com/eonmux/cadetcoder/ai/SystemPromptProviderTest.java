@@ -1,15 +1,30 @@
 package com.eonmux.cadetcoder.ai;
 
+import com.eonmux.cadetcoder.prompts.PromptTemplateEngine;
+import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /** The operating principles that lead every system prompt, and how they are composed with it. */
 public class SystemPromptProviderTest {
 
+    @Rule
+    public TemporaryFolder home = new TemporaryFolder();
+
+    private SystemPromptProvider provider;
+
+    /** The shipped principles, read through an engine whose prompt directory overrides nothing. */
+    @Before
+    public void readTheShippedPrinciples() {
+        provider = new SystemPromptProvider(new PromptTemplateEngine(home.getRoot().toPath()));
+    }
+
     @Test
     public void theShippedPrinciplesAreLoaded() {
-        String principles = SystemPromptProvider.principles();
+        String principles = provider.principles();
 
         assertThat(principles).contains("# Operating Principles");
         assertThat(principles).contains("Treat the repository as the primary source of truth");
@@ -20,14 +35,14 @@ public class SystemPromptProviderTest {
     public void aCommandWithNoSystemPromptOfItsOwnStillGetsThePrinciples() {
         // Six commands pass an empty system prompt. Composing at the send point rather than in each
         // command is what gives those the principles as well.
-        assertThat(SystemPromptProvider.compose("")).isEqualTo(SystemPromptProvider.principles());
-        assertThat(SystemPromptProvider.compose("   ")).isEqualTo(SystemPromptProvider.principles());
-        assertThat(SystemPromptProvider.compose(null)).isEqualTo(SystemPromptProvider.principles());
+        assertThat(provider.compose("")).isEqualTo(provider.principles());
+        assertThat(provider.compose("   ")).isEqualTo(provider.principles());
+        assertThat(provider.compose(null)).isEqualTo(provider.principles());
     }
 
     @Test
     public void thePrinciplesLeadAndTheCommandsOwnPromptFollows() {
-        String composed = SystemPromptProvider.compose("Respond with ACTION_START ... ACTION_END.");
+        String composed = provider.compose("Respond with ACTION_START ... ACTION_END.");
 
         // Order matters twice over: a model weights format instructions nearest the user turn most
         // heavily, so the action contract has to come last; and the principles are constant, so
@@ -40,8 +55,8 @@ public class SystemPromptProviderTest {
 
     @Test
     public void composingIsStableSoTheSystemPromptStaysCacheable() {
-        String first  = SystemPromptProvider.compose("contract");
-        String second = SystemPromptProvider.compose("contract");
+        String first  = provider.compose("contract");
+        String second = provider.compose("contract");
 
         assertThat(first).isEqualTo(second);
     }
@@ -50,7 +65,7 @@ public class SystemPromptProviderTest {
     public void composingTwiceWouldBeVisible() {
         // Guards against a second composition creeping in: the principles must appear exactly once
         // in what is sent, or every request pays for them twice.
-        String composed = SystemPromptProvider.compose("contract");
+        String composed = provider.compose("contract");
 
         assertThat(composed.split("# Operating Principles", -1).length - 1).isEqualTo(1);
     }
@@ -69,7 +84,7 @@ public class SystemPromptProviderTest {
 
     @Test
     public void realPrinciplesAreNotMistakenForALoadFailure() {
-        assertThat(SystemPromptProvider.looksLikeLoadFailure(SystemPromptProvider.principles())).isFalse();
+        assertThat(SystemPromptProvider.looksLikeLoadFailure(provider.principles())).isFalse();
         assertThat(SystemPromptProvider.looksLikeLoadFailure("# Operating Principles")).isFalse();
     }
 }

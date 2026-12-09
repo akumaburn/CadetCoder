@@ -1,6 +1,9 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
+import com.eonmux.cadetcoder.config.AiConfig;
+import com.eonmux.cadetcoder.git.RepositoryContext;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.config.Configuration;
 import com.eonmux.cadetcoder.context.ContextEngine;
 import com.eonmux.cadetcoder.jobs.JobRegistry;
@@ -29,17 +32,17 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class ArunDoneWhileItsJobsRunIsAskedAboutThemTest {
 
+    private final TestServices services = TestServices.create();
+    /** The session's jobs, which the commands the services build ask about. */
+    private final JobRegistry  jobs     = services.background().jobs();
+
     private static final File HERE = new File(System.getProperty("user.dir"));
 
-    private boolean           uberWasOn;
     private TestOutputCapture output;
 
     @BeforeEach
     void setUp() {
-        JobRegistry.clear();
-        Configuration.AiConfig ai = ConfigManager.getInstance().getConfig().getAi();
-        uberWasOn = ai.isUberMode();
-        ai.setUberMode(false);
+        ai().setUberMode(false);
         output = new TestOutputCapture();
         output.startCapture();
     }
@@ -47,9 +50,16 @@ class ArunDoneWhileItsJobsRunIsAskedAboutThemTest {
     @AfterEach
     void tearDown() {
         output.stopCapture();
-        ConfigManager.getInstance().getConfig().getAi().setUberMode(uberWasOn);
-        JobRegistry.stopAll();
-        JobRegistry.clear();
+        jobs.stopAll();
+    }
+
+    private AiConfig ai() {
+        return services.settings().getAi();
+    }
+
+    /** What the challenge makes of {@code claim}, under these settings and the session's jobs. */
+    private IterativeCommand.StepResult questioning(ChatContext context, String claim) {
+        return CompletionChallenge.questioning(context, claim, ai(), jobs);
     }
 
     private static ChatContext chatAbout(String request) {
@@ -60,11 +70,10 @@ class ArunDoneWhileItsJobsRunIsAskedAboutThemTest {
 
     @Test
     void achatRunIsShownItsRunningJobsAndHowToWaitOrStopThem() throws Exception {
-        JobRegistry.start("sleep 30", "fit with cap 120", HERE);
+        jobs.start("sleep 30", "fit with cap 120", HERE);
         ChatContext context = chatAbout("fit both caps");
 
-        IterativeCommand.StepResult asked =
-                CompletionChallenge.questioning(context, "SUCCESS: the fits are running");
+        IterativeCommand.StepResult asked = questioning(context, "SUCCESS: the fits are running");
 
         assertThat(asked).isNotNull();
         assertThat(asked.isComplete()).isFalse();
@@ -74,24 +83,24 @@ class ArunDoneWhileItsJobsRunIsAskedAboutThemTest {
 
     @Test
     void sayingItIsDoneAgainLeavesTheSameJobsRunning() throws Exception {
-        JobRegistry.start("sleep 30", null, HERE);
+        jobs.start("sleep 30", null, HERE);
         ChatContext context = chatAbout("fit");
-        CompletionChallenge.questioning(context, "SUCCESS: done");
+        questioning(context, "SUCCESS: done");
 
-        IterativeCommand.StepResult again = CompletionChallenge.questioning(context, "SUCCESS: done");
+        IterativeCommand.StepResult again = questioning(context, "SUCCESS: done");
 
         assertThat(again).isNull();
-        assertThat(JobRegistry.running()).hasSize(1);
+        assertThat(jobs.running()).hasSize(1);
     }
 
     @Test
     void ajobStartedAfterTheQuestionIsAskedAboutToo() throws Exception {
-        JobRegistry.start("sleep 30", null, HERE);
+        jobs.start("sleep 30", null, HERE);
         ChatContext context = chatAbout("fit");
-        CompletionChallenge.questioning(context, "SUCCESS: done");
-        JobRegistry.start("sleep 30", "the second fit", HERE);
+        questioning(context, "SUCCESS: done");
+        jobs.start("sleep 30", "the second fit", HERE);
 
-        IterativeCommand.StepResult asked = CompletionChallenge.questioning(context, "SUCCESS: done");
+        IterativeCommand.StepResult asked = questioning(context, "SUCCESS: done");
 
         assertThat(asked).isNotNull();
         assertThat(asked.getNextPrompt()).contains("the second fit");
@@ -99,30 +108,32 @@ class ArunDoneWhileItsJobsRunIsAskedAboutThemTest {
 
     @Test
     void theQuestionSurvivesTheStepBoundary() throws Exception {
-        JobRegistry.start("sleep 30", null, HERE);
+        jobs.start("sleep 30", null, HERE);
         ChatContext context = chatAbout("fit");
-        CompletionChallenge.questioning(context, "SUCCESS: done");
+        questioning(context, "SUCCESS: done");
 
-        ChatContext rebuilt = ChatContext.fromMap(context.toMap(), new ChatCommand());
+        ChatContext rebuilt = ChatContext.fromMap(context.toMap(), services.command(ChatCommand.class));
 
-        assertThat(CompletionChallenge.questioning(rebuilt, "SUCCESS: done")).isNull();
+        assertThat(questioning(rebuilt, "SUCCESS: done")).isNull();
     }
 
     @Test
     void arunWithNoJobsRunningEndsAsBefore() {
-        assertThat(CompletionChallenge.questioning(chatAbout("x"), "SUCCESS: done")).isNull();
+        assertThat(questioning(chatAbout("x"), "SUCCESS: done")).isNull();
     }
 
     @Test
     void anAgentRunIsAskedInItsNextPromptAndOnlyOnce() throws Exception {
-        JobRegistry.start("sleep 30", "fit with cap 120", HERE);
-        AgentCommand        agent   = new AgentCommand();
-        AgentState          state   = new AgentState("fit both caps", 0, System::currentTimeMillis);
+        jobs.start("sleep 30", "fit with cap 120", HERE);
+        AgentCommand        agent   = services.command(AgentCommand.class);
+        AgentState          state   = new AgentState("fit both caps", 0, ManualTicker.standing());
         Map<String, Object> context = new HashMap<>();
 
         assertThat(agent.questionedCompletion(state, context, "the fits are running")).isTrue();
         ContextEngine project = Mockito.mock(ContextEngine.class);
-        assertThat(AgentPrompts.user(state, context, project))
+        assertThat(AgentPrompts.user(state, context, new AgentPrompts.Surroundings(
+                project, new RepositoryContext(new Configuration().getGit()),
+                services.background().notices())))
                 .contains("fit with cap 120").contains("job wait").contains("job stop");
 
         assertThat(agent.questionedCompletion(state, context, "the fits are running")).isFalse();

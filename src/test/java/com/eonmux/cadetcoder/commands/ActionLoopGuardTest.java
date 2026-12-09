@@ -22,7 +22,7 @@ public class ActionLoopGuardTest {
     }
 
     private void ran(String command, String output, String... args) {
-        guard.observe(command, args, true, output);
+        guard.observe(command, args, ActionLoopGuard.Result.SUCCEEDED, output);
     }
 
     private boolean blocked(String command, String... args) {
@@ -97,7 +97,7 @@ public class ActionLoopGuardTest {
         assertThat(guard.check(null, new String[] {"x"}).isBlocked()).isFalse();
         assertThat(guard.check("   ", new String[] {"x"}).isBlocked()).isFalse();
 
-        guard.observe(null, new String[] {"x"}, true, "out");
+        guard.observe(null, new String[] {"x"}, ActionLoopGuard.Result.SUCCEEDED, "out");
         assertThat(guard.observedCount()).isZero();
     }
 
@@ -153,16 +153,16 @@ public class ActionLoopGuardTest {
 
     @Test
     public void failuresRepeatingIdenticallyAreAlsoALoop() {
-        guard.observe("read", new String[] {"missing.java"}, false, "File not found");
-        guard.observe("read", new String[] {"missing.java"}, false, "File not found");
+        guard.observe("read", new String[] {"missing.java"}, ActionLoopGuard.Result.FAILED, "File not found");
+        guard.observe("read", new String[] {"missing.java"}, ActionLoopGuard.Result.FAILED, "File not found");
 
         assertThat(blocked("read", "missing.java")).isTrue();
     }
 
     @Test
     public void aFailureFollowedByASuccessIsProgress() {
-        guard.observe("read", new String[] {"Foo.java"}, false, "File not found");
-        guard.observe("read", new String[] {"Foo.java"}, true, "contents");
+        guard.observe("read", new String[] {"Foo.java"}, ActionLoopGuard.Result.FAILED, "File not found");
+        guard.observe("read", new String[] {"Foo.java"}, ActionLoopGuard.Result.SUCCEEDED, "contents");
 
         assertThat(blocked("read", "Foo.java")).isFalse();
     }
@@ -235,24 +235,24 @@ public class ActionLoopGuardTest {
 
     @Test
     public void signatureNormalizationIsCaseSensitiveForPathsButNotForCommands() {
-        assertThat(ActionLoopGuard.signature("READ", new String[] {"Foo.java"}))
-                .isEqualTo(ActionLoopGuard.signature("read", new String[] {"Foo.java"}));
-        assertThat(ActionLoopGuard.signature("read", new String[] {"foo.java"}))
-                .isNotEqualTo(ActionLoopGuard.signature("read", new String[] {"Foo.java"}));
+        assertThat(ActionSignature.of("READ", new String[] {"Foo.java"}))
+                .isEqualTo(ActionSignature.of("read", new String[] {"Foo.java"}));
+        assertThat(ActionSignature.of("read", new String[] {"foo.java"}))
+                .isNotEqualTo(ActionSignature.of("read", new String[] {"Foo.java"}));
     }
 
     @Test
     public void describeQuotesArgumentsThatContainSpaces() {
-        assertThat(ActionLoopGuard.describe("grep", new String[] {"class Foo", "--path=src"}))
+        assertThat(ActionSignature.describe("grep", new String[] {"class Foo", "--path=src"}))
                 .isEqualTo("grep \"class Foo\" --path=src");
     }
 
     @Test
     public void normalizeArgumentCanonicalizesPathSpellings() {
-        assertThat(ActionLoopGuard.normalizeArgument("./src/")).isEqualTo("src");
-        assertThat(ActionLoopGuard.normalizeArgument("src//main///java")).isEqualTo("src/main/java");
-        assertThat(ActionLoopGuard.normalizeArgument("  a   b  ")).isEqualTo("a b");
-        assertThat(ActionLoopGuard.normalizeArgument(null)).isEmpty();
-        assertThat(ActionLoopGuard.normalizeArgument("/")).isEqualTo("/");
+        assertThat(ActionSignature.normalizeArgument("./src/")).isEqualTo("src");
+        assertThat(ActionSignature.normalizeArgument("src//main///java")).isEqualTo("src/main/java");
+        assertThat(ActionSignature.normalizeArgument("  a   b  ")).isEqualTo("a b");
+        assertThat(ActionSignature.normalizeArgument(null)).isEmpty();
+        assertThat(ActionSignature.normalizeArgument("/")).isEqualTo("/");
     }
 }

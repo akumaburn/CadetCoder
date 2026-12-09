@@ -1,21 +1,43 @@
 package com.eonmux.cadetcoder.commands;
 
 import com.eonmux.cadetcoder.commands.IterativeCommand.StepResult;
+import com.eonmux.cadetcoder.test.StubbedProvider;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.*;
 
+import java.io.IOException;
 import java.util.*;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 public class WebSearchCommandTest {
 
+    /** What the stand-in search service answers: four related topics across three hosts. */
+    private static final String FOUND = "{\"RelatedTopics\":["
+            + "{\"FirstURL\":\"https://en.wikipedia.org/a\",\"Text\":\"Alpha\"},"
+            + "{\"FirstURL\":\"https://spam.example/b\",\"Text\":\"Bravo\"},"
+            + "{\"FirstURL\":\"https://docs.example/c\",\"Text\":\"Charlie\"},"
+            + "{\"FirstURL\":\"https://en.wikipedia.org/d\",\"Text\":\"Delta\"}"
+            + "]}";
+
+    /** What the stand-in model summarises any search as. */
+    private static final String SUMMARY = "Alpha and Charlie are the two relevant results.";
+
     private WebSearchCommand  webSearchCommand;
     private TestOutputCapture outputCapture;
+    private StubbedProvider   model;
+    private List<String>      searched;
 
     @Before
     public void setUp() {
-        webSearchCommand = new WebSearchCommand();
+        model            = StubbedProvider.answering(SUMMARY, SUMMARY, SUMMARY);
+        searched         = new ArrayList<>();
+        webSearchCommand = new WebSearchCommand(TestServices.answeredBy(model).conversation(),
+                                                query -> {
+                                                    searched.add(query);
+                                                    return new SearchPage(FOUND, false);
+                                                });
         outputCapture    = new TestOutputCapture();
     }
 
@@ -43,30 +65,47 @@ public class WebSearchCommandTest {
         Map<String, Object> context = new HashMap<>();
         String[]            args    = {"test", "query"};
 
-        // This will try to perform a search, so we expect an exception due to network/mocking
-        try {
-            StepResult result = webSearchCommand.executeStep(args, context, "");
-            assertThat(result).isNotNull();
-            assertThat(context.get("query")).isEqualTo("test query");
-        } catch (Exception e) {
-            // Expected since we're calling external APIs
-            assertThat(context.get("query")).isEqualTo("test query");
-        }
+        StepResult result = webSearchCommand.executeStep(args, context, "");
+
+        assertThat(searched).containsExactly("test query");
+        assertThat(context.get("summary")).isEqualTo(SUMMARY);
+        assertThat(context.get("step")).isEqualTo("ask_refine");
+        assertThat(result.isComplete()).isFalse();
+        assertThat(outputCapture.getAllOutput()).contains("Searching for: test query")
+                                                .contains(SUMMARY);
     }
 
     @Test
     public void testExecuteStep_WithDomainFilters() {
         Map<String, Object> context = new HashMap<>();
-        String[]            args    = {"test", "-a", "example.com", "-b", "spam.com", "-n", "10"};
+        String[]            args    = {"test", "-a", "example", "-b", "spam.example", "-n", "10"};
 
-        try {
-            StepResult result = webSearchCommand.executeStep(args, context, "");
-            assertThat(result).isNotNull();
-            assertThat(context.get("query")).isEqualTo("test");
-            assertThat(context.get("maxResults")).isEqualTo(10);
-        } catch (Exception e) {
-            // Expected due to external dependencies
-        }
+        webSearchCommand.executeStep(args, context, "");
+
+        assertThat(context.get("query")).isEqualTo("test");
+        assertThat(context.get("maxResults")).isEqualTo(10);
+        assertThat((String) context.get("searchResults"))
+                .as("the filters are held to on what was found, before the model sees any of it")
+                .contains("docs.example/c")
+                .doesNotContain("spam.example")
+                .doesNotContain("wikipedia.org");
+        assertThat(model.lastUserPrompt())
+                .contains("Ignore results from these domains: spam.example")
+                .doesNotContain("spam.example/b");
+    }
+
+    @Test
+    public void aSearchThatCannotBeMadeFailsWithTheReason() {
+        WebSearchCommand unreachable = new WebSearchCommand(
+                TestServices.answeredBy(model).conversation(), query -> {
+                    throw new IOException("Search API error: 503");
+                });
+
+        StepResult result = unreachable.executeStep(new String[] {"test"}, new HashMap<>(), "");
+
+        assertThat(result.isError()).isTrue();
+        assertThat(result.getOutput()).isEqualTo("Search failed: Search API error: 503");
+        assertThat(model.asked()).as("nothing was found, so nothing was summarised").isEmpty();
     }
 
     @Test
@@ -132,13 +171,10 @@ public class WebSearchCommandTest {
                 + "{\"FirstURL\":\"https://en.wikipedia.org/d\",\"Text\":\"Delta\"}"
                 + "]}";
 
-        java.lang.reflect.Method m = WebSearchCommand.class.getDeclaredMethod(
-                "filterAndLimitResults", String.class, int.class, List.class, List.class);
-        m.setAccessible(true);
 
         // Block spam.example, allow nothing specific, limit to 2 results.
-        String filtered = (String) m.invoke(webSearchCommand, json, 2,
-                new ArrayList<String>(), new ArrayList<>(List.of("spam.example")));
+        String filtered = InstantAnswers.summarised(new SearchPage(json, false), 2,
+                new DomainFilter(List.of(), List.of("spam.example")));
 
         assertThat(filtered).contains("en.wikipedia.org/a");
         assertThat(filtered).contains("docs.example/c");
@@ -154,13 +190,10 @@ public class WebSearchCommandTest {
                 + "{\"FirstURL\":\"https://other.example/b\",\"Text\":\"Bravo\"}"
                 + "]}";
 
-        java.lang.reflect.Method m = WebSearchCommand.class.getDeclaredMethod(
-                "filterAndLimitResults", String.class, int.class, List.class, List.class);
-        m.setAccessible(true);
 
         // Allow only wikipedia.org; subdomain en.wikipedia.org must match, other.example must not.
-        String filtered = (String) m.invoke(webSearchCommand, json, 10,
-                new ArrayList<>(List.of("wikipedia.org")), new ArrayList<String>());
+        String filtered = InstantAnswers.summarised(new SearchPage(json, false), 10,
+                new DomainFilter(List.of("wikipedia.org"), List.of()));
 
         assertThat(filtered).contains("en.wikipedia.org/a");
         assertThat(filtered).doesNotContain("other.example");
@@ -168,13 +201,10 @@ public class WebSearchCommandTest {
 
     @Test
     public void testFilterAndLimitResults_NonJsonFallsBack() throws Exception {
-        java.lang.reflect.Method m = WebSearchCommand.class.getDeclaredMethod(
-                "filterAndLimitResults", String.class, int.class, List.class, List.class);
-        m.setAccessible(true);
 
         String raw = "not json at all";
-        String result = (String) m.invoke(webSearchCommand, raw, 5,
-                new ArrayList<String>(), new ArrayList<String>());
+        String result = InstantAnswers.summarised(new SearchPage(raw, false), 5,
+                new DomainFilter(List.of(), List.of()));
 
         assertThat(result).isEqualTo(raw);
     }
@@ -246,30 +276,23 @@ public class WebSearchCommandTest {
 
     @Test
     public void testIsEmptyResults_Variants() throws Exception {
-        java.lang.reflect.Method m =
-                WebSearchCommand.class.getDeclaredMethod("isEmptyResults", String.class);
-        m.setAccessible(true);
-
-        assertThat((Boolean) m.invoke(webSearchCommand, (Object) null)).isTrue();
-        assertThat((Boolean) m.invoke(webSearchCommand, "   ")).isTrue();
-        assertThat((Boolean) m.invoke(webSearchCommand,
+        assertThat(InstantAnswers.isEmpty(null)).isTrue();
+        assertThat(InstantAnswers.isEmpty("   ")).isTrue();
+        assertThat(InstantAnswers.isEmpty(
                 "No results matched the requested domain filters.")).isTrue();
-        assertThat((Boolean) m.invoke(webSearchCommand,
+        assertThat(InstantAnswers.isEmpty(
                 "Search results were truncated at 1048576 bytes and could not be parsed. No usable results available.")).isTrue();
-        assertThat((Boolean) m.invoke(webSearchCommand, "https://example.com - Real result")).isFalse();
+        assertThat(InstantAnswers.isEmpty("https://example.com - Real result")).isFalse();
     }
 
     @Test
     public void testFilterAndLimitResults_TruncatedUnparseable_NotDumpedRaw() throws Exception {
         // websearch-5: a truncated, unparseable body must NOT be dumped raw; return a note.
-        java.lang.reflect.Method m = WebSearchCommand.class.getDeclaredMethod(
-                "filterAndLimitResults", String.class, int.class, List.class, List.class, boolean.class);
-        m.setAccessible(true);
 
         // Malformed JSON cut off mid-stream, with truncated=true.
         String malformed = "{\"RelatedTopics\":[{\"FirstURL\":\"https://en.wikipedia.org/a\",\"Te";
-        String result = (String) m.invoke(webSearchCommand, malformed, 5,
-                new ArrayList<String>(), new ArrayList<String>(), true);
+        String result = InstantAnswers.summarised(new SearchPage(malformed, true), 5,
+                new DomainFilter(List.of(), List.of()));
 
         assertThat(result).doesNotContain("FirstURL");
         assertThat(result).contains("truncated");
@@ -279,13 +302,10 @@ public class WebSearchCommandTest {
     @Test
     public void testFilterAndLimitResults_NonTruncatedNonJson_StillFallsBack() throws Exception {
         // Guard: a complete (non-truncated) non-JSON body keeps the existing raw fallback.
-        java.lang.reflect.Method m = WebSearchCommand.class.getDeclaredMethod(
-                "filterAndLimitResults", String.class, int.class, List.class, List.class, boolean.class);
-        m.setAccessible(true);
 
         String raw = "not json at all";
-        String result = (String) m.invoke(webSearchCommand, raw, 5,
-                new ArrayList<String>(), new ArrayList<String>(), false);
+        String result = InstantAnswers.summarised(new SearchPage(raw, false), 5,
+                new DomainFilter(List.of(), List.of()));
 
         assertThat(result).isEqualTo(raw);
     }
@@ -334,12 +354,11 @@ public class WebSearchCommandTest {
         context.put("blocked", List.of());
         context.put("maxResults", 5);
 
-        try {
-            StepResult result = webSearchCommand.executeStep(new String[] {}, context, "no");
-            assertThat(result).isNotNull();
-        } catch (Exception e) {
-            // Expected due to external API calls
-        }
+        webSearchCommand.executeStep(new String[] {}, context, "no");
+
+        assertThat(searched).as("declining the filters goes straight to the search")
+                            .containsExactly("test");
+        assertThat(context.get("summary")).isEqualTo(SUMMARY);
     }
 
     @Test
@@ -381,14 +400,10 @@ public class WebSearchCommandTest {
         numResultsField.setAccessible(true);
         numResultsField.set(webSearchCommand, 3);
 
-        // The call method may succeed or fail depending on AI availability
-        // Let's just verify it doesn't crash
-        try {
-            Integer result = webSearchCommand.call();
-            assertThat(result).isNotNull();
-        } catch (Exception e) {
-            // Expected due to external dependencies
-            assertThat(e).isInstanceOf(Exception.class);
-        }
+        Integer result = webSearchCommand.call();
+
+        assertThat(result).isZero();
+        assertThat(searched).containsExactly("test");
+        assertThat(outputCapture.getAllOutput()).contains(SUMMARY);
     }
 }

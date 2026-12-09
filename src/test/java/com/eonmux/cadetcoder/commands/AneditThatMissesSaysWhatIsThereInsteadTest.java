@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 
 import org.junit.After;
@@ -42,8 +43,7 @@ public class AneditThatMissesSaysWhatIsThereInsteadTest {
     private TestOutputCapture output;
 
     @Before
-    public void startWithNothingRead() {
-        ReadBeforeEdit.forgetEverything();
+    public void captureOutput() {
         output = new TestOutputCapture();
         output.startCapture();
     }
@@ -51,7 +51,6 @@ public class AneditThatMissesSaysWhatIsThereInsteadTest {
     @After
     public void releaseOutput() {
         output.stopCapture();
-        ReadBeforeEdit.forgetEverything();
     }
 
     /** The whole point: the reader is handed the text to copy, not a description of it. */
@@ -181,9 +180,11 @@ public class AneditThatMissesSaysWhatIsThereInsteadTest {
     public void themodelIsToldTheReasonByTheCommandItself() throws IOException {
         Path file = folder.newFile("subject.java").toPath();
         Files.writeString(file, "class Thing {\n    int value = 30;\n}\n");
-        ReadBeforeEdit.sawContents(file);
+        TestServices services = TestServices.create();
+        services.reads().sawContents(file);
+        MultiEditCommand multiedit = services.command(MultiEditCommand.class);
 
-        int exitCode = ModelDispatch.run("multiedit", () -> new MultiEditCommand().execute(
+        int exitCode = ModelDispatch.run("multiedit", () -> multiedit.execute(
                 new String[] {
                         file.toString(),
                         "EDIT_START\nOLD:         int value = 30;\n"

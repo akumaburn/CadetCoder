@@ -1,6 +1,8 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.jobs.JobRegistry;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
 
@@ -16,7 +18,7 @@ public class QuitCommandTest {
 
     @Before
     public void setUp() {
-        quitCommand   = new QuitCommand();
+        quitCommand   = new QuitCommand(new JobRegistry(ManualTicker.standing()));
         outputCapture = new TestOutputCapture();
         outputCapture.startCapture();
     }

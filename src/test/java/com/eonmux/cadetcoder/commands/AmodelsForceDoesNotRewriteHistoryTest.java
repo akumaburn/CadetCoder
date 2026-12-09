@@ -1,7 +1,9 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.git.GitIntegration;
-import com.eonmux.cadetcoder.git.GitIntegrationManager;
+import com.eonmux.cadetcoder.git.PushOptions;
+import com.eonmux.cadetcoder.security.ReadOnlyGuard;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import com.eonmux.cadetcoder.ui.OutputRouter;
 
@@ -10,10 +12,12 @@ import org.junit.Before;
 import org.junit.Test;
 import org.mockito.MockedStatic;
 
+import java.util.Optional;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -38,10 +42,11 @@ import static org.mockito.Mockito.when;
  */
 public class AmodelsForceDoesNotRewriteHistoryTest {
 
-    private TestOutputCapture                   output;
-    private MockedStatic<GitIntegrationManager> managers;
-    private GitIntegration                      git;
-    private String                              originalInteractive;
+    private TestOutputCapture output;
+    private GitIntegration    git;
+    private String            originalInteractive;
+    private PushCommand       push;
+    private UndoCommand       undo;
 
     @Before
     public void setUp() {
@@ -49,18 +54,14 @@ public class AmodelsForceDoesNotRewriteHistoryTest {
         output.startCapture();
         originalInteractive = System.getProperty("cadet.interactive");
         System.setProperty("cadet.interactive", "false");
-
-        GitIntegrationManager manager = mock(GitIntegrationManager.class);
         git = mock(GitIntegration.class);
-        when(manager.isAvailable()).thenReturn(true);
-        when(manager.getGitIntegration()).thenReturn(git);
-        managers = mockStatic(GitIntegrationManager.class);
-        managers.when(GitIntegrationManager::getInstance).thenReturn(manager);
+        ReadOnlyGuard readOnly = TestServices.create().services().safeguards().readOnly();
+        push = new PushCommand(readOnly, () -> Optional.of(git));
+        undo = new UndoCommand(readOnly, () -> Optional.of(git));
     }
 
     @After
     public void tearDown() {
-        managers.close();
         output.stopCapture();
         if (originalInteractive == null) {
             System.clearProperty("cadet.interactive");
@@ -81,13 +82,13 @@ public class AmodelsForceDoesNotRewriteHistoryTest {
         try (MockedStatic<OutputRouter> routers = mockStatic(OutputRouter.class)) {
             routers.when(OutputRouter::getInstance).thenReturn(router);
             return asTheModel
-                   ? ModelDispatch.run("push", () -> new PushCommand().execute(new String[] {"-f"}))
-                   : new PushCommand().execute(new String[] {"--force"});
+                   ? ModelDispatch.run("push", () -> push.execute(new String[] {"-f"}))
+                   : push.execute(new String[] {"--force"});
         }
     }
 
     private void verifyNothingWasPushed() throws Exception {
-        verify(git, never()).push(anyBoolean(), any(), anyBoolean());
+        verify(git, never()).push(any(PushOptions.class));
     }
 
     @Test
@@ -123,7 +124,8 @@ public class AmodelsForceDoesNotRewriteHistoryTest {
         assertThat(forcePush(router, true)).isZero();
 
         verify(router, org.mockito.Mockito.times(2)).getConfirmation(anyString());
-        verify(git, org.mockito.Mockito.times(2)).push(org.mockito.ArgumentMatchers.eq(true), any(), anyBoolean());
+        verify(git, org.mockito.Mockito.times(2))
+                .push(argThat(options -> options.history() == PushOptions.History.OVERWRITE));
     }
 
     @Test
@@ -152,16 +154,16 @@ public class AmodelsForceDoesNotRewriteHistoryTest {
         try (MockedStatic<OutputRouter> routers = mockStatic(OutputRouter.class)) {
             routers.when(OutputRouter::getInstance).thenReturn(router);
 
-            assertThat(new PushCommand().execute(new String[0])).isZero();
+            assertThat(push.execute(new String[0])).isZero();
         }
         verify(router, never()).getConfirmation(anyString());
-        verify(git).push(org.mockito.ArgumentMatchers.eq(false), any(), anyBoolean());
+        verify(git).push(argThat(options -> options.history() == PushOptions.History.KEEP));
     }
 
     @Test
     public void aModelsForcedUndoDoesNotResetAnything() throws Exception {
         for (String[] args : new String[][] {{"--force"}, {"-f", "--commit"}}) {
-            int exitCode = ModelDispatch.run("undo", () -> new UndoCommand().execute(args));
+            int exitCode = ModelDispatch.run("undo", () -> undo.execute(args));
 
             assertThat(exitCode).as(String.join(" ", args)).isNotZero();
         }
@@ -173,7 +175,7 @@ public class AmodelsForceDoesNotRewriteHistoryTest {
 
     @Test
     public void thePersonsForcedUndoStillResets() throws Exception {
-        int exitCode = new UndoCommand().execute(new String[] {"--force"});
+        int exitCode = undo.execute(new String[] {"--force"});
 
         assertThat(exitCode).isZero();
         verify(git).undo("HEAD");

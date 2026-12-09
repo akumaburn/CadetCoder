@@ -1,12 +1,18 @@
 package com.eonmux.cadetcoder.harness.cadet;
 
+import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.harness.run.RunRecord;
 import com.eonmux.cadetcoder.harness.tools.ToolSession;
+import com.eonmux.cadetcoder.testing.TestClock;
+import com.eonmux.cadetcoder.util.ProjectTreeWalk;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.LinkedHashSet;
 import java.util.Set;
 
@@ -26,19 +32,26 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 class EveryRunKeepsItsOwnRecordTest {
 
+    /** What a walk of the project skips, as a run of the program skips it by default. */
+    private static final ProjectTreeWalk TREE_WALK =
+            new ProjectTreeWalk(new Configuration().getIndexing());
+
     /** How many records to make at once when asking whether two runs can collide. */
     private static final int AT_ONCE = 50;
 
+    /** When the runs in these tests begin, read in UTC; every one begins in the same second. */
+    private final TestClock clock = TestClock.at(Instant.parse("2026-03-01T09:15:30Z"));
+
     @Test
     void theRecordOfARunIsKeptInsideTheProjectItWasRunAgainst(@TempDir Path project) {
-        RunRecord record = RunRecord.under(project);
+        RunRecord record = RunRecord.under(project, clock);
 
         assertThat(record.directory()).startsWith(project.resolve(RunRecord.RUNS));
     }
 
     @Test
     void aRecordIsThereToBeWrittenToBeforeTheRunStarts(@TempDir Path project) throws IOException {
-        RunRecord record = RunRecord.under(project);
+        RunRecord record = RunRecord.under(project, clock);
 
         assertThat(Files.isDirectory(record.directory())).isTrue();
         Files.writeString(record.ledger(), "{}");
@@ -49,7 +62,7 @@ class EveryRunKeepsItsOwnRecordTest {
     void twoRunsStartedInTheSameSecondDoNotShareARecord(@TempDir Path project) {
         Set<Path> kept = new LinkedHashSet<>();
         for (int made = 0; made < AT_ONCE; made++) {
-            kept.add(RunRecord.under(project).directory());
+            kept.add(RunRecord.under(project, clock).directory());
         }
 
         assertThat(kept).hasSize(AT_ONCE);
@@ -58,7 +71,7 @@ class EveryRunKeepsItsOwnRecordTest {
     @Test
     void whatARunEstablishesIsFoundUnderTheNamesTheRestOfTheSystemAlreadyUses(
             @TempDir Path project) {
-        RunRecord record = RunRecord.under(project);
+        RunRecord record = RunRecord.under(project, clock);
 
         assertThat(record.ledger()).isEqualTo(record.directory().resolve(ToolSession.LEDGER_NAME));
         assertThat(record.beliefs()).isEqualTo(record.directory().resolve(ToolSession.BELIEFS_NAME));
@@ -67,20 +80,27 @@ class EveryRunKeepsItsOwnRecordTest {
 
     @Test
     void aRecordIsNamedAfterTheMomentTheRunBegan(@TempDir Path project) {
-        String name = RunRecord.under(project).name();
+        String name = RunRecord.under(project, clock).name();
 
-        assertThat(name).matches("\\d{8}-\\d{6}-.+");
+        assertThat(name).matches("20260301-091530-.+");
+    }
+
+    @Test
+    void theMomentInTheNameIsTheClocksOwnLocalTime(@TempDir Path project) {
+        String name = RunRecord.under(project, clock.withZone(ZoneOffset.ofHours(2))).name();
+
+        assertThat(name).startsWith("20260301-111530-");
     }
 
     @Test
     void theRecordIsNoPartOfTheWorkspaceTheAgentIsShown(@TempDir Path project) throws IOException {
         Files.writeString(project.resolve("pom.xml"), "<project/>");
-        WorkspaceTree before = WorkspaceTree.of(project);
+        WorkspaceTree before = WorkspaceTree.of(project, TREE_WALK);
 
-        RunRecord record = RunRecord.under(project);
+        RunRecord record = RunRecord.under(project, clock);
         Files.writeString(record.ledger(), "{\"kind\":\"reset\"}");
 
-        WorkspaceTree after = WorkspaceTree.of(project);
+        WorkspaceTree after = WorkspaceTree.of(project, TREE_WALK);
         assertThat(after.paths()).containsExactlyElementsOf(before.paths());
         assertThat(after.digest()).isEqualTo(before.digest());
     }
@@ -89,7 +109,7 @@ class EveryRunKeepsItsOwnRecordTest {
     void aProjectThatIsNotThereIsRefusedRatherThanConjuredIntoExistence(@TempDir Path project) {
         Path missing = project.resolve("nowhere");
 
-        assertThatThrownBy(() -> RunRecord.under(missing))
+        assertThatThrownBy(() -> RunRecord.under(missing, clock))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("nowhere");
         assertThat(Files.exists(missing)).isFalse();

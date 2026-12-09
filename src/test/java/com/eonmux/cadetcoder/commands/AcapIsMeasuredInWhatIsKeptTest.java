@@ -1,23 +1,19 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.SecurityConfig;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.mockito.MockedStatic;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * A cap on captured output counts the separators it also stores.
@@ -50,19 +46,12 @@ class AcapIsMeasuredInWhatIsKeptTest {
 
     /** Runs a shell line with the security screens answering the way an allowed run does. */
     private int run(String commandLine) {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            ConfigManager                manager  = mock(ConfigManager.class);
-            Configuration                config   = mock(Configuration.class);
-            Configuration.SecurityConfig security = mock(Configuration.SecurityConfig.class);
-            when(manager.getConfig()).thenReturn(config);
-            when(config.getSecurity()).thenReturn(security);
-            when(security.isReadOnlyMode()).thenReturn(false);
-            when(security.isAllowRemoteExecution()).thenReturn(true);
-            when(security.isRequireConfirmation()).thenReturn(false);
-            configMock.when(ConfigManager::getInstance).thenReturn(manager);
-
-            return new BashCommand().execute(new String[] {commandLine});
-        }
+        TestServices                 services = TestServices.create();
+        SecurityConfig security = services.settings().getSecurity();
+        security.setReadOnlyMode(false);
+        security.setAllowRemoteExecution(true);
+        security.setRequireConfirmation(false);
+        return services.command(BashCommand.class).execute(new String[] {commandLine});
     }
 
     /** A file of {@code lines} copies of {@code text}, each on its own line. */

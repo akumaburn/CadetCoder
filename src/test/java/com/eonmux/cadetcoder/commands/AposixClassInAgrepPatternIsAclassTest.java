@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import com.eonmux.cadetcoder.util.PosixClasses;
 import org.junit.jupiter.api.AfterEach;
@@ -47,7 +48,7 @@ class AposixClassInAgrepPatternIsAclassTest {
 
     private String grep(String pattern) {
         output.reset();
-        new GrepCommand().execute(new String[] {pattern, "--path=" + folder});
+        TestServices.create().command(GrepCommand.class).execute(new String[] {pattern, "--path=" + folder});
         return output.getAllOutput();
     }
 
@@ -98,7 +99,7 @@ class AposixClassInAgrepPatternIsAclassTest {
 
         for (String flag : new String[] {"-P", "-E", "-nP", "--perl-regexp"}) {
             output.reset();
-            int exit = new GrepCommand().execute(new String[] {flag, "<a>|<b>", "--path=" + folder});
+            int exit = TestServices.create().command(GrepCommand.class).execute(new String[] {flag, "<a>|<b>", "--path=" + folder});
             assertThat(exit).as(flag).isZero();
             assertThat(output.getAllOutput()).as(flag).contains("Found 2 matches");
         }

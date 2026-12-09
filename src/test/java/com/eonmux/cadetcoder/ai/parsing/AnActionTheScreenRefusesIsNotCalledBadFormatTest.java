@@ -1,5 +1,7 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.test.SandboxedShell;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -28,6 +30,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class AnActionTheScreenRefusesIsNotCalledBadFormatTest {
 
+    private final TestServices services = TestServices.create();
+
     private static final String REFUSED =
             "ACTION_START\n"
             + "COMMAND: bash\n"
@@ -39,7 +43,7 @@ class AnActionTheScreenRefusesIsNotCalledBadFormatTest {
 
     @BeforeEach
     void allowOnlyGit() {
-        sandbox = SandboxedShell.allowing("git");
+        sandbox = SandboxedShell.allowing(services.settings().getSecurity(), "git");
     }
 
     @AfterEach
@@ -49,7 +53,8 @@ class AnActionTheScreenRefusesIsNotCalledBadFormatTest {
 
     @Test
     void theresultSaysTheActionWasRefusedAndWhy() {
-        ParsedResponse parsed = new ResponseParsingEngine().parseResponse(REFUSED, "tidy the commit");
+        ParsedResponse parsed = new ResponseParsingEngine(services.commandNames(), services.services().safeguards(), ManualTicker.standing())
+                .parseResponse(REFUSED, "tidy the commit");
 
         assertThat(parsed.getResult()).isEqualTo(ParsedResponse.ParseResult.SECURITY_ERROR);
         assertThat(ResponseParsingEngine.refusedActions(parsed))
@@ -65,7 +70,8 @@ class AnActionTheScreenRefusesIsNotCalledBadFormatTest {
     void areplyRefusedAsAwholeIsNotReportedAsArefusedAction() {
         String answer = "SUCCESS: I added a new instruction to the README for the setup step.";
 
-        ParsedResponse parsed = new ResponseParsingEngine().parseResponse(answer, "document setup");
+        ParsedResponse parsed = new ResponseParsingEngine(services.commandNames(), services.services().safeguards(), ManualTicker.standing())
+                .parseResponse(answer, "document setup");
 
         assertThat(ResponseParsingEngine.refusedActions(parsed))
                 .as("there was no action in it to refuse")
@@ -76,7 +82,8 @@ class AnActionTheScreenRefusesIsNotCalledBadFormatTest {
     void thesameBlockWithAnAllowedCommandStillParses() {
         String allowed = REFUSED.replace("ARGS: rm ", "ARGS: git rm --cached ");
 
-        ParsedResponse parsed = new ResponseParsingEngine().parseResponse(allowed, "tidy the commit");
+        ParsedResponse parsed = new ResponseParsingEngine(services.commandNames(), services.services().safeguards(), ManualTicker.standing())
+                .parseResponse(allowed, "tidy the commit");
 
         assertThat(parsed.isSuccessful()).isTrue();
         assertThat(parsed.getActions()).hasSize(1);

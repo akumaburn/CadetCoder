@@ -4,11 +4,9 @@ import com.eonmux.cadetcoder.harness.Json;
 import com.eonmux.cadetcoder.harness.model.lang.Coverage;
 import com.eonmux.cadetcoder.harness.model.lang.ExecutionLimits;
 import com.eonmux.cadetcoder.harness.model.lang.Interpreter;
-import com.eonmux.cadetcoder.harness.model.lang.ModelRuntimeException;
 import com.eonmux.cadetcoder.harness.model.lang.ModelSyntaxException;
 import com.eonmux.cadetcoder.harness.model.lang.Program;
 
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -36,7 +34,8 @@ import java.util.Set;
  * <h2>One model, one measurement</h2>
  *
  * <p>Coverage accumulates over the life of this object, because the question it answers -- which of
- * the model's rules reality has put to the test -- is about a whole replay rather than one call.</p>
+ * the model's rules reality has put to the test -- is about a whole replay rather than one call.
+ * For the same reason a model is not safe for use by more than one thread.</p>
  */
 public final class WorldModel {
 
@@ -44,16 +43,18 @@ public final class WorldModel {
     private static final String HANDLES_RESET = "handles_reset";
 
     private final Program             program;
-    private final Interpreter         interpreter;
+    private final ModelCalls          calls;
+    private final HiddenFields        hidden;
     private final ExecutionLimits     limits;
     private final Map<String, Object> settings;
 
-    private WorldModel(Program program, Interpreter interpreter, ExecutionLimits limits,
+    private WorldModel(Program program, ModelCalls calls, ExecutionLimits limits,
                        Map<String, Object> settings) {
-        this.program     = program;
-        this.interpreter = interpreter;
-        this.limits      = limits;
-        this.settings    = settings;
+        this.program  = program;
+        this.calls    = calls;
+        this.hidden   = new HiddenFields(program.hidden());
+        this.limits   = limits;
+        this.settings = settings;
     }
 
     /**
@@ -78,8 +79,8 @@ public final class WorldModel {
     public static WorldModel load(String source, ExecutionLimits limits) {
         Program program = read(source);
         ModelContract.check(program);
-        Interpreter interpreter = new Interpreter(program, limits);
-        return new WorldModel(program, interpreter, limits, readSettings(program, interpreter));
+        ModelCalls calls = new ModelCalls(new Interpreter(program, limits));
+        return new WorldModel(program, calls, limits, readSettings(program, calls));
     }
 
     /**
@@ -133,7 +134,7 @@ public final class WorldModel {
 
     /** The fields the model says one observation cannot recover. */
     public Set<String> hidden() {
-        return program.hidden();
+        return hidden.names();
     }
 
     /** The settings the model asked for. */
@@ -148,7 +149,7 @@ public final class WorldModel {
 
     /** Which of the model's rules have been exercised so far. */
     public Coverage coverage() {
-        return interpreter.coverage();
+        return calls.coverage();
     }
 
     /** How much theory the model carries. */
@@ -164,7 +165,7 @@ public final class WorldModel {
      * @throws GroundingException if the model cannot say, for any reason at all
      */
     public Object parse(Object observation) {
-        Object state = ground("parse", observation);
+        Object state = calls.ground("parse", observation);
         if (state == null) {
             throw new GroundingException(
                     "parse answered with nothing; a model that cannot ground an observation has to "
@@ -189,19 +190,7 @@ public final class WorldModel {
      * @throws GroundingException if the model cannot ground the observation
      */
     public Object regroundedOn(Object observation, Object remembered) {
-        Object fresh = parse(observation);
-        if (hidden().isEmpty() || !(fresh instanceof Map) || !(remembered instanceof Map)) {
-            return fresh;
-        }
-        Map<?, ?>           before  = (Map<?, ?>) remembered;
-        Map<String, Object> carried = new LinkedHashMap<>();
-        ((Map<?, ?>) fresh).forEach((name, value) -> carried.put(String.valueOf(name), value));
-        for (String name : hidden()) {
-            if (before.containsKey(name)) {
-                carried.put(name, before.get(name));
-            }
-        }
-        return carried;
+        return hidden.carriedInto(parse(observation), remembered);
     }
 
     /**
@@ -213,7 +202,7 @@ public final class WorldModel {
      * @throws ModelException if the model cannot say
      */
     public Object step(Object state, Object action) {
-        Object next = invoke("step", state, action);
+        Object next = calls.invoke("step", state, action);
         if (next == null) {
             throw new ModelException("step answered with nothing");
         }
@@ -228,7 +217,7 @@ public final class WorldModel {
      * @throws ModelException if the model cannot say
      */
     public Object predict(Object state) {
-        return invoke("predict", state);
+        return calls.invoke("predict", state);
     }
 
     /**
@@ -239,7 +228,7 @@ public final class WorldModel {
      * @throws ModelException if the model cannot say
      */
     public boolean isGoal(Object state) {
-        return Json.truthy(invoke("is_goal", state));
+        return Json.truthy(calls.invoke("is_goal", state));
     }
 
     /**
@@ -259,12 +248,12 @@ public final class WorldModel {
             }
             return offered;
         }
-        Object answered = invoke("actions", state);
-        if (!(answered instanceof List)) {
-            throw new ModelException("actions answered with " + describe(answered)
+        Object answered = calls.invoke("actions", state);
+        if (!(answered instanceof List<?> actions)) {
+            throw new ModelException("actions answered with " + ModelCalls.describe(answered)
                                      + " rather than a list of actions");
         }
-        return List.copyOf((List<?>) answered);
+        return List.copyOf(actions);
     }
 
     /**
@@ -275,7 +264,7 @@ public final class WorldModel {
      * @throws ModelException if the model declares a {@code key} it cannot compute
      */
     public String key(Object state) {
-        return program.defines("key") ? Json.canonical(invoke("key", state))
+        return program.defines("key") ? Json.canonical(calls.invoke("key", state))
                                       : observableKey(state);
     }
 
@@ -290,16 +279,7 @@ public final class WorldModel {
      * @return its observable identity
      */
     public String observableKey(Object state) {
-        if (hidden().isEmpty() || !(state instanceof Map)) {
-            return Json.canonical(state);
-        }
-        Map<String, Object> visible = new LinkedHashMap<>();
-        ((Map<?, ?>) state).forEach((name, value) -> {
-            if (!hidden().contains(String.valueOf(name))) {
-                visible.put(String.valueOf(name), value);
-            }
-        });
-        return Json.canonical(visible);
+        return hidden.observableKey(state);
     }
 
     /**
@@ -313,9 +293,9 @@ public final class WorldModel {
         if (!program.defines("heuristic")) {
             return null;
         }
-        Object estimate = invoke("heuristic", state);
+        Object estimate = calls.invoke("heuristic", state);
         if (!(estimate instanceof Number number)) {
-            throw new ModelException("heuristic answered with " + describe(estimate)
+            throw new ModelException("heuristic answered with " + ModelCalls.describe(estimate)
                                      + " rather than a number");
         }
         return number.doubleValue();
@@ -336,12 +316,19 @@ public final class WorldModel {
         if (!program.defines("flags")) {
             return Map.of();
         }
-        Object answered = invoke("flags", state);
-        if (!(answered instanceof Map)) {
-            throw new ModelException("flags answered with " + describe(answered)
+        Object answered = calls.invoke("flags", state);
+        if (!(answered instanceof Map<?, ?> flags)) {
+            throw new ModelException("flags answered with " + ModelCalls.describe(answered)
                                      + " rather than an object of flags");
         }
-        return asObject(answered);
+        return named(flags);
+    }
+
+    /** An object a model answered with, keyed by name and not to be changed by whoever asked. */
+    private static Map<String, Object> named(Map<?, ?> answered) {
+        Map<String, Object> named = new LinkedHashMap<>();
+        answered.forEach((name, value) -> named.put(String.valueOf(name), value));
+        return Collections.unmodifiableMap(named);
     }
 
     /**
@@ -392,58 +379,22 @@ public final class WorldModel {
      * @throws ModelException if the model defines no such function, or defines one of another shape
      */
     public Object ask(String function, Object state) {
-        return invoke(question(function), state);
+        return calls.invoke(question(function), state);
     }
 
     private String defines() {
         return String.join(", ", program.functionNames());
     }
 
-    private static Map<String, Object> readSettings(Program program, Interpreter interpreter) {
+    private static Map<String, Object> readSettings(Program program, ModelCalls calls) {
         if (!program.defines("settings")) {
             return Map.of();
         }
-        Object answered = call(interpreter, "settings", arguments());
-        if (!(answered instanceof Map)) {
-            throw new ModelException("settings answered with " + describe(answered)
+        Object answered = calls.invoke("settings");
+        if (!(answered instanceof Map<?, ?> settings)) {
+            throw new ModelException("settings answered with " + ModelCalls.describe(answered)
                                      + " rather than an object of settings");
         }
-        return Json.frozenMap(asObject(answered));
-    }
-
-    @SuppressWarnings ("unchecked")
-    private static Map<String, Object> asObject(Object value) {
-        return (Map<String, Object>) value;
-    }
-
-    private Object ground(String function, Object... values) {
-        try {
-            return call(interpreter, function, arguments(values));
-        } catch (ModelException failure) {
-            throw new GroundingException(failure.getMessage(), failure.getCause());
-        }
-    }
-
-    private Object invoke(String function, Object... values) {
-        return call(interpreter, function, arguments(values));
-    }
-
-    private static Object call(Interpreter interpreter, String function, List<Object> arguments) {
-        try {
-            return interpreter.call(function, arguments);
-        } catch (ModelRuntimeException failure) {
-            throw new ModelException(function + " failed: " + failure.getMessage(), failure);
-        }
-    }
-
-    /** {@code List.of} refuses a null, and a model may legitimately be handed one. */
-    private static List<Object> arguments(Object... values) {
-        List<Object> arguments = new ArrayList<>(values.length);
-        Collections.addAll(arguments, values);
-        return arguments;
-    }
-
-    private static String describe(Object value) {
-        return value == null ? "nothing" : Json.canonical(value);
+        return Json.frozenMap(settings);
     }
 }

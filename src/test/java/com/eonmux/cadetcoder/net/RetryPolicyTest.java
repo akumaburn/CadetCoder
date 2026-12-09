@@ -50,7 +50,8 @@ public class RetryPolicyTest {
     @Test
     public void shouldRetry_stopsAtTheAttemptCap() {
         RetryPolicy  policy  = new RetryPolicy(3, 1L, 10L, new Random(7));
-        LLMException failure = new LLMServerException("openai", "gpt-4", "http://x", 503, null);
+        LLMException failure = new LLMServerException(
+                ProviderExchange.to("openai", "gpt-4", "http://x").answered(503, null));
 
         assertThat(policy.shouldRetry(failure, 1)).isTrue();
         assertThat(policy.shouldRetry(failure, 2)).isTrue();
@@ -62,9 +63,14 @@ public class RetryPolicyTest {
     public void shouldRetry_refusesNonRetryableKinds() {
         RetryPolicy policy = new RetryPolicy(3, 1L, 10L, new Random(7));
 
-        assertThat(policy.shouldRetry(new LLMAuthException("openai", "m", "http://x", 401, null), 1)).isFalse();
-        assertThat(policy.shouldRetry(new LLMAuthException("openai", "m", "http://x", 403, null), 1)).isFalse();
-        assertThat(policy.shouldRetry(new LLMBadRequestException("openai", "m", "http://x", 400, null), 1))
+        assertThat(policy.shouldRetry(
+                new LLMAuthException(ProviderExchange.to("openai", "m", "http://x").answered(401, null)), 1))
+                .isFalse();
+        assertThat(policy.shouldRetry(
+                new LLMAuthException(ProviderExchange.to("openai", "m", "http://x").answered(403, null)), 1))
+                .isFalse();
+        assertThat(policy.shouldRetry(
+                new LLMBadRequestException(ProviderExchange.to("openai", "m", "http://x").answered(400, null)), 1))
                 .isFalse();
         assertThat(policy.shouldRetry(new LLMProtocolException("openai", "m", "http://x", "no choices"), 1))
                 .isFalse();
@@ -75,11 +81,14 @@ public class RetryPolicyTest {
         RetryPolicy policy = new RetryPolicy(3, 1L, 10L, new Random(7));
 
         assertThat(policy.shouldRetry(
-                new LLMRateLimitException("openai", "m", "http://x", 429, null, null), 1)).isTrue();
+                new LLMRateLimitException(ProviderExchange.to("openai", "m", "http://x").answered(429, null)), 1))
+                .isTrue();
         assertThat(policy.shouldRetry(
                 new LLMTransportException("openai", "m", "http://x", new java.io.IOException("refused")), 1))
                 .isTrue();
-        assertThat(policy.shouldRetry(new LLMServerException("openai", "m", "http://x", 500, null), 1)).isTrue();
+        assertThat(policy.shouldRetry(
+                new LLMServerException(ProviderExchange.to("openai", "m", "http://x").answered(500, null)), 1))
+                .isTrue();
     }
 
     @Test
@@ -87,8 +96,9 @@ public class RetryPolicyTest {
         // A provider that asks for a long wait is waited for, up to the cap, and then asked again:
         // there is no point at which a retryable failure is given up on.
         RetryPolicy  policy   = new RetryPolicy(RetryPolicy.UNLIMITED, 100L, 5_000L, new Random(7));
-        LLMException longWait = new LLMRateLimitException("openai", "m", "http://x", 429, null,
-                                                          Duration.ofMinutes(10));
+        LLMException longWait = new LLMRateLimitException(ProviderExchange.to("openai", "m", "http://x")
+                                                                          .answered(429, null)
+                                                                          .withRetryAfter(Duration.ofMinutes(10)));
 
         assertThat(policy.shouldRetry(longWait, 1)).isTrue();
         assertThat(policy.delayMillis(1, longWait.getRetryAfter())).isEqualTo(5_000L);
@@ -97,7 +107,8 @@ public class RetryPolicyTest {
     @Test
     public void shouldRetry_neverRunsOutOfAttemptsByDefault() {
         RetryPolicy  policy  = RetryPolicy.fromSystemProperties();
-        LLMException failure = new LLMServerException("openai", "m", "http://x", 503, null);
+        LLMException failure = new LLMServerException(
+                ProviderExchange.to("openai", "m", "http://x").answered(503, null));
 
         assertThat(policy.isUnlimited()).isTrue();
         assertThat(policy.shouldRetry(failure, 1)).isTrue();

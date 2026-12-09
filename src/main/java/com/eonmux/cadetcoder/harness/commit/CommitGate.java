@@ -2,7 +2,9 @@ package com.eonmux.cadetcoder.harness.commit;
 
 import com.eonmux.cadetcoder.harness.budget.Budget;
 import com.eonmux.cadetcoder.harness.certify.Certificate;
+import com.eonmux.cadetcoder.harness.certify.HeldSteps;
 import com.eonmux.cadetcoder.harness.env.Environment;
+import com.eonmux.cadetcoder.harness.env.StepOutcome;
 import com.eonmux.cadetcoder.harness.ledger.Ledger;
 import com.eonmux.cadetcoder.harness.ledger.Transition;
 import com.eonmux.cadetcoder.harness.model.GroundingException;
@@ -14,7 +16,6 @@ import com.eonmux.cadetcoder.harness.plan.Simulation;
 
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 /**
@@ -46,20 +47,48 @@ import java.util.Set;
  */
 public final class CommitGate {
 
-    private final Environment  env;
-    private final Ledger       ledger;
-    private final Budget       budget;
+    /** How far a plan that turns on a rule nothing has exercised is allowed to run. */
+    private enum Reach {
+        /** Stop at the first untested step, as the policy says. */
+        CUT_AT_UNTESTED,
+        /** Run it all: the plan is deliberately an experiment. */
+        IN_FULL
+    }
+
+    /** One request to act: the plan, the evidence offered for it, and how far it may run. */
+    private record Request(WorldModel model, Certificate certificate, List<Object> actions,
+                           Reach reach, String note) {
+    }
+
+    /**
+     * What the gate decided to run of a request, and what it ran on.
+     *
+     * @param state       where the model thinks the world is, or {@code null} for a blind probe
+     * @param simulation  the plan as the model runs it, or {@code null} for a blind probe
+     * @param truncatedAt the first untested step the plan stops at, or {@code null}
+     * @param count       how many of the plan's actions will run
+     */
+    private record Decision(Request request, Object state, Simulation simulation, PlanAudit audit,
+                            Integer truncatedAt, int count) {
+    }
+
+    private final Channel      channel;
     private final CommitPolicy policy;
 
+    /**
+     * @param env    the world to act on
+     * @param ledger where everything that happens is recorded
+     * @param budget what acting is paid from
+     * @param policy what the gate lets through, and on what evidence
+     * @throws IllegalArgumentException if any of them is missing
+     */
     public CommitGate(Environment env, Ledger ledger, Budget budget, CommitPolicy policy) {
         if (env == null || ledger == null || budget == null || policy == null) {
             throw new IllegalArgumentException("a commit gate needs a world, a ledger, a budget and "
                                                + "a policy");
         }
-        this.env    = env;
-        this.ledger = ledger;
-        this.budget = budget;
-        this.policy = policy;
+        this.channel = new Channel(env, ledger, budget);
+        this.policy  = policy;
     }
 
     /** What this policy allows, as the agent is told it. */
@@ -69,8 +98,7 @@ public final class CommitGate {
 
     /** Where the world is: what the ledger last recorded, or what the environment says. */
     public Object observation() {
-        List<Transition> last = ledger.tail(1);
-        return last.isEmpty() ? env.observe() : last.get(0).obsAfter();
+        return channel.observation();
     }
 
     /**
@@ -81,13 +109,15 @@ public final class CommitGate {
      */
     public Object reset(String note) {
         Object           before = observation();
-        Object           after  = env.reset();
-        List<Transition> last   = ledger.tail(1);
+        Object           after  = channel.env().reset();
+        List<Transition> last   = channel.ledger().tail(1);
         int              next   = last.isEmpty() ? 0 : last.get(0).episode() + 1;
-        Transition proposal = Transition.proposal(next, before, Environment.RESET_ACTION, after,
-                                                  Map.of(), Map.of());
-        ledger.append(note == null || note.isEmpty() ? proposal : proposal.annotated(note));
-        budget.countReset();
+        Transition proposal = Transition.proposal(next, before, Environment.RESET_ACTION,
+                                                  StepOutcome.of(after));
+        channel.ledger().append(note == null || note.isEmpty() ? proposal
+                                                               : proposal.annotated(note),
+                                channel.budget().clock().instant());
+        channel.budget().countReset();
         return after;
     }
 
@@ -109,7 +139,7 @@ public final class CommitGate {
      * @return what happened
      */
     public CommitResult probe(List<Object> actions, String note) {
-        return run(null, null, actions, false, note);
+        return run(new Request(null, null, actions, Reach.CUT_AT_UNTESTED, note));
     }
 
     /**
@@ -121,106 +151,130 @@ public final class CommitGate {
      * @return what happened
      */
     public CommitResult commit(WorldModel model, Certificate certificate, List<Object> actions) {
-        return commit(model, certificate, actions, false, null);
+        return commit(model, certificate, actions, null);
     }
 
     /**
-     * Acts on a model, on the evidence that it has survived everything so far.
+     * Acts on a model, on the evidence that it has survived everything so far, stopping where the
+     * policy says at the first step that turns on a rule nothing has exercised.
      *
-     * @param model         the theory the plan was made in
-     * @param certificate   what a replay of the ledger established about it
-     * @param actions       the plan
-     * @param allowUntested whether the plan is deliberately an experiment and may run in full
-     * @param note          a line for whoever reads the ledger later, or {@code null}
+     * @param model       the theory the plan was made in
+     * @param certificate what a replay of the ledger established about it
+     * @param actions     the plan
+     * @param note        a line for whoever reads the ledger later, or {@code null}
      * @return what happened
      */
     public CommitResult commit(WorldModel model, Certificate certificate, List<Object> actions,
-                               boolean allowUntested, String note) {
+                               String note) {
+        requireModel(model);
+        return run(new Request(model, certificate, actions, Reach.CUT_AT_UNTESTED, note));
+    }
+
+    /**
+     * Acts on a model as {@link #commit} does, but runs the whole plan: it is deliberately an
+     * experiment, so a step that turns on an untested rule does not stop it.
+     *
+     * @param model       the theory the plan was made in
+     * @param certificate what a replay of the ledger established about it
+     * @param actions     the plan
+     * @param note        a line for whoever reads the ledger later, or {@code null}
+     * @return what happened
+     */
+    public CommitResult experiment(WorldModel model, Certificate certificate, List<Object> actions,
+                                   String note) {
+        requireModel(model);
+        return run(new Request(model, certificate, actions, Reach.IN_FULL, note));
+    }
+
+    private static void requireModel(WorldModel model) {
         if (model == null) {
             throw new IllegalArgumentException("committing needs a model; use probe to act without "
                                                + "one");
         }
-        return run(model, certificate, actions, allowUntested, note);
     }
 
-    private CommitResult run(WorldModel model, Certificate certificate, List<Object> actions,
-                             boolean allowUntested, String note) {
-        String refusal = Refusals.size(actions, policy);
+    private CommitResult run(Request request) {
+        String refusal = Refusals.size(request.actions(), policy);
+        if (refusal == null) {
+            refusal = request.model() == null
+                      ? Refusals.blind(request.actions(), policy)
+                      : Refusals.certificate(request.model(), request.certificate(),
+                                             channel.ledger(), policy);
+        }
         if (refusal != null) {
             return CommitResult.refused(refusal);
         }
-        refusal = model == null ? Refusals.blind(actions, policy)
-                                : Refusals.certificate(model, certificate, ledger, policy);
+        return request.model() == null ? blind(request) : planned(request);
+    }
+
+    private CommitResult blind(Request request) {
+        String refusal = Refusals.reversibility(channel.env(), request.actions(), policy,
+                                                PlanEvidence.none());
         if (refusal != null) {
             return CommitResult.refused(refusal);
         }
-        return model == null ? blind(actions, note)
-                             : planned(model, certificate, actions, allowUntested, note);
+        return act(new Decision(request, null, null, PlanAudit.nothing(), null,
+                                request.actions().size()));
     }
 
-    private CommitResult blind(List<Object> actions, String note) {
-        String refusal = Refusals.reversibility(env, actions, actions.size(), policy, null, null,
-                                                PlanAudit.nothing());
-        if (refusal != null) {
-            return CommitResult.refused(refusal);
-        }
-        return act(null, null, null, actions, actions.size(), null, PlanAudit.nothing(), null,
-                   note);
-    }
-
-    private CommitResult planned(WorldModel model, Certificate certificate, List<Object> actions,
-                                 boolean allowUntested, String note) {
+    private CommitResult planned(Request request) {
         Object state;
         try {
-            state = model.regroundedOn(observation(), certificate.finalState());
+            state = request.model().regroundedOn(observation(),
+                                                 request.certificate().finalState());
         } catch (GroundingException failure) {
             return CommitResult.refused("this model cannot ground the observation the world is at: "
                                         + failure.getMessage());
         }
-        Simulation simulation = Planner.simulate(model, state, actions);
+        Simulation simulation = Planner.simulate(request.model(), state, request.actions());
         if (!simulation.ok()) {
             return CommitResult.refused("the plan does not simulate: step " + simulation.errorAt()
                                         + ": " + simulation.error());
         }
-        PlanAudit audit       = Planner.audit(simulation, certificate.coverage().hit());
-        Integer   truncatedAt = null;
-        int       count       = actions.size();
-        if (!audit.clean() && !allowUntested) {
-            truncatedAt = audit.firstUntested();
-            count       = policy.untested() == UntestedRule.AFTER ? truncatedAt + 1 : truncatedAt;
-        }
-        String refusal = Refusals.reversibility(env, actions, count, policy, model, certificate,
-                                                audit);
+        Decision decision = decided(request, state, simulation);
+        String   refusal  = Refusals.reversibility(
+                channel.env(), request.actions().subList(0, decision.count()), policy,
+                new PlanEvidence(request.model(), request.certificate(), decision.audit()));
         if (refusal != null) {
             return CommitResult.refused(refusal);
         }
-        if (count == 0) {
-            return CommitResult.nothingRan(truncatedAt, audit, certificate);
+        if (decision.count() == 0) {
+            return CommitResult.nothingRan(decision.truncatedAt(), decision.audit(),
+                                           request.certificate());
         }
-        return act(model, certificate, state, actions, count, truncatedAt, audit, simulation, note);
+        return act(decision);
     }
 
-    private CommitResult act(WorldModel model, Certificate certificate, Object state,
-                             List<Object> actions, int count, Integer truncatedAt, PlanAudit audit,
-                             Simulation simulation, String note) {
-        Execution execution = new Execution(env, ledger, budget, model, state, observation(),
-                                            episode(), note);
-        execution.run(actions, count);
+    /** How much of a plan that simulates will run, given what its steps turn on. */
+    private Decision decided(Request request, Object state, Simulation simulation) {
+        PlanAudit audit = Planner.audit(simulation, request.certificate().coverage().hit());
+        if (audit.clean() || request.reach() == Reach.IN_FULL) {
+            return new Decision(request, state, simulation, audit, null, request.actions().size());
+        }
+        int truncatedAt = audit.firstUntested();
+        int count       = policy.untested() == UntestedRule.AFTER ? truncatedAt + 1 : truncatedAt;
+        return new Decision(request, state, simulation, audit, truncatedAt, count);
+    }
+
+    private CommitResult act(Decision decision) {
+        Request   request   = decision.request();
+        Execution execution = new Execution(channel, request.model(), decision.state(),
+                                            request.note());
+        execution.run(request.actions(), decision.count());
 
         CommitStatus status    = execution.status();
         String       reason    = execution.reason();
         Integer      truncated = null;
-        if (status == CommitStatus.COMPLETED && truncatedAt != null) {
+        if (status == CommitStatus.COMPLETED && decision.truncatedAt() != null) {
             status    = CommitStatus.TRUNCATED_UNTESTED;
-            truncated = truncatedAt;
+            truncated = decision.truncatedAt();
             reason    = "the plan stopped at the first step that exercised an untested rule; look at "
                         + "what happened, then certify and plan again";
         }
-        Certificate after = carried(certificate, status, simulation, execution.indices().size(),
-                                    execution.state());
+        Certificate after = carried(request.certificate(), decision.simulation(), execution);
         return new CommitResult(status, execution.indices(), execution.observation(),
-                                execution.flags(), execution.surprise(), reason, truncated, audit,
-                                after);
+                                execution.flags(), execution.surprise(), reason, truncated,
+                                decision.audit(), after);
     }
 
     /**
@@ -231,24 +285,22 @@ public final class CommitGate {
      * is the case where that would be a lie, so the certificate is left exactly where it was --
      * behind the ledger, and no longer covering its head.</p>
      */
-    private Certificate carried(Certificate certificate, CommitStatus status, Simulation simulation,
-                                int executed, Object state) {
+    private Certificate carried(Certificate certificate, Simulation simulation,
+                                Execution execution) {
         if (certificate == null) {
             return null;
         }
-        if (status == CommitStatus.SURPRISE) {
+        if (execution.status() == CommitStatus.SURPRISE) {
             return certificate;
         }
-        Set<String>         hit   = new LinkedHashSet<>();
-        List<SimulatedStep> steps = simulation.steps();
+        int                 executed = execution.indices().size();
+        Set<String>         hit      = new LinkedHashSet<>();
+        List<SimulatedStep> steps    = simulation.steps();
         for (int at = 0; at < executed && at < steps.size(); at++) {
             hit.addAll(steps.get(at).arms());
         }
-        return certificate.extended(ledger.head(), ledger.size(), executed, hit, state);
-    }
-
-    private int episode() {
-        List<Transition> last = ledger.tail(1);
-        return last.isEmpty() ? 0 : last.get(0).episode();
+        Ledger ledger = channel.ledger();
+        return certificate.extended(ledger.head(), ledger.size(),
+                                    new HeldSteps(executed, hit, execution.state()));
     }
 }

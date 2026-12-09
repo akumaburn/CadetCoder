@@ -1,7 +1,7 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.AiConfig;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.ui.OutputRouter;
 import org.junit.After;
 import org.junit.Before;
@@ -14,7 +14,6 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -51,15 +50,13 @@ public class AlocalServerCanBeOnAnotherMachineTest {
     @Rule
     public TemporaryFolder tempFolder = new TemporaryFolder();
 
-    private String                     originalBaseDir;
+    private TestServices               services;
     private MockedStatic<OutputRouter> routers;
     private OutputRouter               router;
 
     @Before
     public void setUp() throws Exception {
-        originalBaseDir = Configuration.defaultBaseDir;
-        Configuration.defaultBaseDir = tempFolder.getRoot().getAbsolutePath() + "/.cadet";
-        resetConfig();
+        services = TestServices.create(home());
         router = mock(OutputRouter.class);
         when(router.commandPrefix()).thenReturn("/");
         routers = mockStatic(OutputRouter.class);
@@ -67,16 +64,12 @@ public class AlocalServerCanBeOnAnotherMachineTest {
     }
 
     @After
-    public void tearDown() throws Exception {
+    public void tearDown() {
         routers.close();
-        Configuration.defaultBaseDir = originalBaseDir;
-        resetConfig();
     }
 
-    private static void resetConfig() throws Exception {
-        java.lang.reflect.Field instance = ConfigManager.class.getDeclaredField("instance");
-        instance.setAccessible(true);
-        instance.set(null, null);
+    private Path home() {
+        return tempFolder.getRoot().toPath().resolve(".cadet");
     }
 
     /** A server address on this machine that nothing answers, so a listing fails at once. */
@@ -86,12 +79,12 @@ public class AlocalServerCanBeOnAnotherMachineTest {
         }
     }
 
-    private static Configuration.AiConfig ai() {
-        return ConfigManager.getInstance().getConfig().getAi();
+    private AiConfig ai() {
+        return services.settings().getAi();
     }
 
-    private static String savedFile() throws Exception {
-        return Files.readString(Path.of(Configuration.defaultBaseDir, "config.json"));
+    private String savedFile() throws Exception {
+        return Files.readString(home().resolve("config.json"));
     }
 
     @Test
@@ -124,8 +117,10 @@ public class AlocalServerCanBeOnAnotherMachineTest {
 
     @Test
     public void onlyAserverThatDefaultsToThisMachineIsAskedWhereItIs() {
-        assertThat(ServerAddress.asksWhere(ConnectorSupport.connector("local"))).isTrue();
-        assertThat(ServerAddress.asksWhere(ConnectorSupport.connector("openai"))).isFalse();
+        ConnectorSupport support = services.providers().support();
+
+        assertThat(ServerAddress.asksWhere(support.connector("local"))).isTrue();
+        assertThat(ServerAddress.asksWhere(support.connector("openai"))).isFalse();
     }
 
     @Test
@@ -133,7 +128,7 @@ public class AlocalServerCanBeOnAnotherMachineTest {
         String address = anAddressNothingAnswers();
         when(router.getUserInput(anyString())).thenReturn(address, "qwen3-coder");
 
-        int exit = new ModelsCommand().execute(new String[] {"use", "local"});
+        int exit = services.command(ModelsCommand.class).execute(new String[] {"use", "local"});
 
         assertThat(exit).isZero();
         verify(router).getUserInput(contains("Where"));
@@ -147,10 +142,10 @@ public class AlocalServerCanBeOnAnotherMachineTest {
     @Test
     public void enterKeepsTheAddressAlreadyInUse() throws Exception {
         String address = "http://" + anAddressNothingAnswers() + "/v1";
-        ai().getProviderOptions().put("local", new java.util.LinkedHashMap<>(Map.of("baseURL", address)));
+        ai().setProviderOption("local", "baseURL", address);
         when(router.getUserInput(anyString())).thenReturn("", "qwen3-coder");
 
-        int exit = new ModelsCommand().execute(new String[] {"use", "local"});
+        int exit = services.command(ModelsCommand.class).execute(new String[] {"use", "local"});
 
         assertThat(exit).isZero();
         verify(router).getUserInput(contains(address));
@@ -162,7 +157,7 @@ public class AlocalServerCanBeOnAnotherMachineTest {
         String before = ai().getProvider();
         when(router.getUserInput(anyString())).thenReturn("192.168.1.20:99999");
 
-        int exit = new ModelsCommand().execute(new String[] {"use", "local"});
+        int exit = services.command(ModelsCommand.class).execute(new String[] {"use", "local"});
 
         assertThat(exit).isEqualTo(1);
         assertThat(ai().getProvider()).isEqualTo(before);
@@ -172,7 +167,7 @@ public class AlocalServerCanBeOnAnotherMachineTest {
 
     @Test
     public void namingTheModelOnTheCommandLineAsksNothing() {
-        int exit = new ModelsCommand().execute(new String[] {"use", "local", "qwen3-coder"});
+        int exit = services.command(ModelsCommand.class).execute(new String[] {"use", "local", "qwen3-coder"});
 
         assertThat(exit).isZero();
         verify(router, never()).getUserInput(anyString());

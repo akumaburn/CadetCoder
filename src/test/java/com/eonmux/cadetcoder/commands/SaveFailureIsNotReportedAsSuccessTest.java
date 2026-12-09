@@ -1,22 +1,24 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
+import com.eonmux.cadetcoder.config.ConfigStore;
 import com.eonmux.cadetcoder.config.Configuration;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
+import com.eonmux.cadetcoder.ui.ActiveThemes;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
-import org.mockito.MockedStatic;
+
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 /**
  * A setting that never reached disk must not be announced as saved.
  *
- * <p>{@code ConfigManager.saveConfig()} returns whether the write happened, and says so in its own
+ * <p>{@code ConfigStore.saveConfig()} returns whether the write happened, and says so in its own
  * javadoc: "Callers that surface a success message to the user should gate it on this result."
  * Three callers discarded it and printed success unconditionally, so a full disk, a read-only home
  * or a permission change produced "Failed to save configuration: ..." from inside {@code saveConfig}
@@ -30,20 +32,20 @@ import static org.mockito.Mockito.when;
  */
 public class SaveFailureIsNotReportedAsSuccessTest {
 
-    private MockedStatic<ConfigManager> configMock;
-    private Configuration               config;
-    private TestOutputCapture           output;
+    /** The id a model listing from a gateway that routes by conversation would carry. */
+    private static final Supplier<String> SESSION = () -> "session-under-test";
+
+    private Configuration     config;
+    private ConfigStore       store;
+    private TestOutputCapture output;
 
     @Before
     public void setUp() {
         config = new Configuration();
 
-        ConfigManager manager = mock(ConfigManager.class);
-        when(manager.getConfig()).thenReturn(config);
-        when(manager.saveConfig()).thenReturn(false);
-
-        configMock = mockStatic(ConfigManager.class);
-        configMock.when(ConfigManager::getInstance).thenReturn(manager);
+        store = mock(ConfigStore.class);
+        when(store.getConfig()).thenReturn(config);
+        when(store.saveConfig()).thenReturn(false);
 
         output = new TestOutputCapture();
     }
@@ -51,14 +53,19 @@ public class SaveFailureIsNotReportedAsSuccessTest {
     @After
     public void tearDown() {
         output.restore();
-        configMock.close();
     }
 
     @Test
     public void aLogoutThatCannotBeWrittenDoesNotClaimTheKeyIsGone() {
-        config.getAi().getProviderApiKeys().put("openai", "sk-not-really-a-key");
+        config.getAi().saveProviderApiKey("openai", "sk-not-really-a-key");
 
-        int exitCode = new LoginCommand().execute(new String[] {"logout", "openai"});
+        TestServices services = TestServices.create();
+        LoginCommand login    = new LoginCommand(new ProviderSettings(store, SESSION,
+                                                                      services.directory(),
+                                                                      services.completions()),
+                                                 services.clock(), services.copilot());
+
+        int exitCode = login.execute(new String[] {"logout", "openai"});
 
         assertThat(output.getAllOutput())
                 .as("the key is still in config.json, so saying it was removed is a lie")
@@ -73,7 +80,7 @@ public class SaveFailureIsNotReportedAsSuccessTest {
 
     @Test
     public void aThemeThatCannotBeWrittenIsReportedAsAppliedButNotSaved() {
-        new ThemeCommand().execute(new String[] {"set", "dracula", "--save"});
+        new ThemeCommand(store, new ActiveThemes(config.getUi())).execute(new String[] {"set", "dracula", "--save"});
 
         String printed = output.getAllOutput();
         assertThat(printed)

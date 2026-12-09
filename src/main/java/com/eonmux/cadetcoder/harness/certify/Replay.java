@@ -33,21 +33,21 @@ import java.util.List;
 final class Replay {
 
     private final WorldModel             model;
-    private final boolean                strictGrounding;
+    private final Grounding              grounding;
     private final List<TransitionReport> reports = new ArrayList<>();
     private final List<Object>           states  = new ArrayList<>();
 
     private Object  state;
-    private boolean failedHere;
+    private int     failures;
     private int     checked;
     private int     ok;
     private int     mismatched;
     private int     drifted;
     private int     resets;
 
-    Replay(WorldModel model, boolean strictGrounding) {
-        this.model           = model;
-        this.strictGrounding = strictGrounding;
+    Replay(WorldModel model, Grounding grounding) {
+        this.model     = model;
+        this.grounding = grounding;
     }
 
     /**
@@ -70,13 +70,14 @@ final class Replay {
      * happened.</p>
      */
     void take(Transition transition) {
-        failedHere = false;
-        boolean grounding = transition.isReset() && !(model.handlesReset() && state != null);
+        int     failuresBefore = failures;
+        boolean regrounding    = transition.isReset() && !(model.handlesReset() && state != null);
 
-        state = grounding ? reground(transition, null) : stepped(transition);
+        state = regrounding ? reground(transition, null) : stepped(transition);
         states.add(state);
 
-        if (grounding && !failedHere) {
+        boolean failedHere = failures > failuresBefore;
+        if (regrounding && !failedHere) {
             resets++;
             return;
         }
@@ -110,7 +111,7 @@ final class Replay {
     /** What was established, against the ledger as it stood when the replay began. */
     Certificate certificate(String head, int length, long startedNanos) {
         return new Certificate(model.digest(), head, length, checked, ok, mismatched, drifted,
-                               resets, reports, model.coverage(), strictGrounding,
+                               resets, reports, model.coverage(), grounding,
                                (System.nanoTime() - startedNanos) / 1_000_000L, state);
     }
 
@@ -230,7 +231,7 @@ final class Replay {
      */
     private void report(TransitionReport report) {
         if (!report.ok()) {
-            failedHere = true;
+            failures++;
         }
         if (report.groundingDrift() != null) {
             drifted++;

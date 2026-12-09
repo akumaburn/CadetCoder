@@ -32,6 +32,8 @@ import java.util.function.Supplier;
  *
  * <p>If the response still repeats after {@link #REPEATS_BEFORE_STOP} turns, varying the input has
  * not helped and the run stops.</p>
+ *
+ * <p>Not thread-safe: one guard watches one run, whose turns are recorded one at a time.</p>
  */
 public final class IterationProgressGuard {
 
@@ -42,7 +44,7 @@ public final class IterationProgressGuard {
      * Cycle lengths treated as repetition. Period 1 is the same answer twice running; 2 and 3 catch
      * a model alternating between two or three answers, which is the same standstill spread out.
      */
-    static final int[] CYCLE_PERIODS = {1, 2, 3};
+    private static final int[] CYCLE_PERIODS = {1, 2, 3};
 
     /** Consecutive repeating turns tolerated before the run is stopped. */
     static final int REPEATS_BEFORE_STOP = 3;

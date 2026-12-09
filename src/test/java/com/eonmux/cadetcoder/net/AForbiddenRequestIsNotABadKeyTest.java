@@ -4,6 +4,7 @@ import org.junit.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+
 /**
  * What the tool says when a provider answers 403.
  *
@@ -30,9 +31,9 @@ public class AForbiddenRequestIsNotABadKeyTest {
             "{\"error\":{\"message\":\"MODEL_NOT_IN_PLAN: available in Pro and above\"}}";
 
     private static LLMException mapped(int status) {
-        return LLMErrorMapper.fromStatus("commandcode", "claude-haiku-4-5",
-                                         "https://api.commandcode.ai/provider/v1", status, REASON,
-                                         null);
+        return LLMErrorMapper.fromStatus(
+                ProviderExchange.to("commandcode", "claude-haiku-4-5", "https://api.commandcode.ai/provider/v1"),
+                status, REASON, null);
     }
 
     @Test

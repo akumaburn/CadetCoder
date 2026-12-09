@@ -1,6 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Test;
 
 import java.io.InputStream;
@@ -38,15 +38,15 @@ public class AgentPromptContractTest {
 
     /** What the agent would make of one reply. Warnings are not what these tests assert on. */
     private static AgentAction parse(String response) {
-        return AgentActions.from(response, message -> { });
+        return AgentActions.from(response);
     }
 
     private static String commandOf(AgentAction action) {
-        return action.command;
+        return action.command();
     }
 
     private static String[] argsOf(AgentAction action) {
-        return action.args;
+        return action.args();
     }
 
     private List<String> exampleBlocks() throws Exception {
@@ -60,7 +60,7 @@ public class AgentPromptContractTest {
 
     @Test
     public void everyActionExampleInTheAgentPromptParsesIntoADispatchableAction() throws Exception {
-        Set<String> registered = new CommandRegistry().getCommands().keySet();
+        Set<String> registered = TestServices.create().registry().getCommands().keySet();
         List<String> blocks = exampleBlocks();
 
         assertThat(blocks).as("the agent prompt must contain ACTION examples").isNotEmpty();

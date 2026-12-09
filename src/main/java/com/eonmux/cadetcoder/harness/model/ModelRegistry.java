@@ -95,12 +95,9 @@ public final class ModelRegistry {
 
     private ModelRecord entry(String line, int number) {
         try {
-            Object value = Json.parse(line);
-            if (!(value instanceof Map)) {
+            if (!(Json.parse(line) instanceof Map<?, ?> record)) {
                 throw new ModelStoreException("model index line " + number + " is not a record");
             }
-            @SuppressWarnings ("unchecked")
-            Map<String, Object> record = (Map<String, Object>) value;
             return ModelRecord.fromValue(record);
         } catch (IllegalArgumentException e) {
             throw new ModelStoreException("model index line " + number + " is not a record: "
@@ -199,9 +196,11 @@ public final class ModelRegistry {
             }
             return latest;
         }
-        if (records.containsKey(reference)) {
-            return reference;
-        }
+        return records.containsKey(reference) ? reference : byPrefix(reference);
+    }
+
+    /** The one version whose digest starts with a reference. */
+    private String byPrefix(String reference) {
         List<String> matches = new ArrayList<>();
         for (String digest : records.keySet()) {
             if (digest.startsWith(reference)) {
@@ -335,28 +334,34 @@ public final class ModelRegistry {
 
     /** A half-written model source would be a version that hashes to nothing, so nothing is. */
     private void write(Path file, String contents) {
-        Path temporary = null;
+        Path temporary;
         try {
             temporary = Files.createTempFile(root, file.getFileName().toString(), ".writing");
+        } catch (IOException e) {
+            throw new ModelStoreException("cannot write " + file, e);
+        }
+        try {
             Files.writeString(temporary, contents, StandardCharsets.UTF_8);
             Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING,
                        StandardCopyOption.ATOMIC_MOVE);
         } catch (IOException e) {
-            throw new ModelStoreException("cannot write " + file, e);
-        } finally {
-            discard(temporary);
+            throw discarding(temporary, new ModelStoreException("cannot write " + file, e));
         }
     }
 
-    private static void discard(Path temporary) {
-        if (temporary == null) {
-            return;
-        }
+    /**
+     * Removes what a failed write left behind, and hands back the failure to throw.
+     *
+     * <p>A stray file that cannot be removed is attached to the failure rather than thrown in its
+     * place: replacing that answer with a complaint about a stray file would hide the one the
+     * caller needs.</p>
+     */
+    private static ModelStoreException discarding(Path temporary, ModelStoreException failure) {
         try {
             Files.deleteIfExists(temporary);
         } catch (IOException leftBehind) {
-            // The write has either succeeded or already thrown. Replacing that answer with a
-            // complaint about a stray file would hide the one the caller needs.
+            failure.addSuppressed(leftBehind);
         }
+        return failure;
     }
 }

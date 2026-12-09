@@ -1,7 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
-import com.eonmux.cadetcoder.OutputFormatter;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.ui.OutputRouter;
 
 /**
@@ -18,9 +17,11 @@ import com.eonmux.cadetcoder.ui.OutputRouter;
  *
  * <p>The console is the person's view of what the model did, and a model able to clear it could
  * take its own work out of view of the person watching.</p>
+ *
+ * <p>Holds no state, so one instance serves every thread.</p>
  */
 @picocli.CommandLine.Command (name = "clear", description = "Clear the console (the session log is kept)")
-public class ClearCommand implements CommandRegistry.Command {
+public final class ClearCommand implements CommandRegistry.Command {
 
     @Override
     public int execute(String[] args) {

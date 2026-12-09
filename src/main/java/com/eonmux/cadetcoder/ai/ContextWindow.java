@@ -3,23 +3,22 @@ package com.eonmux.cadetcoder.ai;
 import com.eonmux.cadetcoder.ai.catalog.ContextByModelName;
 import com.eonmux.cadetcoder.ai.catalog.ModelCatalog;
 import com.eonmux.cadetcoder.ai.catalog.ModelsDevModel;
-import com.eonmux.cadetcoder.config.Configuration;
-import com.eonmux.cadetcoder.config.ConfigManager;
+import com.eonmux.cadetcoder.config.AiConfig;
 import com.eonmux.cadetcoder.logging.CadetLogger;
 
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * How many tokens the active model can take as input.
  *
- * <p>Distinct from {@code ai.maxTokens}, which is how many it may generate. One field was answering
- * both questions: the backends sent it as {@code max_tokens} while the prompt builders read it as
- * the space available for the prompt. They are unrelated numbers -- a model that accepts 200,000
- * tokens of input and returns 8,000 of output is ordinary -- so tying them together meant the prompt
- * budget was whatever the completion limit happened to be. At the default of 4,096 that left roughly
- * 14,000 characters for an entire prompt.</p>
+ * <p>Distinct from {@code ai.maxTokens}, which is how many it may generate. They are unrelated
+ * numbers -- a model that accepts 200,000 tokens of input and returns 8,000 of output is ordinary --
+ * so one field answering both questions makes the prompt budget whatever the completion limit
+ * happens to be. At the default of 4,096 that leaves roughly 14,000 characters for an entire
+ * prompt.</p>
  *
  * <h2>Where the number comes from</h2>
  *
@@ -38,6 +37,9 @@ import java.util.concurrent.ConcurrentHashMap;
  *   <li>{@link #DEFAULT_TOKENS}, for a local or otherwise uncatalogued endpoint, said out loud
  *       once rather than applied quietly.</li>
  * </ol>
+ *
+ * <p>Thread-safe: the only state it keeps, which windows have been announced, is a concurrent
+ * set. The program builds one for a run, so each window is announced once a run.</p>
  */
 public final class ContextWindow {
 
@@ -63,9 +65,14 @@ public final class ContextWindow {
     private static final CadetLogger LOG = CadetLogger.getLogger(ContextWindow.class);
 
     /** Provider and model pairs whose window has been reported, so it is said once each. */
-    private static final Set<String> ANNOUNCED = ConcurrentHashMap.newKeySet();
+    private final Set<String> announced = ConcurrentHashMap.newKeySet();
 
-    private ContextWindow() {
+    /** What the providers publish about their models. */
+    private final ModelCatalog catalog;
+
+    /** @param catalog what the providers publish about their models */
+    public ContextWindow(ModelCatalog catalog) {
+        this.catalog = Objects.requireNonNull(catalog, "catalog");
     }
 
     /**
@@ -83,45 +90,28 @@ public final class ContextWindow {
     }
 
     /**
+     * @param ai the AI settings, which name the model
      * @return the input budget in tokens; always positive
      */
-    public static int tokens() {
-        return current().tokens();
+    public int tokens(AiConfig ai) {
+        return current(ai).tokens();
     }
 
     /**
+     * @param ai the AI settings, which name the model and any window given by hand
      * @return the input window, and where the figure came from
      */
-    public static Window current() {
-        try {
-            Configuration.AiConfig ai = ConfigManager.getInstance().getConfig().getAi();
-            if (ai == null) {
-                return assumed(null, null);
-            }
-            Integer given = ai.getModelContextTokens().get(keyFor(ai.getProvider(), ai.getModel()));
-            if (given != null && given > 0) {
-                return new Window(given, "set for " + named(ai.getProvider(), ai.getModel())
-                                         + " with models context");
-            }
-            if (ai.getContextTokens() > 0) {
-                return new Window(ai.getContextTokens(), "set by ai.contextTokens");
-            }
-            return resolvedFor(ai.getProvider(), ai.getModel());
-        } catch (RuntimeException e) {
-            // Reading configuration or the catalog must not be able to fail a request.
-            return assumed(null, null);
+    public Window current(AiConfig ai) {
+        Integer given = ai.getModelContextTokens().get(
+                AiConfig.modelWindowKey(ai.getProvider(), ai.getModel()));
+        if (given != null && given > 0) {
+            return new Window(given, "set for " + named(ai.getProvider(), ai.getModel())
+                                     + " with models context");
         }
-    }
-
-    /**
-     * How a window given by hand is filed.
-     *
-     * @param providerId the provider the model is reached through
-     * @param modelId    the model
-     * @return the key in {@code ai.modelContextTokens}
-     */
-    public static String keyFor(String providerId, String modelId) {
-        return providerId + "/" + modelId;
+        if (ai.getContextTokens() > 0) {
+            return new Window(ai.getContextTokens(), "set by ai.contextTokens");
+        }
+        return resolvedFor(ai.getProvider(), ai.getModel());
     }
 
     /**
@@ -134,16 +124,12 @@ public final class ContextWindow {
      * @param modelId    the model
      * @return whether a published figure exists
      */
-    public static boolean isPublished(String providerId, String modelId) {
-        try {
-            if (publishedContext(providerId, modelId) > 0) {
-                return true;
-            }
-            ContextByModelName.Found found = ContextByModelName.search(providerId, modelId);
-            return found != null && found.tokens() > 0;
-        } catch (RuntimeException unreadable) {
-            return false;
+    public boolean isPublished(String providerId, String modelId) {
+        if (publishedContext(providerId, modelId) > 0) {
+            return true;
         }
+        ContextByModelName.Found found = ContextByModelName.search(catalog, providerId, modelId);
+        return found != null && found.tokens() > 0;
     }
 
     /**
@@ -153,7 +139,7 @@ public final class ContextWindow {
      * @param modelId    the model being asked
      * @return the window, and where the figure came from
      */
-    static Window resolvedFor(String providerId, String modelId) {
+    Window resolvedFor(String providerId, String modelId) {
         int published = publishedContext(providerId, modelId);
         if (published > 0) {
             return new Window(published, "published for " + named(providerId, modelId));
@@ -177,14 +163,8 @@ public final class ContextWindow {
      * @param modelId    the model being asked
      * @return the window, or {@code null} when no provider publishes one under that name
      */
-    private static Window publishedUnderTheModelsOwnName(String providerId, String modelId) {
-        ContextByModelName.Found found;
-        try {
-            found = ContextByModelName.search(providerId, modelId);
-        } catch (RuntimeException e) {
-            // Reading the catalog must not be able to fail a request.
-            return null;
-        }
+    private Window publishedUnderTheModelsOwnName(String providerId, String modelId) {
+        ContextByModelName.Found found = ContextByModelName.search(catalog, providerId, modelId);
         if (found == null || found.tokens() <= 0) {
             return null;
         }
@@ -211,10 +191,10 @@ public final class ContextWindow {
      * @param modelId    the model being asked
      * @param found      what the catalog publishes for the model's name
      */
-    private static void announceWhoseWindowItIs(String providerId, String modelId,
+    private void announceWhoseWindowItIs(String providerId, String modelId,
                                                 ContextByModelName.Found found) {
         String pair = named(providerId, modelId);
-        if (!ANNOUNCED.add(pair.toLowerCase(Locale.ROOT))) {
+        if (!announced.add(pair.toLowerCase(Locale.ROOT))) {
             return;
         }
         LOG.info("No context length is published for " + pair + " itself, so the " + found.tokens()
@@ -223,7 +203,7 @@ public final class ContextWindow {
     }
 
     /** The fallback, announced the first time each model reaches it. */
-    private static Window assumed(String providerId, String modelId) {
+    private Window assumed(String providerId, String modelId) {
         announceTheAssumption(providerId, modelId);
         return new Window(DEFAULT_TOKENS,
                           "assumed: no window is published for " + named(providerId, modelId));
@@ -248,19 +228,14 @@ public final class ContextWindow {
      * @param providerId the provider being called
      * @param modelId    the model being asked
      */
-    private static void announceTheAssumption(String providerId, String modelId) {
+    private void announceTheAssumption(String providerId, String modelId) {
         String pair = named(providerId, modelId);
-        if (!ANNOUNCED.add(pair.toLowerCase(Locale.ROOT))) {
+        if (!announced.add(pair.toLowerCase(Locale.ROOT))) {
             return;
         }
         LOG.warn("No published context length is known for " + pair + ", so " + DEFAULT_TOKENS
                  + " tokens is being assumed. Run 'models context <tokens>' with the window this"
                  + " model really has if requests are refused for being too large.");
-    }
-
-    /** Forgets which windows have been reported. Intended for tests. */
-    static void resetForTesting() {
-        ANNOUNCED.clear();
     }
 
     /**
@@ -270,21 +245,17 @@ public final class ContextWindow {
      * @param modelId    the active model id
      * @return the context length in tokens, or {@code 0} when it is not known
      */
-    static int publishedContext(String providerId, String modelId) {
+    int publishedContext(String providerId, String modelId) {
         if (providerId == null || providerId.isBlank() || modelId == null || modelId.isBlank()) {
             return 0;
         }
-        try {
-            ModelsDevModel model = ModelCatalog.getInstance().findServedModel(providerId, modelId);
-            if (model == null || model.getLimit() == null) {
-                return 0;
-            }
-            long context = model.getLimit().getContext();
-            // Catalogued windows already exceed Integer.MAX_VALUE for no model, but clamping keeps
-            // the arithmetic downstream honest rather than wrapping into a negative budget.
-            return context <= 0 ? 0 : (int) Math.min(context, Integer.MAX_VALUE);
-        } catch (RuntimeException e) {
+        ModelsDevModel model = catalog.findServedModel(providerId, modelId);
+        if (model == null || model.getLimit() == null) {
             return 0;
         }
+        long context = model.getLimit().getContext();
+        // Catalogued windows already exceed Integer.MAX_VALUE for no model, but clamping keeps
+        // the arithmetic downstream honest rather than wrapping into a negative budget.
+        return context <= 0 ? 0 : (int) Math.min(context, Integer.MAX_VALUE);
     }
 }

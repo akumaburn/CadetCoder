@@ -1,5 +1,8 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
+import com.eonmux.cadetcoder.config.SecurityConfig;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -49,9 +52,9 @@ public class TheFallbackParsersGuessAndSaySoTest {
     @Test
     public void bothRankBelowTheStructuredStrategies() {
         assertThat(new SemanticParser().getExpectedConfidence())
-                .isLessThan(new JSONSchemaParser().getExpectedConfidence());
+                .isLessThan(new JSONSchemaParser(gate()).getExpectedConfidence());
         assertThat(new FuzzyParser().getExpectedConfidence())
-                .isLessThan(new JSONSchemaParser().getExpectedConfidence());
+                .isLessThan(new JSONSchemaParser(gate()).getExpectedConfidence());
     }
 
     @Test
@@ -121,7 +124,7 @@ public class TheFallbackParsersGuessAndSaySoTest {
     public void anexplanationRunsNothingWhenItReachesTheWholeChain() {
         // The same sentence through the engine, which is where the guarantee actually lives: a turn
         // that only explained something must not come back having searched the project.
-        ParsedResponse response = new ResponseParsingEngine().parseResponse(
+        ParsedResponse response = engineOver(TestServices.create()).parseResponse(
                 "Singletons are generally considered an anti-pattern in modern Java.",
                 "what do you think of singletons");
 
@@ -197,5 +200,13 @@ public class TheFallbackParsersGuessAndSaySoTest {
 
         assertThat(new SemanticParser().getParsingErrorDetails(reply).length())
                 .isLessThan(reply.length());
+    }
+
+    private static ResponseParsingEngine engineOver(TestServices services) {
+        return new ResponseParsingEngine(services.commandNames(), services.services().safeguards(), ManualTicker.standing());
+    }
+
+    private static com.eonmux.cadetcoder.security.SecurityValidator gate() {
+        return new com.eonmux.cadetcoder.security.SecurityValidator(new SecurityConfig());
     }
 }

@@ -3,15 +3,14 @@ package com.eonmux.cadetcoder.config;
 import com.eonmux.cadetcoder.ai.parsing.ParsedAction;
 import com.eonmux.cadetcoder.ai.parsing.ParsingContext;
 import com.eonmux.cadetcoder.ai.parsing.SecurityValidator;
+import com.eonmux.cadetcoder.security.PermissionModes;
+import com.eonmux.cadetcoder.security.Safeguards;
+import com.eonmux.cadetcoder.ui.ConsoleNotices;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.Test;
-import org.mockito.MockedStatic;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * {@code ~/.cadet/config.json} is a file the user edits by hand, so it is an untrusted boundary.
@@ -20,7 +19,7 @@ import static org.mockito.Mockito.when;
  * used to be stored as a Java {@code null}. Nothing downstream expected that: every consumer reads
  * {@code getSecurity().isReadOnlyMode()} or {@code getGit().isEnabled()} directly, so one null
  * section turned into a bare NullPointerException on a path with no recovery. {@code baseDir} was
- * the worst of them -- {@code ConfigManager}'s constructor resolves it before anything else, so
+ * the worst of them -- {@code ConfigStore}'s constructor resolves it before anything else, so
  * {@code {"baseDir": null}} made every single invocation fail, including the {@code cadet config
  * baseDir <value>} that would have repaired it.</p>
  *
@@ -58,11 +57,11 @@ public class HostileConfigTest {
         // Substituting a section must not quietly relax a security setting: these are the shipped
         // values, and a hostile config.json must not be able to reach a different one by writing null.
         assertThat(config.getSecurity().isReadOnlyMode())
-                .isEqualTo(new Configuration.SecurityConfig().isReadOnlyMode());
+                .isEqualTo(new SecurityConfig().isReadOnlyMode());
         assertThat(config.getSecurity().isSandboxMode())
-                .isEqualTo(new Configuration.SecurityConfig().isSandboxMode());
+                .isEqualTo(new SecurityConfig().isSandboxMode());
         assertThat(config.getGit().isEnabled())
-                .isEqualTo(new Configuration.GitConfig().isEnabled());
+                .isEqualTo(new GitConfig().isEnabled());
     }
 
     @Test
@@ -70,15 +69,15 @@ public class HostileConfigTest {
         Configuration config = parse("{\"baseDir\":null}");
 
         assertThat(config.getBaseDir())
-                .as("ConfigManager resolves baseDir before anything else runs, so a null here "
+                .as("ConfigStore resolves baseDir before anything else runs, so a null here "
                     + "failed every command including the one that would fix it")
-                .isEqualTo(Configuration.defaultBaseDir);
+                .isEqualTo(CadetHome.ofUser().toString());
     }
 
     @Test
     public void aBlankBaseDirIsTreatedTheSameAsAMissingOne() throws Exception {
-        assertThat(parse("{\"baseDir\":\"\"}").getBaseDir()).isEqualTo(Configuration.defaultBaseDir);
-        assertThat(parse("{\"baseDir\":\"   \"}").getBaseDir()).isEqualTo(Configuration.defaultBaseDir);
+        assertThat(parse("{\"baseDir\":\"\"}").getBaseDir()).isEqualTo(CadetHome.ofUser().toString());
+        assertThat(parse("{\"baseDir\":\"   \"}").getBaseDir()).isEqualTo(CadetHome.ofUser().toString());
     }
 
     @Test
@@ -91,7 +90,7 @@ public class HostileConfigTest {
     }
 
     /**
-     * The other two paths {@code ConfigManager} resolves before anything can report a problem.
+     * The other two paths {@code ConfigStore} resolves before anything can report a problem.
      *
      * <p>{@code baseDir} was guarded and these were not, although they are read exactly the same
      * way: {@code ensureDirectoriesExist} calls {@code getLogFile().startsWith(".cadet/")} while
@@ -108,10 +107,10 @@ public class HostileConfigTest {
 
         assertThat(config.getLogging().getLogFile())
                 .isNotNull()
-                .isEqualTo(new Configuration.LoggingConfig().getLogFile());
+                .isEqualTo(new LoggingConfig().getLogFile());
         assertThat(config.getIndexing().getIndexLocation())
                 .isNotNull()
-                .isEqualTo(new Configuration.IndexingConfig().getIndexLocation());
+                .isEqualTo(new IndexingConfig().getIndexLocation());
     }
 
     @Test
@@ -120,9 +119,9 @@ public class HostileConfigTest {
                                      + "\"indexing\":{\"indexLocation\":\"\"}}");
 
         assertThat(config.getLogging().getLogFile())
-                .isEqualTo(new Configuration.LoggingConfig().getLogFile());
+                .isEqualTo(new LoggingConfig().getLogFile());
         assertThat(config.getIndexing().getIndexLocation())
-                .isEqualTo(new Configuration.IndexingConfig().getIndexLocation());
+                .isEqualTo(new IndexingConfig().getIndexLocation());
     }
 
     /**
@@ -170,7 +169,7 @@ public class HostileConfigTest {
         assertThat(config.getUi().getVerbosityLevel())
                 .as("above the last level the readers that compare ordinals and the ones that "
                     + "compare for equality stop agreeing")
-                .isBetween(0, Configuration.UiConfig.VERBOSITY.values().length - 1);
+                .isBetween(0, UiConfig.VERBOSITY.values().length - 1);
         assertThat(config.getPerformance().getThreads())
                 .isBetween(1, com.eonmux.cadetcoder.agents.WorkerPool.MAX_CONCURRENCY);
         assertThat(config.getLogging().getMaxLogFiles()).isGreaterThanOrEqualTo(1);
@@ -213,14 +212,14 @@ public class HostileConfigTest {
 
         assertThat(config.getContext().getMaxLinesPerFile()).isZero();
         assertThat(config.getSecurity().getMaxFileContentBytes())
-                .isEqualTo(Configuration.SecurityConfig.DEFAULT_MAX_FILE_CONTENT_MB * 1024L * 1024L);
+                .isEqualTo(SecurityConfig.DEFAULT_MAX_FILE_CONTENT_MB * 1024L * 1024L);
     }
 
     /**
      * Writing the configuration and reading it back must produce the same configuration.
      *
      * <p>A derived getter is a serialized property unless it says otherwise, and a property with no
-     * setter fails deserialization outright. {@code ConfigManager.loadConfig} catches that as an
+     * setter fails deserialization outright. {@code ConfigStore.loadConfig} catches that as an
      * {@code IOException} and quietly substitutes defaults, so the symptom is not an error -- it is
      * every setting the user ever saved reverting on the next run.</p>
      */
@@ -309,7 +308,7 @@ public class HostileConfigTest {
      */
     @Test
     public void aListSettingCannotBeRewrittenThroughTheArrayItHandsOut() {
-        Configuration.SecurityConfig security = new Configuration.SecurityConfig();
+        SecurityConfig security = new SecurityConfig();
         String[] given = {"git"};
         security.setAllowedCommands(given);
 
@@ -330,24 +329,20 @@ public class HostileConfigTest {
     @Test
     public void anActionIsStillScreenedWhenTheFileSaysTheAllowlistIsNull() throws Exception {
         Configuration config = parse("{\"security\":{\"allowedCommands\":null}}");
-        ConfigManager manager = mock(ConfigManager.class);
-        when(manager.getConfig()).thenReturn(config);
+        SecurityConfig security  = config.getSecurity();
+        SecurityValidator            validator = new SecurityValidator(new Safeguards(
+                new com.eonmux.cadetcoder.security.SecurityValidator(security), security,
+                new PermissionModes(security), new ConsoleNotices()));
+        ParsedAction action = new ParsedAction.Builder("bash")
+                .addParameter("command", "ls")
+                .setReasoning("list the directory")
+                .build();
 
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            configMock.when(ConfigManager::getInstance).thenReturn(manager);
-
-            SecurityValidator validator = new SecurityValidator();
-            ParsedAction action = new ParsedAction.Builder("bash")
-                    .addParameter("command", "ls")
-                    .setReasoning("list the directory")
-                    .build();
-
-            assertThatCode(() -> validator.validateAction(
-                    action,
-                    new ParsingContext.Builder("do some work")
-                            .workingDirectory(System.getProperty("user.dir"))
-                            .build()))
-                    .doesNotThrowAnyException();
-        }
+        assertThatCode(() -> validator.validateAction(
+                action,
+                new ParsingContext.Builder("do some work")
+                        .workingDirectory(System.getProperty("user.dir"))
+                        .build()))
+                .doesNotThrowAnyException();
     }
 }

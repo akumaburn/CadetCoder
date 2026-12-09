@@ -7,8 +7,8 @@ package com.eonmux.cadetcoder.ui;
  *
  * <p>The shell renders a result as Markdown, because a model writes its answers in Markdown. A
  * program does not. In {@code git diff} output a line that starts with {@code -} or {@code +} is a
- * removed or an added line, and read as Markdown both became list items behind the same bullet. A
- * shell comment became a heading, and an unmatched fence turned everything after it into code.</p>
+ * removed or an added line, and read as Markdown both become list items behind the same bullet. A
+ * shell comment becomes a heading, and an unmatched fence turns everything after it into code.</p>
  *
  * <p>The text is therefore sent between two marker lines, and {@link MarkdownRenderer} reads
  * nothing between them as Markdown. The shell's own status lines inside the run keep their
@@ -53,14 +53,11 @@ public final class ProgramOutput {
         if (text == null || text.isEmpty()) {
             return;
         }
-        boolean begun = begin();
-        try {
+        try (Block block = open()) {
             UnifiedOutput.print(text);
-            if (begun && !text.endsWith("\n")) {
+            if (block.isMarked() && !text.endsWith("\n")) {
                 UnifiedOutput.println();
             }
-        } finally {
-            end(begun);
         }
     }
 
@@ -71,38 +68,60 @@ public final class ProgramOutput {
      * @see #print(String)
      */
     public static void println(String text) {
-        boolean begun = begin();
-        try {
+        try (Block ignored = open()) {
             UnifiedOutput.println(text);
-        } finally {
-            end(begun);
         }
     }
 
     /**
      * Opens a run of program output that the caller prints line by line.
      *
-     * <p>Pass the result to {@link #end(boolean)} in a {@code finally} block, or the rest of the
-     * result would be shown as program output.</p>
+     * <p>Open it in a {@code try}-with-resources statement, or the rest of the result would be shown
+     * as program output.</p>
      *
-     * @return whether the opening marker was printed
+     * @return the open run, which prints the closing marker when it is closed
      */
-    public static boolean begin() {
+    public static Block open() {
         if (!isSupported()) {
-            return false;
+            return new Block(Block.State.CLOSED);
         }
         UnifiedOutput.println(OPEN);
-        return true;
+        return new Block(Block.State.OPEN);
     }
 
     /**
-     * Closes a run opened by {@link #begin()}.
+     * A run of program output opened by {@link #open()}.
      *
-     * @param begun what {@link #begin()} returned
+     * <p>Closing it prints the closing marker if the opening one was printed. It may be closed early
+     * and closed again; only the first close prints. Belongs to the thread that opened it.</p>
      */
-    public static void end(boolean begun) {
-        if (begun) {
-            UnifiedOutput.println(CLOSE);
+    public static final class Block implements AutoCloseable {
+
+        /** Whether the closing marker is still owed. */
+        private enum State {
+            /** The opening marker was printed and the closing one is still to come. */
+            OPEN,
+            /** Nothing is owed: the block was never marked, or has been closed. */
+            CLOSED
+        }
+
+        private State state;
+
+        private Block(State state) {
+            this.state = state;
+        }
+
+        /** @return whether the opening marker was printed and the closing one is still to come */
+        public boolean isMarked() {
+            return state == State.OPEN;
+        }
+
+        @Override
+        public void close() {
+            if (state == State.OPEN) {
+                state = State.CLOSED;
+                UnifiedOutput.println(CLOSE);
+            }
         }
     }
 

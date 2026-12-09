@@ -1,8 +1,8 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.ui.Glyphs;
-import com.eonmux.cadetcoder.ui.TuiThemeManager;
+import com.eonmux.cadetcoder.ui.TuiThemes;
 
 import dev.tamboui.buffer.Buffer;
 import dev.tamboui.layout.Rect;
@@ -52,26 +52,31 @@ public class TheShellsBarsAndOverlayAreDrawnTest {
         return Buffer.empty(new Rect(0, 0, WIDTH, HEIGHT));
     }
 
+    /** A header over the default settings, in a run that has measured no request yet. */
+    private static ShellHeaderBar header() {
+        return new ShellHeaderBar(Glyphs.ASCII, "CadetCoder v1.0", TestServices.create().shell());
+    }
+
     // --- header bar ---
 
     @Test
     public void theHeaderNamesTheApplication() {
-        ShellHeaderBar header = new ShellHeaderBar(Glyphs.ASCII, "CadetCoder v1.0");
+        ShellHeaderBar header = header();
         Buffer buffer = blank();
 
         header.render(Frame.forTesting(buffer), new Rect(0, 0, WIDTH, 1),
-                      TuiThemeManager.getCurrentTheme(), null);
+                      TuiThemes.getTheme(TuiThemes.DEFAULT_THEME), null);
 
         assertThat(text(buffer)).contains("CadetCoder v1.0");
     }
 
     @Test
     public void theHeaderShowsWhatIsRunningWhenSomethingIs() {
-        ShellHeaderBar header = new ShellHeaderBar(Glyphs.ASCII, "CadetCoder v1.0");
+        ShellHeaderBar header = header();
         Buffer buffer = blank();
 
         header.render(Frame.forTesting(buffer), new Rect(0, 0, WIDTH, 1),
-                      TuiThemeManager.getCurrentTheme(), width -> "/ Thinking");
+                      TuiThemes.getTheme(TuiThemes.DEFAULT_THEME), width -> "/ Thinking");
 
         assertThat(text(buffer)).contains("Thinking");
     }
@@ -80,11 +85,11 @@ public class TheShellsBarsAndOverlayAreDrawnTest {
     public void theHeaderGivesUpItsOwnNameBeforeItOverrunsTheRow() {
         // The running indicator is the half that changes; the application name is on screen in the
         // title bar of every terminal anyone runs this in.
-        ShellHeaderBar header = new ShellHeaderBar(Glyphs.ASCII, "CadetCoder v1.0");
+        ShellHeaderBar header = header();
         Buffer buffer = blank();
 
         header.render(Frame.forTesting(buffer), new Rect(0, 0, 20, 1),
-                      TuiThemeManager.getCurrentTheme(), width -> "/ Thinking");
+                      TuiThemes.getTheme(TuiThemes.DEFAULT_THEME), width -> "/ Thinking");
 
         assertThat(text(buffer)).contains("Thinking");
         assertThat(rowsTouchedBelow(buffer, 1)).isFalse();
@@ -92,11 +97,11 @@ public class TheShellsBarsAndOverlayAreDrawnTest {
 
     @Test
     public void theHeaderDrawsNothingIntoARowThatIsNotThere() {
-        ShellHeaderBar header = new ShellHeaderBar(Glyphs.ASCII, "CadetCoder v1.0");
+        ShellHeaderBar header = header();
         Buffer buffer = blank();
 
         header.render(Frame.forTesting(buffer), new Rect(0, 0, 0, 0),
-                      TuiThemeManager.getCurrentTheme(), null);
+                      TuiThemes.getTheme(TuiThemes.DEFAULT_THEME), null);
 
         assertThat(text(buffer).trim()).isEmpty();
     }
@@ -105,7 +110,7 @@ public class TheShellsBarsAndOverlayAreDrawnTest {
     public void theHeaderKnowsWhichBranchItIsOn() {
         // Read from the working directory, which for this build is a git repository; what is locked
         // is that asking answers rather than raising, whatever the answer turns out to be.
-        ShellHeaderBar header = new ShellHeaderBar(Glyphs.ASCII, "CadetCoder v1.0");
+        ShellHeaderBar header = header();
 
         header.refreshBranch();
 
@@ -120,7 +125,7 @@ public class TheShellsBarsAndOverlayAreDrawnTest {
         Buffer buffer = blank();
 
         status.render(Frame.forTesting(buffer), new Rect(0, 0, WIDTH, 1),
-                      TuiThemeManager.getCurrentTheme(),
+                      TuiThemes.getTheme(TuiThemes.DEFAULT_THEME),
                       new ShellStatusBar.View(null, false, false, null, true, 0, 0));
 
         assertThat(text(buffer).trim()).isNotEmpty();
@@ -155,7 +160,7 @@ public class TheShellsBarsAndOverlayAreDrawnTest {
         Buffer buffer = blank();
 
         status.render(Frame.forTesting(buffer), new Rect(0, 0, WIDTH, 1),
-                      TuiThemeManager.getCurrentTheme(),
+                      TuiThemes.getTheme(TuiThemes.DEFAULT_THEME),
                       new ShellStatusBar.View("+ copied 42 chars", false, false, null, true, 0, 0));
 
         assertThat(text(buffer)).contains("F1 Help");
@@ -168,7 +173,7 @@ public class TheShellsBarsAndOverlayAreDrawnTest {
         Buffer buffer = blank();
 
         status.render(Frame.forTesting(buffer), new Rect(0, 0, WIDTH, 2),
-                      TuiThemeManager.getCurrentTheme(),
+                      TuiThemes.getTheme(TuiThemes.DEFAULT_THEME),
                       new ShellStatusBar.View(null, false, false, null, true, 0, 0));
 
         String[] rows = text(buffer).split("\n");
@@ -184,7 +189,7 @@ public class TheShellsBarsAndOverlayAreDrawnTest {
         Buffer buffer = blank();
 
         status.render(Frame.forTesting(buffer), new Rect(0, 0, WIDTH, 1),
-                      TuiThemeManager.getCurrentTheme(),
+                      TuiThemes.getTheme(TuiThemes.DEFAULT_THEME),
                       new ShellStatusBar.View(null, false, false, null, true, 0, 0));
 
         assertThat(text(buffer).split("\n")[0]).contains("F1 Help");
@@ -196,7 +201,7 @@ public class TheShellsBarsAndOverlayAreDrawnTest {
         Buffer buffer = blank();
 
         status.render(Frame.forTesting(buffer), new Rect(0, 0, WIDTH, 1),
-                      TuiThemeManager.getCurrentTheme(),
+                      TuiThemes.getTheme(TuiThemes.DEFAULT_THEME),
                       new ShellStatusBar.View(null, true, true, null, false, 5, 20));
 
         assertThat(rowsTouchedBelow(buffer, 1)).isFalse();
@@ -208,12 +213,12 @@ public class TheShellsBarsAndOverlayAreDrawnTest {
     public void theHelpOverlayNamesTheKeysItExistsToDocument() {
         // The keys are what the panel has to carry: several of them appear nowhere else at all,
         // and they are what the banner sends the reader here for.
-        ShellHelp help = new ShellHelp(Glyphs.ASCII, new CommandRegistry());
+        ShellHelp help = new ShellHelp(Glyphs.ASCII, TestServices.create().registry());
         Buffer buffer = Buffer.empty(new Rect(0, 0, WIDTH, 60));
         help.open();
 
         help.render(Frame.forTesting(buffer), new Rect(0, 0, WIDTH, 60),
-                    TuiThemeManager.getCurrentTheme());
+                    TuiThemes.getTheme(TuiThemes.DEFAULT_THEME));
 
         String drawn = text(buffer);
         assertThat(drawn).contains("Esc");
@@ -225,49 +230,49 @@ public class TheShellsBarsAndOverlayAreDrawnTest {
     public void aterminalTooSmallForTheOverlayStillGetsOne() {
         // The overlay is how anyone finds out that Esc closes it; refusing to draw at a small size
         // would leave a shell whose modal state has no visible way out.
-        ShellHelp help = new ShellHelp(Glyphs.ASCII, new CommandRegistry());
+        ShellHelp help = new ShellHelp(Glyphs.ASCII, TestServices.create().registry());
         Buffer buffer = blank();
         help.open();
 
         help.render(Frame.forTesting(buffer), new Rect(0, 0, 12, 4),
-                    TuiThemeManager.getCurrentTheme());
+                    TuiThemes.getTheme(TuiThemes.DEFAULT_THEME));
 
         assertThat(text(buffer).trim()).isNotEmpty();
     }
 
     @Test
     public void theOverlayIsNotDrawnWhileItIsClosed() {
-        ShellHelp help = new ShellHelp(Glyphs.ASCII, new CommandRegistry());
+        ShellHelp help = new ShellHelp(Glyphs.ASCII, TestServices.create().registry());
         Buffer buffer = blank();
 
         help.render(Frame.forTesting(buffer), new Rect(0, 0, WIDTH, HEIGHT),
-                    TuiThemeManager.getCurrentTheme());
+                    TuiThemes.getTheme(TuiThemes.DEFAULT_THEME));
 
         assertThat(text(buffer).trim()).isEmpty();
     }
 
     @Test
     public void scrollingTheOverlayChangesWhatIsDrawn() {
-        ShellHelp help = new ShellHelp(Glyphs.ASCII, new CommandRegistry());
+        ShellHelp help = new ShellHelp(Glyphs.ASCII, TestServices.create().registry());
         help.open();
 
         Buffer top = blank();
         help.render(Frame.forTesting(top), new Rect(0, 0, WIDTH, 8),
-                    TuiThemeManager.getCurrentTheme());
+                    TuiThemes.getTheme(TuiThemes.DEFAULT_THEME));
 
         help.onKey(dev.tamboui.tui.event.KeyEvent.ofKey(dev.tamboui.tui.event.KeyCode.PAGE_DOWN), 6);
         Buffer lower = blank();
         help.render(Frame.forTesting(lower), new Rect(0, 0, WIDTH, 8),
-                    TuiThemeManager.getCurrentTheme());
+                    TuiThemes.getTheme(TuiThemes.DEFAULT_THEME));
 
         assertThat(text(lower)).isNotEqualTo(text(top));
     }
 
     @Test
     public void amissingThemeCostsColourRatherThanContent() {
-        ShellHeaderBar header = new ShellHeaderBar(Glyphs.ASCII, "CadetCoder v1.0");
+        ShellHeaderBar header = header();
         ShellStatusBar status = new ShellStatusBar(Glyphs.ASCII);
-        ShellHelp      help   = new ShellHelp(Glyphs.ASCII, new CommandRegistry());
+        ShellHelp      help   = new ShellHelp(Glyphs.ASCII, TestServices.create().registry());
         help.open();
 
         Buffer buffer = blank();

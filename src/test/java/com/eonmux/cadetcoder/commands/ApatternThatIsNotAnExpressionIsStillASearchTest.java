@@ -1,7 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 
 import org.junit.After;
@@ -10,16 +9,12 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import com.eonmux.cadetcoder.test.ProjectFolder;
-import org.mockito.MockedStatic;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * A search pattern that will not compile is searched for as plain text.
@@ -102,16 +97,11 @@ public class ApatternThatIsNotAnExpressionIsStillASearchTest {
      * @return everything the caller would see
      */
     private String search(String pattern) {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            ConfigManager manager = mock(ConfigManager.class);
-            Configuration config  = new Configuration();
-            config.getUi().setColorEnabled(false);
-            when(manager.getConfig()).thenReturn(config);
-            configMock.when(ConfigManager::getInstance).thenReturn(manager);
+        TestServices services = TestServices.create();
+        services.settings().getUi().setColorEnabled(false);
 
-            new GrepCommand().execute(
-                    new String[] {pattern, "-p", projectFolder.getRoot().getAbsolutePath()});
-        }
+        services.command(GrepCommand.class).execute(
+                new String[] {pattern, "-p", projectFolder.getRoot().getAbsolutePath()});
         return output.getAllOutput();
     }
 }

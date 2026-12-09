@@ -4,11 +4,13 @@ package com.eonmux.cadetcoder.util;
  * Registers work to run when the process exits.
  *
  * <p>The JVM refuses a new hook once it has begun to shut down, and it refuses with an
- * {@link IllegalStateException}. A logger that is first used inside another hook, such as the one
- * that saves the session, then failed to start, and the failure escaped into the save. The save
- * was lost, and with it the conversation that a later {@code --continue} restores. When the
+ * {@link IllegalStateException}. A logger first used inside another hook, such as the one that
+ * saves the session, would fail to start and the failure would escape into the save, losing it
+ * and with it the conversation that a later {@code --continue} restores. When the
  * process is already exiting, there is nothing to register for: the caller is already inside the
  * shutdown it wanted to take part in.</p>
+ *
+ * <p>Stateless, and safe to use from any thread.</p>
  */
 public final class ShutdownHooks {
 

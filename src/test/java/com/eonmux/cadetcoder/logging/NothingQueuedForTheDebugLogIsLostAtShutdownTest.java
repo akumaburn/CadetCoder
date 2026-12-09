@@ -1,6 +1,5 @@
 package com.eonmux.cadetcoder.logging;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
 
 import org.junit.After;
@@ -8,17 +7,14 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import org.mockito.MockedStatic;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.Path;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 /**
@@ -58,7 +54,7 @@ public class NothingQueuedForTheDebugLogIsLostAtShutdownTest {
     @Rule
     public TemporaryFolder folder = new TemporaryFolder();
 
-    private MockedStatic<ConfigManager> configManager;
+    private Configuration previousConfiguration;
 
     @Before
     public void setUp() throws Exception {
@@ -68,19 +64,14 @@ public class NothingQueuedForTheDebugLogIsLostAtShutdownTest {
         config.setBaseDir(folder.getRoot().getAbsolutePath());
         config.getLogging().setDebugEnabled(true);
 
-        ConfigManager configured = mock(ConfigManager.class);
-        when(configured.getConfig()).thenReturn(config);
+        previousConfiguration = AdoptedConfiguration.replaceWith(config);
 
-        configManager = mockStatic(ConfigManager.class);
-        configManager.when(ConfigManager::getInstance).thenReturn(configured);
     }
 
     @After
     public void tearDown() throws Exception {
         try {
-            if (configManager != null) {
-                configManager.close();
-            }
+            AdoptedConfiguration.restore(previousConfiguration);
         } finally {
             forgetLogger();
         }
@@ -99,9 +90,9 @@ public class NothingQueuedForTheDebugLogIsLostAtShutdownTest {
     }
 
     private static String written(DebugLogger logger) throws Exception {
-        Field file = DebugLogger.class.getDeclaredField("debugLogFile");
-        file.setAccessible(true);
-        return Files.readString((Path) file.get(logger), StandardCharsets.UTF_8);
+        Field writer = DebugLogger.class.getDeclaredField("writer");
+        writer.setAccessible(true);
+        return Files.readString(((DebugLogWriter) writer.get(logger)).path(), StandardCharsets.UTF_8);
     }
 
     @Test

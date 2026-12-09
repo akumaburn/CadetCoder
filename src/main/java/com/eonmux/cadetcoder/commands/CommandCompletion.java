@@ -82,23 +82,44 @@ public final class CommandCompletion {
      * @return the completion, never {@code null}
      */
     public static CommandCompletion of(String line, Set<String> knownCommands) {
-        if (line == null || knownCommands == null || knownCommands.isEmpty()) {
+        if (knownCommands == null || knownCommands.isEmpty()) {
             return NONE;
         }
-        // No leading slash: the line is a message for the AI, not a command.
-        if (line.isEmpty() || line.charAt(0) != InputRouter.COMMAND_PREFIX) {
+        String typed = typedName(line);
+        if (typed == null) {
             return NONE;
+        }
+        List<String> candidates = candidates(typed, knownCommands);
+        if (candidates.isEmpty()) {
+            return NONE;
+        }
+        String common = longestCommonPrefix(candidates);
+        String suffix = common.length() > typed.length() ? common.substring(typed.length()) : "";
+        return new CommandCompletion(suffix, candidates.size());
+    }
+
+    /**
+     * The command name typed so far, when the line is one whose name is still being typed.
+     *
+     * @param line the whole input line as typed
+     * @return the partial name, or {@code null} when there is nothing to complete
+     */
+    private static String typedName(String line) {
+        // No leading slash: the line is a message for the AI, not a command.
+        if (line == null || line.isEmpty() || line.charAt(0) != InputRouter.COMMAND_PREFIX) {
+            return null;
         }
         // "//" escapes a message that begins with a slash.
         if (line.startsWith("//")) {
-            return NONE;
+            return null;
         }
         String typed = line.substring(1);
         // A space means the name is settled; anything after it is arguments.
-        if (typed.isEmpty() || typed.indexOf(' ') >= 0) {
-            return NONE;
-        }
+        return typed.isEmpty() || typed.indexOf(' ') >= 0 ? null : typed;
+    }
 
+    /** Every known command whose name starts with {@code typed}, ignoring case, in sorted order. */
+    private static List<String> candidates(String typed, Set<String> knownCommands) {
         String       prefix     = typed.toLowerCase(Locale.ROOT);
         List<String> candidates = new ArrayList<>();
         for (String command : knownCommands) {
@@ -106,14 +127,8 @@ public final class CommandCompletion {
                 candidates.add(command);
             }
         }
-        if (candidates.isEmpty()) {
-            return NONE;
-        }
         Collections.sort(candidates);
-
-        String common = longestCommonPrefix(candidates);
-        String suffix = common.length() > typed.length() ? common.substring(typed.length()) : "";
-        return new CommandCompletion(suffix, candidates.size());
+        return candidates;
     }
 
     private static String longestCommonPrefix(List<String> values) {

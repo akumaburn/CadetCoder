@@ -1,8 +1,9 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.AiConfig;
+import com.eonmux.cadetcoder.config.ConfigStore;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.ui.OutputRouter;
 import org.junit.After;
 import org.junit.Before;
@@ -31,28 +32,24 @@ public class LoginCommandTest {
     @Rule
     public TemporaryFolder tempFolder = new TemporaryFolder();
 
+    private ConfigStore       store;
     private LoginCommand      loginCommand;
     private TestOutputCapture outputCapture;
     private String            originalUserHome;
-    private String            originalBaseDir;
 
     @Before
-    public void setUp() throws Exception {
-        loginCommand  = new LoginCommand();
+    public void setUp() {
+        // Process-wide, and outlives this class unless it is put back: surefire runs every test in
+        // one reused fork, so whatever is left here is what the next 90-odd classes see.
+        originalUserHome = System.getProperty("user.home");
+        System.setProperty("user.home", tempFolder.getRoot().getAbsolutePath());
+
+        TestServices services =
+                TestServices.create(tempFolder.getRoot().toPath().resolve(".cadet"));
+        store         = services.services().config();
+        loginCommand  = services.command(LoginCommand.class);
         outputCapture = new TestOutputCapture();
         outputCapture.startCapture();
-
-        // Both are process-wide and both outlive this class unless they are put back: surefire
-        // runs every test in one reused fork, so whatever is left here is what the next 90-odd
-        // classes see.
-        originalUserHome = System.getProperty("user.home");
-        originalBaseDir  = Configuration.defaultBaseDir;
-        System.setProperty("user.home", tempFolder.getRoot().getAbsolutePath());
-        Configuration.defaultBaseDir = tempFolder.getRoot().getAbsolutePath() + "/.cadet";
-
-        java.lang.reflect.Field configInstance = ConfigManager.class.getDeclaredField("instance");
-        configInstance.setAccessible(true);
-        configInstance.set(null, null);
     }
 
     @After
@@ -61,7 +58,6 @@ public class LoginCommandTest {
         if (originalUserHome != null) {
             System.setProperty("user.home", originalUserHome);
         }
-        Configuration.defaultBaseDir = originalBaseDir;
     }
 
     @Test
@@ -106,7 +102,7 @@ public class LoginCommandTest {
         assertThat(out).contains("Authenticate Anthropic");
         assertThat(out).contains("without showing it on screen");
         // No key should have been persisted.
-        assertThat(ConfigManager.getInstance().getConfig().getAi().getProviderApiKeys())
+        assertThat(store.getConfig().getAi().getProviderApiKeys())
                 .doesNotContainKey("anthropic");
     }
 
@@ -127,7 +123,7 @@ public class LoginCommandTest {
         }
 
         verify(router).getSecretInput(contains("anthropic"));
-        assertThat(ConfigManager.getInstance().getConfig().getAi().getProviderApiKeys())
+        assertThat(store.getConfig().getAi().getProviderApiKeys())
                 .containsEntry("anthropic", "test-key-0123456789");
     }
 
@@ -135,7 +131,7 @@ public class LoginCommandTest {
     public void aKeyForTheActiveProviderIsNotFollowedByAnOfferToActivateIt() {
         // The provider is already the one in use, with a model. Asking whether to switch to it put
         // a second question on the line straight after the key, with nothing to decide.
-        Configuration.AiConfig ai = ConfigManager.getInstance().getConfig().getAi();
+        AiConfig ai = store.getConfig().getAi();
         ai.setProvider("anthropic");
         ai.setModel("claude-sonnet-4-5");
         OutputRouter router = mock(OutputRouter.class);
@@ -185,14 +181,14 @@ public class LoginCommandTest {
 
     @Test
     public void logout_removesSavedKey() {
-        Configuration.AiConfig ai = ConfigManager.getInstance().getConfig().getAi();
-        ai.getProviderApiKeys().put("openai", "sk-test-value");
+        AiConfig ai = store.getConfig().getAi();
+        ai.saveProviderApiKey("openai", "sk-test-value");
 
         int exitCode = loginCommand.execute(new String[] {"logout", "openai"});
 
         assertThat(exitCode).isEqualTo(0);
         assertThat(outputCapture.getAllOutput()).contains("Removed saved API key for openai");
-        assertThat(ConfigManager.getInstance().getConfig().getAi().getProviderApiKeys())
+        assertThat(store.getConfig().getAi().getProviderApiKeys())
                 .doesNotContainKey("openai");
     }
 

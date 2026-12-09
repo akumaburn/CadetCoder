@@ -1,6 +1,11 @@
 package com.eonmux.cadetcoder.ui;
 
+import dev.tamboui.style.Color;
 import dev.tamboui.style.Style;
+
+import java.util.List;
+import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * Classifies a line of (ANSI-stripped) shell output into a semantic {@link Kind} and maps it to a
@@ -22,9 +27,18 @@ import dev.tamboui.style.Style;
  */
 public final class OutputLineStyler {
 
-    /** Semantic category of an output line. */
+    /** Semantic category of an output line, and the theme style a line of it is drawn with. */
     public enum Kind {
-        USER, ERROR, WARNING, SUCCESS, INFO, HEADER, SUBHEADER, SYSTEM, CODE, NORMAL,
+        USER(theme -> withBackground(theme.getCommand(), theme.getSurface())),
+        ERROR(theme -> withBackground(theme.getError(), theme.getErrorBg())),
+        WARNING(theme -> withBackground(theme.getWarning(), theme.getWarningBg())),
+        SUCCESS(theme -> withBackground(theme.getSuccess(), theme.getSuccessBg())),
+        INFO(TuiTheme::getInfo),
+        HEADER(theme -> withBackground(theme.getAccent1(), theme.getSurfaceStrong())),
+        SUBHEADER(theme -> withBackground(theme.getAccent2(), theme.getSurface())),
+        SYSTEM(TuiTheme::getDim),
+        CODE(TuiTheme::getString),
+        NORMAL(TuiTheme::getTextNormal),
 
         /**
          * The marker opening one iteration of an agent loop.
@@ -35,7 +49,13 @@ public final class OutputLineStyler {
          * stops and the results worth returning to were buried among them. Its own kind, so it can
          * look like a heading without becoming somewhere to land.</p>
          */
-        ITERATION
+        ITERATION(theme -> withBackground(theme.getAccent2(), theme.getSurfaceStrong()));
+
+        private final Function<TuiTheme, Style> style;
+
+        Kind(Function<TuiTheme, Style> style) {
+            this.style = style;
+        }
     }
 
     /**
@@ -69,6 +89,29 @@ public final class OutputLineStyler {
     private OutputLineStyler() {
     }
 
+    /**
+     * The line shapes, in the order they are tried; the first that matches decides the kind.
+     *
+     * <p>The sub-header and header glyphs do NOT require a space after them, matching the four
+     * status glyphs and matching ShellTranscript.cleanSubheader, which strips a bare marker.
+     * Requiring it meant a sub-header whose text was empty opened a section in the transcript while
+     * rendering as ordinary body text.</p>
+     */
+    private static final List<LineShape> SHAPES = List.of(
+            new LineShape(Kind.ERROR, startsWithAny("[ERR]", "[ERROR]", ERROR_GLYPH)),
+            new LineShape(Kind.WARNING, startsWithAny("[WARN]", WARNING_GLYPH)),
+            new LineShape(Kind.SUCCESS, startsWithAny("[OK]", SUCCESS_GLYPH)),
+            new LineShape(Kind.INFO, startsWithAny(INFO_GLYPH, "[i]")),
+            new LineShape(Kind.USER, startsWithAny("> ")),
+            new LineShape(Kind.SYSTEM, startsWithAny("*** ")),
+            new LineShape(Kind.CODE, startsWithAny("```")),
+            new LineShape(Kind.HEADER, enclosedBy("=== ", " ===")),
+            new LineShape(Kind.HEADER, startsWithAny(HEADER_GLYPH)),
+            new LineShape(Kind.HEADER, OutputLineStyler::isRule),
+            new LineShape(Kind.SUBHEADER, enclosedBy("-- ", " --")),
+            new LineShape(Kind.SUBHEADER, startsWithAny(SUBHEADER_GLYPH)),
+            new LineShape(Kind.ITERATION, startsWithAny(ITERATION_GLYPH, ITERATION_GLYPH_ASCII)));
+
     /** Classify a raw output line. Never returns {@code null}; blank/{@code null} input is NORMAL. */
     public static Kind classify(String line) {
         if (line == null) {
@@ -78,48 +121,10 @@ public final class OutputLineStyler {
         if (t.isEmpty()) {
             return Kind.NORMAL;
         }
-        if (t.startsWith("[ERR]") || t.startsWith("[ERROR]") || t.startsWith(ERROR_GLYPH)) {
-            return Kind.ERROR;
-        }
-        if (t.startsWith("[WARN]") || t.startsWith(WARNING_GLYPH)) {
-            return Kind.WARNING;
-        }
-        if (t.startsWith("[OK]") || t.startsWith(SUCCESS_GLYPH)) {
-            return Kind.SUCCESS;
-        }
-        if (t.startsWith(INFO_GLYPH) || t.startsWith("[i]")) {
-            return Kind.INFO;
-        }
-        if (t.startsWith("> ")) {
-            return Kind.USER;
-        }
-        if (t.startsWith("*** ")) {
-            return Kind.SYSTEM;
-        }
-        if (t.startsWith("```")) {
-            return Kind.CODE;
-        }
-        if (t.startsWith("=== ") && t.endsWith(" ===")) {
-            return Kind.HEADER;
-        }
-        // The space is NOT required, matching the four status glyphs above and matching
-        // ShellTranscript.cleanSubheader, which strips a bare marker. Requiring it here meant a
-        // sub-header whose text was empty opened a section in the transcript while rendering as
-        // ordinary body text.
-        if (t.startsWith(HEADER_GLYPH)) {
-            return Kind.HEADER;
-        }
-        if (isRule(t)) {
-            return Kind.HEADER;
-        }
-        if (t.startsWith("-- ") && t.endsWith(" --")) {
-            return Kind.SUBHEADER;
-        }
-        if (t.startsWith(SUBHEADER_GLYPH)) {
-            return Kind.SUBHEADER;
-        }
-        if (t.startsWith(ITERATION_GLYPH) || t.startsWith(ITERATION_GLYPH_ASCII)) {
-            return Kind.ITERATION;
+        for (LineShape shape : SHAPES) {
+            if (shape.matches().test(t)) {
+                return shape.kind();
+            }
         }
         return Kind.NORMAL;
     }
@@ -139,35 +144,11 @@ public final class OutputLineStyler {
         if (theme == null) {
             return Style.EMPTY;
         }
-        switch (kind) {
-            case USER:
-                return withBackground(theme.getCommand(), theme.getSurface());
-            case ERROR:
-                return withBackground(theme.getError(), theme.getErrorBg());
-            case WARNING:
-                return withBackground(theme.getWarning(), theme.getWarningBg());
-            case SUCCESS:
-                return withBackground(theme.getSuccess(), theme.getSuccessBg());
-            case INFO:
-                return theme.getInfo();
-            case HEADER:
-                return withBackground(theme.getAccent1(), theme.getSurfaceStrong());
-            case SUBHEADER:
-                return withBackground(theme.getAccent2(), theme.getSurface());
-            case ITERATION:
-                return withBackground(theme.getAccent2(), theme.getSurfaceStrong());
-            case SYSTEM:
-                return theme.getDim();
-            case CODE:
-                return theme.getString();
-            case NORMAL:
-            default:
-                return theme.getTextNormal();
-        }
+        return kind.style.apply(theme);
     }
 
     /** A style with a background added; the base style stands when there is no background. */
-    private static Style withBackground(Style base, dev.tamboui.style.Color background) {
+    private static Style withBackground(Style base, Color background) {
         return background == null || base == null ? base : base.bg(background);
     }
 
@@ -188,5 +169,26 @@ public final class OutputLineStyler {
             }
         }
         return true;
+    }
+
+    /** A shape a line of output can take, and the kind of line it makes. */
+    private record LineShape(Kind kind, Predicate<String> matches) {
+    }
+
+    /** Matches a line that opens with any of the given markers. */
+    private static Predicate<String> startsWithAny(String... markers) {
+        return t -> {
+            for (String marker : markers) {
+                if (t.startsWith(marker)) {
+                    return true;
+                }
+            }
+            return false;
+        };
+    }
+
+    /** Matches a line that opens and closes with the given delimiters. */
+    private static Predicate<String> enclosedBy(String opening, String closing) {
+        return t -> t.startsWith(opening) && t.endsWith(closing);
     }
 }

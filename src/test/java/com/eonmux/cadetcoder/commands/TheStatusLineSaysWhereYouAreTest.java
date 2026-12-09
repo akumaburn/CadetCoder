@@ -1,6 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.security.PermissionMode;
+import com.eonmux.cadetcoder.config.PermissionMode;
 import com.eonmux.cadetcoder.ui.Glyphs;
 import org.junit.Test;
 

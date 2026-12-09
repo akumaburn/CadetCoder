@@ -1,7 +1,6 @@
 package com.eonmux.cadetcoder.ui;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.UiConfig;
 
 import org.junit.After;
 import org.junit.Before;
@@ -57,15 +56,17 @@ public class CommandOutputVisibilityTest {
      * from.
      *
      * <p>{@code Boolean.parseBoolean} maps everything that is not "true" to false, so
-     * {@code -Dcadet.showCommandOutput=yes} -- somebody asking for output -- turned output off, and
-     * turned it off over a saved preference that had asked for it. {@code ConfigOverrides.asBoolean}
-     * refuses exactly this input for exactly this reason, and one setting must not mean one thing
-     * typed at the prompt and another handed to the JVM.</p>
+     * {@code -Dcadet.showCommandOutput=yes} -- somebody asking for output -- would turn output off,
+     * and over a saved preference that had asked for it. {@code SettingValues.asBoolean} refuses
+     * exactly this input for exactly this reason, and one setting must not mean one thing typed at
+     * the prompt and another handed to the JVM.</p>
      */
     @Test
     public void anUnrecognisedOverrideDoesNotDecideTheOppositeOfWhatItAsksFor() {
-        Configuration.UiConfig ui = ConfigManager.getInstance().getConfig().getUi();
-        boolean wasShowing = ui.isShowCommandOutput();
+        UiConfig adopted = ConfiguredUi.section();
+        ActiveThemes           themes  = ConfiguredUi.themes();
+        UiConfig ui      = new UiConfig();
+        ConfiguredUi.adopt(ui, themes);
         try {
             ui.setShowCommandOutput(true);
 
@@ -78,7 +79,7 @@ public class CommandOutputVisibilityTest {
                         .isTrue();
             }
         } finally {
-            ui.setShowCommandOutput(wasShowing);
+            ConfiguredUi.adopt(adopted, themes);
         }
     }
 
@@ -93,7 +94,8 @@ public class CommandOutputVisibilityTest {
 
     @Test
     public void theSummaryCarriesOrderCommandArgumentsAndOutcome() {
-        String line = CommandOutputVisibility.summarize(3, "read", "src/Foo.java", true, "a\nb\nc\n");
+        String line = CommandOutputVisibility.summarize(
+                new CommandOutputVisibility.Step(3, "read", "src/Foo.java", true, "a\nb\nc\n"));
 
         assertThat(line)
                 .contains("[3]")
@@ -104,7 +106,8 @@ public class CommandOutputVisibilityTest {
 
     @Test
     public void aFailureIsUnmistakable() {
-        String line = CommandOutputVisibility.summarize(1, "bash", "false", false, "");
+        String line = CommandOutputVisibility.summarize(
+                new CommandOutputVisibility.Step(1, "bash", "false", false, ""));
 
         assertThat(line).contains("FAILED");
     }
@@ -121,7 +124,8 @@ public class CommandOutputVisibilityTest {
 
     @Test
     public void aCommandWithNoArgumentsStillRendersCleanly() {
-        assertThat(CommandOutputVisibility.summarize(1, "todoread", "", true, "x"))
+        assertThat(CommandOutputVisibility.summarize(
+                new CommandOutputVisibility.Step(1, "todoread", "", true, "x")))
                 .contains("[1] todoread")
                 .doesNotContain("  ok  ok");
     }
@@ -133,7 +137,8 @@ public class CommandOutputVisibilityTest {
                 + " src/main/java/com/eonmux/cadetcoder/ui/TuiTheme.java"
                 + " src/main/java/com/eonmux/cadetcoder/ui/Glyphs.java";
 
-        String line = CommandOutputVisibility.summarize(5, "multiread", manyPaths, true, "x\ny");
+        String line = CommandOutputVisibility.summarize(
+                new CommandOutputVisibility.Step(5, "multiread", manyPaths, true, "x\ny"));
 
         // The command the model ran is the record of what it did; a cut one hid the part that
         // differed from the last run. The console wraps a long line, so nothing is gained by it.
@@ -187,7 +192,8 @@ public class CommandOutputVisibilityTest {
 
     @Test
     public void theOutcomeRecordDoesNotRestateACommandAnnouncedTwoLinesAbove() {
-        String line = CommandOutputVisibility.summarizeOutcome(2, true, "a\nb\nc");
+        String line = CommandOutputVisibility.summarizeOutcome(
+                new CommandOutputVisibility.Step(2, "read", "a.txt", true, "a\nb\nc"));
 
         assertThat(line).isEqualTo("[2] ok  (3 lines)");
         assertThat(line).doesNotContain("glob");
@@ -195,6 +201,7 @@ public class CommandOutputVisibilityTest {
 
     @Test
     public void aFailedOutcomeIsStillUnmistakableInTheTerseForm() {
-        assertThat(CommandOutputVisibility.summarizeOutcome(1, false, "")).contains("FAILED");
+        assertThat(CommandOutputVisibility.summarizeOutcome(
+                new CommandOutputVisibility.Step(1, "bash", "false", false, ""))).contains("FAILED");
     }
 }

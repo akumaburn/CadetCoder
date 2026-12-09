@@ -1,8 +1,9 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.ExitCode;
-import com.eonmux.cadetcoder.InterruptSignal;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
+import com.eonmux.cadetcoder.util.ExitCode;
+import com.eonmux.cadetcoder.util.InterruptSignal;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -51,7 +52,7 @@ class ArefusalIsNotAfailureAnywhereTest {
         Path file = Files.writeString(directory.resolve("subject.txt"), "some text\n");
         InterruptSignal.request();
 
-        assertThat(new ExplainCommand().execute(new String[] {file.toString()}))
+        assertThat(TestServices.create().command(ExplainCommand.class).execute(new String[] {file.toString()}))
                 .isEqualTo(ExitCode.INTERRUPTED);
     }
 
@@ -61,7 +62,7 @@ class ArefusalIsNotAfailureAnywhereTest {
         Map<String, Object> context = new HashMap<>();
 
         IterativeCommand.StepResult stopped =
-                new ExplainCommand().executeStep(new String[] {"anything.txt"}, context, null);
+                TestServices.create().command(ExplainCommand.class).executeStep(new String[] {"anything.txt"}, context, null);
 
         assertThat(stopped.isInterrupted()).isTrue();
         assertThat(stopped.isError()).isFalse();
@@ -71,7 +72,7 @@ class ArefusalIsNotAfailureAnywhereTest {
     void anExplanationNobodyStoppedIsNotReportedAsStopped() throws IOException {
         Path file = Files.writeString(directory.resolve("subject.txt"), "some text\n");
 
-        assertThat(new ExplainCommand().execute(new String[] {file.toString()}))
+        assertThat(TestServices.create().command(ExplainCommand.class).execute(new String[] {file.toString()}))
                 .as("whatever became of it, it was not taken back")
                 .isNotEqualTo(ExitCode.INTERRUPTED);
     }

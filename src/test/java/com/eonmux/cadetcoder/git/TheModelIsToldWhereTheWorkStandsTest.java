@@ -1,7 +1,6 @@
 package com.eonmux.cadetcoder.git;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.GitConfig;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 
 import org.eclipse.jgit.api.Git;
@@ -10,16 +9,12 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import org.mockito.MockedStatic;
 
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * What the repository is in the middle of reaches the prompt when it was asked for.
@@ -49,8 +44,8 @@ public class TheModelIsToldWhereTheWorkStandsTest {
         output.restore();
     }
 
-    private Configuration.GitConfig asked(boolean branches, boolean history, int maxHistory) {
-        Configuration.GitConfig config = new Configuration.GitConfig();
+    private GitConfig asked(boolean branches, boolean history, int maxHistory) {
+        GitConfig config = new GitConfig();
         config.setIncludeBranches(branches);
         config.setIncludeCommitHistory(history);
         config.setMaxCommitHistory(maxHistory);
@@ -109,7 +104,7 @@ public class TheModelIsToldWhereTheWorkStandsTest {
     @Test
     public void gitTurnedOffMeansNothingIsReadAtAll() throws Exception {
         try (Git ignored = repositoryWith("the work so far")) {
-            Configuration.GitConfig config = asked(true, true, 10);
+            GitConfig config = asked(true, true, 10);
             config.setEnabled(false);
 
             assertThat(RepositoryContext.render(config, project)).isEmpty();
@@ -152,40 +147,19 @@ public class TheModelIsToldWhereTheWorkStandsTest {
         try (Git ignored = repositoryWith("the work so far")) {
             System.setProperty("user.dir", project.getAbsolutePath());
 
-            ConfigManager manager = mock(ConfigManager.class);
-            Configuration config  = new Configuration();
-            config.setGit(asked(true, true, 5));
-            when(manager.getConfig()).thenReturn(config);
+            assertThat(new RepositoryContext(asked(true, true, 5)).forPrompt())
+                    .as("what render() produces, for the repository this process is in")
+                    .contains(RepositoryContext.HEADING)
+                    .contains("Current branch: ")
+                    .contains("the work so far");
 
-            try (MockedStatic<ConfigManager> configured = mockStatic(ConfigManager.class)) {
-                configured.when(ConfigManager::getInstance).thenReturn(manager);
-
-                assertThat(RepositoryContext.forPrompt())
-                        .as("what render() produces, for the repository this process is in")
-                        .contains(RepositoryContext.HEADING)
-                        .contains("Current branch: ")
-                        .contains("the work so far");
-
-                config.setGit(asked(false, false, 5));
-                assertThat(RepositoryContext.forPrompt())
-                        .as("and nothing at all when neither part was asked for")
-                        .isEmpty();
-            }
+            assertThat(new RepositoryContext(asked(false, false, 5)).forPrompt())
+                    .as("and nothing at all when neither part was asked for")
+                    .isEmpty();
         } finally {
             if (wasWorkingDir != null) {
                 System.setProperty("user.dir", wasWorkingDir);
             }
-        }
-    }
-
-    /** A configuration that cannot be read is a prompt without this, not a failed run. */
-    @Test
-    public void aconfigurationThatCannotBeReadCostsTheBlockRatherThanTheRun() {
-        try (MockedStatic<ConfigManager> configured = mockStatic(ConfigManager.class)) {
-            configured.when(ConfigManager::getInstance)
-                      .thenThrow(new IllegalStateException("no configuration"));
-
-            assertThat(RepositoryContext.forPrompt()).isEmpty();
         }
     }
 }

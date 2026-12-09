@@ -1,7 +1,7 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.ai.PromptBuilder;
-import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.test.ProjectFolder;
 import com.eonmux.cadetcoder.test.StubbedProvider;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
@@ -33,12 +33,15 @@ public class AnEditShowsWhatItCountsAsReadTest {
     public TemporaryFolder project = new ProjectFolder();
 
     private TestOutputCapture output;
-    private int               originalLines;
+    private StubbedProvider   model;
+    private TestServices      services;
+    private EditCommand       edit;
 
     @Before
     public void startWithNothingRead() {
-        ReadBeforeEdit.forgetEverything();
-        originalLines = ConfigManager.getInstance().getConfig().getContext().getMaxLinesPerFile();
+        model    = StubbedProvider.answering("No change is needed.");
+        services = TestServices.answeredBy(model);
+        edit     = services.command(EditCommand.class);
         output = new TestOutputCapture();
         output.startCapture();
     }
@@ -46,8 +49,6 @@ public class AnEditShowsWhatItCountsAsReadTest {
     @After
     public void restore() {
         output.stopCapture();
-        ReadBeforeEdit.forgetEverything();
-        ConfigManager.getInstance().getConfig().getContext().setMaxLinesPerFile(originalLines);
     }
 
     @Test
@@ -56,12 +57,9 @@ public class AnEditShowsWhatItCountsAsReadTest {
         Map<String, Object> context = contextFor("rename the entry point");
         context.put("step", "identify_files");
 
-        try (StubbedProvider model = StubbedProvider.answering("No change is needed.")) {
-            new EditCommand().executeStep(new String[] {"rename the entry point"}, context,
-                                          "Parser.java");
+        edit.executeStep(new String[] {"rename the entry point"}, context, "Parser.java");
 
-            assertThat(model.lastUserPrompt()).contains("class Parser { void parseAll() {} }");
-        }
+        assertThat(model.lastUserPrompt()).contains("class Parser { void parseAll() {} }");
     }
 
     @Test
@@ -70,17 +68,17 @@ public class AnEditShowsWhatItCountsAsReadTest {
 
         runGenerateChangesFor("tidy Parser.java");
 
-        assertThat(asAmodel(() -> ReadBeforeEdit.reasonNotToChange(parser, "edit"))).isNull();
+        assertThat(asAmodel(() -> services.reads().reasonNotToChange(parser, "edit"))).isNull();
     }
 
     @Test
     public void aFileShownInPartDoesNotCountAsRead() throws IOException {
-        ConfigManager.getInstance().getConfig().getContext().setMaxLinesPerFile(2);
+        services.settings().getContext().setMaxLinesPerFile(2);
         Path parser = file("Parser.java", "class Parser {\n  void a() {}\n  void b() {}\n}\n");
 
         runGenerateChangesFor("tidy Parser.java");
 
-        assertThat(asAmodel(() -> ReadBeforeEdit.reasonNotToChange(parser, "edit")))
+        assertThat(asAmodel(() -> services.reads().reasonNotToChange(parser, "edit")))
                 .as("the model saw two of the file's four lines")
                 .isNotNull();
     }
@@ -89,17 +87,15 @@ public class AnEditShowsWhatItCountsAsReadTest {
         Map<String, Object> context = contextFor(request);
         PromptBuilder       builder = (PromptBuilder) context.get("promptBuilder");
         context.put(EditCommand.LOADED_FILES,
-                    new EditCommand().loadContextFiles(request, builder, project.getRoot().toPath()));
+                    edit.loadContextFiles(request, builder, project.getRoot().toPath()));
         context.put("step", "generate_changes");
-        try (StubbedProvider model = StubbedProvider.answering("No change is needed.")) {
-            new EditCommand().executeStep(new String[] {request}, context, null);
-        }
+        edit.executeStep(new String[] {request}, context, null);
     }
 
-    private static Map<String, Object> contextFor(String request) {
+    private Map<String, Object> contextFor(String request) {
         Map<String, Object> context = new HashMap<>();
         context.put("editRequest", request);
-        context.put("promptBuilder", new PromptBuilder("edit", "system", "reminder"));
+        context.put("promptBuilder", new PromptBuilder("edit", "system", "reminder", services.prompts()));
         context.put("fileContent", "SOURCE TREE:\n");
         return context;
     }

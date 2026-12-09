@@ -2,13 +2,14 @@ package com.eonmux.cadetcoder.timers;
 
 import com.eonmux.cadetcoder.agents.WorkerPool;
 import com.eonmux.cadetcoder.agents.WorkerTask;
+import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.testing.TestClock;
 
-import org.junit.After;
-import org.junit.Before;
 import org.junit.Test;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -38,35 +39,25 @@ public class CheckingBackOnSomethingLaterTest {
 
     private static final Duration EVERY_MINUTE = Duration.ofMinutes(1);
 
-    private Instant start;
-
-    @Before
-    public void clearTimers() {
-        TimerRegistry.clearAll();
-        start = Instant.parse("2026-09-13T10:00:00Z");
-    }
-
-    @After
-    public void leaveNothingRunning() {
-        TimerRegistry.clearAll();
-    }
+    private final TimerRegistry timers = new TimerRegistry(TestClock.standing());
+    private final Instant       start  = Instant.parse("2026-09-13T10:00:00Z");
 
     @Test
     public void atimerIsNotOwedBeforeItsIntervalHasPassed() {
-        TimerRegistry.create("check the build", EVERY_MINUTE, AgentTimer.UNLIMITED, start);
+        timers.create("check the build", EVERY_MINUTE, AgentTimer.UNLIMITED, start);
 
-        assertThat(TimerRegistry.takeDue(start.plusSeconds(59))).isEmpty();
-        assertThat(TimerRegistry.takeDue(start.plusSeconds(60))).hasSize(1);
+        assertThat(timers.takeDue(start.plusSeconds(59))).isEmpty();
+        assertThat(timers.takeDue(start.plusSeconds(60))).hasSize(1);
     }
 
     /** The nonce is what tells a third check on a build from a first. */
     @Test
     public void thecountIsHowManyTimesTheThingHasActuallyHappened() {
-        TimerRegistry.create("check the build", EVERY_MINUTE, AgentTimer.UNLIMITED, start);
+        timers.create("check the build", EVERY_MINUTE, AgentTimer.UNLIMITED, start);
 
-        assertThat(TimerRegistry.takeDue(start.plusSeconds(60)).get(0).nonce()).isEqualTo(1);
-        assertThat(TimerRegistry.takeDue(start.plusSeconds(120)).get(0).nonce()).isEqualTo(2);
-        assertThat(TimerRegistry.takeDue(start.plusSeconds(180)).get(0).nonce()).isEqualTo(3);
+        assertThat(timers.takeDue(start.plusSeconds(60)).get(0).nonce()).isEqualTo(1);
+        assertThat(timers.takeDue(start.plusSeconds(120)).get(0).nonce()).isEqualTo(2);
+        assertThat(timers.takeDue(start.plusSeconds(180)).get(0).nonce()).isEqualTo(3);
     }
 
     /**
@@ -75,10 +66,10 @@ public class CheckingBackOnSomethingLaterTest {
      */
     @Test
     public void afiringIsTakenWhenItIsReported() {
-        TimerRegistry.create("check the build", EVERY_MINUTE, AgentTimer.UNLIMITED, start);
+        timers.create("check the build", EVERY_MINUTE, AgentTimer.UNLIMITED, start);
 
-        assertThat(TimerRegistry.takeDue(start.plusSeconds(60))).hasSize(1);
-        assertThat(TimerRegistry.takeDue(start.plusSeconds(60))).isEmpty();
+        assertThat(timers.takeDue(start.plusSeconds(60))).hasSize(1);
+        assertThat(timers.takeDue(start.plusSeconds(60))).isEmpty();
     }
 
     /**
@@ -87,52 +78,52 @@ public class CheckingBackOnSomethingLaterTest {
      */
     @Test
     public void alongCommandDoesNotBankUpTenIdenticalReminders() {
-        TimerRegistry.create("check the build", EVERY_MINUTE, AgentTimer.UNLIMITED, start);
+        timers.create("check the build", EVERY_MINUTE, AgentTimer.UNLIMITED, start);
 
-        List<TimerFiring> owed = TimerRegistry.takeDue(start.plusSeconds(600));
+        List<TimerFiring> owed = timers.takeDue(start.plusSeconds(600));
 
         assertThat(owed).hasSize(1);
         assertThat(owed.get(0).nonce()).isEqualTo(1);
-        assertThat(TimerRegistry.takeDue(start.plusSeconds(601))).isEmpty();
+        assertThat(timers.takeDue(start.plusSeconds(601))).isEmpty();
     }
 
     @Test
     public void alimitedTimerReportsItsLastFiringAndThenStopsExisting() {
-        TimerRegistry.create("check twice", EVERY_MINUTE, 2, start);
+        timers.create("check twice", EVERY_MINUTE, 2, start);
 
-        assertThat(TimerRegistry.takeDue(start.plusSeconds(60))).hasSize(1);
+        assertThat(timers.takeDue(start.plusSeconds(60))).hasSize(1);
 
-        List<TimerFiring> last = TimerRegistry.takeDue(start.plusSeconds(120));
+        List<TimerFiring> last = timers.takeDue(start.plusSeconds(120));
         assertThat(last).hasSize(1);
         assertThat(last.get(0).nonce()).isEqualTo(2);
         assertThat(last.get(0).remaining()).isEqualTo("0");
 
-        assertThat(TimerRegistry.active()).isEmpty();
-        assertThat(TimerRegistry.takeDue(start.plusSeconds(180))).isEmpty();
+        assertThat(timers.active()).isEmpty();
+        assertThat(timers.takeDue(start.plusSeconds(180))).isEmpty();
     }
 
     @Test
     public void cancellingOneLeavesTheOthersRunning() {
-        AgentTimer first = TimerRegistry.create("one", EVERY_MINUTE, AgentTimer.UNLIMITED, start);
-        TimerRegistry.create("two", EVERY_MINUTE, AgentTimer.UNLIMITED, start);
+        AgentTimer first = timers.create("one", EVERY_MINUTE, AgentTimer.UNLIMITED, start);
+        timers.create("two", EVERY_MINUTE, AgentTimer.UNLIMITED, start);
 
-        assertThat(TimerRegistry.cancel(first.id())).isTrue();
-        assertThat(TimerRegistry.cancel(first.id())).isFalse();
-        assertThat(TimerRegistry.active()).hasSize(1);
-        assertThat(TimerRegistry.active().get(0).instruction()).isEqualTo("two");
+        assertThat(timers.cancel(first.id())).isTrue();
+        assertThat(timers.cancel(first.id())).isFalse();
+        assertThat(timers.active()).hasSize(1);
+        assertThat(timers.active().get(0).instruction()).isEqualTo("two");
 
-        assertThat(TimerRegistry.cancelAll()).isEqualTo(1);
-        assertThat(TimerRegistry.active()).isEmpty();
+        assertThat(timers.cancelAll()).isEqualTo(1);
+        assertThat(timers.active()).isEmpty();
     }
 
     /** Every live timer takes a share of every prompt it fires into, so there is a ceiling. */
     @Test
     public void thereIsALimitToHowManyOneRunMayHave() {
         for (int i = 0; i < TimerRegistry.MAX_PER_SCOPE; i++) {
-            TimerRegistry.create("check " + i, EVERY_MINUTE, AgentTimer.UNLIMITED, start);
+            timers.create("check " + i, EVERY_MINUTE, AgentTimer.UNLIMITED, start);
         }
-        assertThatThrownBy(() -> TimerRegistry.create("one too many", EVERY_MINUTE,
-                                                      AgentTimer.UNLIMITED, start))
+        assertThatThrownBy(() -> timers.create("one too many", EVERY_MINUTE,
+                                               AgentTimer.UNLIMITED, start))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("cancel one");
     }
@@ -143,16 +134,16 @@ public class CheckingBackOnSomethingLaterTest {
      */
     @Test
     public void oneAgentsTimersNeverReachAnothersPrompt() throws Exception {
-        TimerRegistry.create("the session's own", EVERY_MINUTE, AgentTimer.UNLIMITED, start);
+        timers.create("the session's own", EVERY_MINUTE, AgentTimer.UNLIMITED, start);
 
         AtomicReference<List<AgentTimer>> seenByWorker = new AtomicReference<>();
         AtomicReference<List<TimerFiring>> owedToWorker = new AtomicReference<>();
         CountDownLatch done = new CountDownLatch(1);
 
-        Thread worker = new Thread(() -> TimerScope.in("Worker 1", () -> {
-            TimerRegistry.create("the worker's own", EVERY_MINUTE, AgentTimer.UNLIMITED, start);
-            seenByWorker.set(TimerRegistry.active());
-            owedToWorker.set(TimerRegistry.takeDue(start.plusSeconds(60)));
+        Thread worker = new Thread(() -> TimerScope.in("Worker 1", timers::forget, () -> {
+            timers.create("the worker's own", EVERY_MINUTE, AgentTimer.UNLIMITED, start);
+            seenByWorker.set(timers.active());
+            owedToWorker.set(timers.takeDue(start.plusSeconds(60)));
             done.countDown();
         }));
         worker.start();
@@ -164,7 +155,7 @@ public class CheckingBackOnSomethingLaterTest {
         assertThat(owedToWorker.get().get(0).instruction()).isEqualTo("the worker's own");
 
         // The session's timer was never taken by the worker, so it is still owed here.
-        List<TimerFiring> owedToSession = TimerRegistry.takeDue(start.plusSeconds(60));
+        List<TimerFiring> owedToSession = timers.takeDue(start.plusSeconds(60));
         assertThat(owedToSession).hasSize(1);
         assertThat(owedToSession.get(0).instruction()).isEqualTo("the session's own");
     }
@@ -181,54 +172,68 @@ public class CheckingBackOnSomethingLaterTest {
     public void thepoolGivesEachWorkerAScopeOfItsOwn() {
         List<String> scopes = Collections.synchronizedList(new ArrayList<>());
 
-        WorkerPool.run(List.of(new WorkerTask(1, "read the log", "briefing"),
-                               new WorkerTask(2, "read the other log", "briefing")),
-                       0, null,
+        new WorkerPool(new Configuration().getPerformance(), timers::forget)
+                .run(List.of(new WorkerTask(1, "read the log", "briefing"),
+                             new WorkerTask(2, "read the other log", "briefing")),
+                     0, null,
                        (task, steps) -> {
                            scopes.add(TimerScope.current());
-                           TimerRegistry.create("check on " + task.task(), EVERY_MINUTE,
-                                                AgentTimer.UNLIMITED, start);
+                           timers.create("check on " + task.task(), EVERY_MINUTE,
+                                         AgentTimer.UNLIMITED, start);
                            return 0;
                        });
 
         assertThat(scopes).containsExactlyInAnyOrder("Worker 1", "Worker 2");
-        assertThat(TimerRegistry.active())
+        assertThat(timers.active())
                 .as("what a worker set is the worker's, not the session's")
                 .isEmpty();
-        assertThat(TimerRegistry.takeDue(start.plusSeconds(60))).isEmpty();
+        assertThat(timers.takeDue(start.plusSeconds(60))).isEmpty();
     }
 
     /** A pooled thread that kept a scope would hand the next worker the last one's timers. */
     @Test
     public void ascopeIsGivenBackWhenTheWorkThatNeededItEnds() {
-        TimerScope.in("Worker 1", () ->
-                TimerRegistry.create("the worker's own", EVERY_MINUTE, AgentTimer.UNLIMITED, start));
+        TimerScope.in("Worker 1", timers::forget, () ->
+                timers.create("the worker's own", EVERY_MINUTE, AgentTimer.UNLIMITED, start));
 
         assertThat(TimerScope.current()).isEqualTo(TimerScope.SESSION);
-        assertThat(TimerRegistry.active()).isEmpty();
+        assertThat(timers.active()).isEmpty();
     }
 
     @Test
     public void thenoticeSaysWhoIsSpeakingAndWhatWasAskedFor() {
-        TimerRegistry.create("check whether the build finished", EVERY_MINUTE,
-                             AgentTimer.UNLIMITED, start);
+        timers.create("check whether the build finished", EVERY_MINUTE,
+                      AgentTimer.UNLIMITED, start);
 
-        String notice = TimerNotice.render(TimerRegistry.takeDue(start.plusSeconds(60)));
+        String notice = TimerNotice.render(timers.takeDue(start.plusSeconds(60)), timers.zone());
 
         assertThat(notice).contains("[timer]");
         assertThat(notice).contains("check whether the build finished");
         assertThat(notice).contains("firing number 1");
         assertThat(notice).contains("every 1m");
         assertThat(notice).contains("timer cancel");
-        assertThat(notice).contains(TimerNotice.at(start.plusSeconds(60)));
+        assertThat(notice).contains(TimerNotice.at(start.plusSeconds(60), timers.zone()));
+    }
+
+    @Test
+    public void theTimeAFiringCameDueIsWrittenInTheZoneGiven() {
+        timers.create("check whether the build finished", EVERY_MINUTE,
+                      AgentTimer.UNLIMITED, start);
+
+        String notice = TimerNotice.render(timers.takeDue(start.plusSeconds(60)),
+                                           ZoneId.of("Asia/Tokyo"));
+
+        assertThat(notice).contains("fired at " + TimerNotice.at(start.plusSeconds(60),
+                                                                ZoneId.of("Asia/Tokyo")))
+                          .contains("+09:00");
     }
 
     /** Nothing due has to be nothing at all: an empty notice must not disturb a cached prefix. */
     @Test
     public void nothingDueAddsNothingToThePrompt() {
-        assertThat(TimerNotice.render(List.of())).isEmpty();
-        assertThat(TimerNotice.render(null)).isEmpty();
-        assertThat(TimerNotice.dueNow()).isEmpty();
+        assertThat(TimerNotice.render(List.of(), timers.zone())).isEmpty();
+        assertThat(TimerNotice.render(null, timers.zone())).isEmpty();
+        assertThat(TimerNotice.render(timers.takeDue(), timers.zone())).isEmpty();
     }
 
     /**
@@ -238,15 +243,19 @@ public class CheckingBackOnSomethingLaterTest {
      */
     @Test
     public void atimerThatCouldNotBeActedOnIsRefusedWhereItIsBuilt() {
-        assertThatThrownBy(() -> AgentTimer.starting("t1", "  ", EVERY_MINUTE, 0, start))
+        assertThatThrownBy(() -> AgentTimer.starting(
+                "t1", new AgentTimer.Reminder("  ", EVERY_MINUTE, 0), start))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("reminding");
-        assertThatThrownBy(() -> AgentTimer.starting(" ", "check", EVERY_MINUTE, 0, start))
+        assertThatThrownBy(() -> AgentTimer.starting(
+                " ", new AgentTimer.Reminder("check", EVERY_MINUTE, 0), start))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("cancelled by");
-        assertThatThrownBy(() -> AgentTimer.starting("t1", "check", Duration.ZERO, 0, start))
+        assertThatThrownBy(() -> AgentTimer.starting(
+                "t1", new AgentTimer.Reminder("check", Duration.ZERO, 0), start))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> AgentTimer.starting("t1", "check", EVERY_MINUTE, -1, start))
+        assertThatThrownBy(() -> AgentTimer.starting(
+                "t1", new AgentTimer.Reminder("check", EVERY_MINUTE, -1), start))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new AgentTimer("t1", "check", EVERY_MINUTE, 0, 0, null, start))
                 .isInstanceOf(IllegalArgumentException.class);
@@ -266,31 +275,31 @@ public class CheckingBackOnSomethingLaterTest {
     /** Surrounding space in an instruction is not part of it, and would be quoted back as if it were. */
     @Test
     public void aninstructionIsKeptAsItWouldBeRead() {
-        AgentTimer set = TimerRegistry.create("  check the build  ", EVERY_MINUTE,
-                                              AgentTimer.UNLIMITED, start);
+        AgentTimer set = timers.create("  check the build  ", EVERY_MINUTE,
+                                       AgentTimer.UNLIMITED, start);
         assertThat(set.instruction()).isEqualTo("check the build");
     }
 
     /** Cancelling by a name that is not a timer's must not quietly cancel something else. */
     @Test
     public void cancellingNothingIsNotCancellingSomething() {
-        TimerRegistry.create("check the build", EVERY_MINUTE, AgentTimer.UNLIMITED, start);
+        timers.create("check the build", EVERY_MINUTE, AgentTimer.UNLIMITED, start);
 
-        assertThat(TimerRegistry.cancel(null)).isFalse();
-        assertThat(TimerRegistry.cancel("  ")).isFalse();
-        assertThat(TimerRegistry.cancel("T999")).isFalse();
-        assertThat(TimerRegistry.active()).hasSize(1);
+        assertThat(timers.cancel(null)).isFalse();
+        assertThat(timers.cancel("  ")).isFalse();
+        assertThat(timers.cancel("T999")).isFalse();
+        assertThat(timers.active()).hasSize(1);
     }
 
     @Test
     public void whenTheNextOneIsOwedIsKnownWithoutTakingIt() {
-        assertThat(TimerRegistry.nextDueAt()).isEmpty();
+        assertThat(timers.nextDueAt()).isEmpty();
 
-        TimerRegistry.create("later", Duration.ofMinutes(5), AgentTimer.UNLIMITED, start);
-        TimerRegistry.create("sooner", EVERY_MINUTE, AgentTimer.UNLIMITED, start);
+        timers.create("later", Duration.ofMinutes(5), AgentTimer.UNLIMITED, start);
+        timers.create("sooner", EVERY_MINUTE, AgentTimer.UNLIMITED, start);
 
-        assertThat(TimerRegistry.nextDueAt()).contains(start.plusSeconds(60));
-        assertThat(TimerRegistry.takeDue(start.plusSeconds(60))).hasSize(1);
+        assertThat(timers.nextDueAt()).contains(start.plusSeconds(60));
+        assertThat(timers.takeDue(start.plusSeconds(60))).hasSize(1);
     }
 
     /**
@@ -304,15 +313,15 @@ public class CheckingBackOnSomethingLaterTest {
      */
     @Test
     public void whatAWorkerLeftBehindIsNotHandedToTheNextWorkerOfThatName() {
-        TimerScope.in("Worker 1", () ->
-                TimerRegistry.create("check the first run's build", EVERY_MINUTE,
-                                     AgentTimer.UNLIMITED, start));
+        TimerScope.in("Worker 1", timers::forget, () ->
+                timers.create("check the first run's build", EVERY_MINUTE,
+                              AgentTimer.UNLIMITED, start));
 
         List<AgentTimer>  inheritedTimers  = new ArrayList<>();
         List<TimerFiring> inheritedFirings = new ArrayList<>();
-        TimerScope.in("Worker 1", () -> {
-            inheritedTimers.addAll(TimerRegistry.active());
-            inheritedFirings.addAll(TimerRegistry.takeDue(start.plusSeconds(60)));
+        TimerScope.in("Worker 1", timers::forget, () -> {
+            inheritedTimers.addAll(timers.active());
+            inheritedFirings.addAll(timers.takeDue(start.plusSeconds(60)));
         });
 
         assertThat(inheritedTimers).isEmpty();
@@ -322,15 +331,15 @@ public class CheckingBackOnSomethingLaterTest {
     /** The session is what everything the person drives shares, so it is never what is discarded. */
     @Test
     public void aworkerEndingDoesNotTakeTheSessionsOwnTimersWithIt() {
-        TimerRegistry.create("the session's own", EVERY_MINUTE, AgentTimer.UNLIMITED, start);
+        timers.create("the session's own", EVERY_MINUTE, AgentTimer.UNLIMITED, start);
 
-        TimerScope.in("Worker 1", () ->
-                TimerRegistry.create("the worker's own", EVERY_MINUTE, AgentTimer.UNLIMITED, start));
-        TimerScope.in(TimerScope.SESSION, () -> { });
-        TimerScope.in("", () -> { });
+        TimerScope.in("Worker 1", timers::forget, () ->
+                timers.create("the worker's own", EVERY_MINUTE, AgentTimer.UNLIMITED, start));
+        TimerScope.in(TimerScope.SESSION, timers::forget, () -> { });
+        TimerScope.in("", timers::forget, () -> { });
 
-        assertThat(TimerRegistry.active()).hasSize(1);
-        assertThat(TimerRegistry.active().get(0).instruction()).isEqualTo("the session's own");
+        assertThat(timers.active()).hasSize(1);
+        assertThat(timers.active().get(0).instruction()).isEqualTo("the session's own");
     }
 
     /**
@@ -342,10 +351,10 @@ public class CheckingBackOnSomethingLaterTest {
     @Test
     public void enteringAscopeFromInsideItselfDoesNotEndIt() {
         List<AgentTimer> stillThere = new ArrayList<>();
-        TimerScope.in("Worker 1", () -> {
-            TimerRegistry.create("check the build", EVERY_MINUTE, AgentTimer.UNLIMITED, start);
-            TimerScope.in("Worker 1", () -> { });
-            stillThere.addAll(TimerRegistry.active());
+        TimerScope.in("Worker 1", timers::forget, () -> {
+            timers.create("check the build", EVERY_MINUTE, AgentTimer.UNLIMITED, start);
+            TimerScope.in("Worker 1", timers::forget, () -> { });
+            stillThere.addAll(timers.active());
         });
 
         assertThat(stillThere).hasSize(1);

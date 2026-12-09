@@ -1,7 +1,7 @@
 package com.eonmux.cadetcoder.commands;
 
 import com.eonmux.cadetcoder.test.TestOutputCapture;
-import com.eonmux.cadetcoder.ui.InputHandler;
+import com.eonmux.cadetcoder.ui.InteractiveSurface;
 import org.junit.*;
 
 import java.lang.reflect.Method;
@@ -38,8 +38,8 @@ public class InteractiveShellTest {
         Class<?> shellClass = InteractiveShell.class;
 
         // The immediate-mode shell is a plain class (it no longer extends a TUI
-        // application base class); it implements InputHandler.
-        assertThat(InputHandler.class.isAssignableFrom(shellClass)).isTrue();
+        // application base class); it implements InteractiveSurface.
+        assertThat(InteractiveSurface.class.isAssignableFrom(shellClass)).isTrue();
         assertThat(shellClass.getSuperclass()).isEqualTo(Object.class);
     }
 
@@ -55,18 +55,17 @@ public class InteractiveShellTest {
 
         // Verify key methods exist (kept stable across the Jexer -> TamboUI migration)
         assertThat(methodNames).contains("appendOutputDirect");
-        assertThat(methodNames).contains("stripAnsiCodes");
         assertThat(methodNames).contains("runShell");
         assertThat(methodNames).contains("requestQuit");
         assertThat(methodNames).contains("requestInterrupt");
     }
 
     @Test
-    public void testInteractiveShell_ImplementsInputHandler() {
+    public void testInteractiveShell_ImplementsInteractiveSurface() {
         Class<?> shellClass = InteractiveShell.class;
 
-        // Verify the class declares the InputHandler interface
-        assertThat(Arrays.asList(shellClass.getInterfaces())).contains(InputHandler.class);
+        // Verify the class declares the InteractiveSurface interface
+        assertThat(Arrays.asList(shellClass.getInterfaces())).contains(InteractiveSurface.class);
     }
 
     @Test

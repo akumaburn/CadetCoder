@@ -1,7 +1,7 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
-import com.eonmux.cadetcoder.CommandRegistry;
-import com.eonmux.cadetcoder.commands.CommandAliases;
+import com.eonmux.cadetcoder.commands.CommandRegistry;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Test;
 
 import java.util.Set;
@@ -59,7 +59,7 @@ public class AsynonymSurvivesTheCheckThatItIsAcommandTest {
     @Test
     public void anActionWrittenWithAsynonymIsAcceptedAndDispatched() {
         ParsingContext context = new ParsingContext.Builder("do the work")
-                .setAvailableCommands(new CommandRegistry().getCommands().keySet())
+                .setAvailableCommands(TestServices.create().registry().getCommands().keySet())
                 .build();
 
         ParsedResponse response = new ActionBlockParser().parse(
@@ -79,7 +79,7 @@ public class AsynonymSurvivesTheCheckThatItIsAcommandTest {
     @Test
     public void everyAliasPassesTheScreen() {
         ParsingContext context = new ParsingContext.Builder("do the work")
-                .setAvailableCommands(new CommandRegistry().getCommands().keySet())
+                .setAvailableCommands(TestServices.create().registry().getCommands().keySet())
                 .build();
 
         for (String alias : CommandAliases.aliases()) {

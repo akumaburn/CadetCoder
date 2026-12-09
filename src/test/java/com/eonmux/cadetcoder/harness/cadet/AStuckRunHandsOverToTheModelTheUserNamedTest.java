@@ -1,15 +1,18 @@
 package com.eonmux.cadetcoder.harness.cadet;
 
-import com.eonmux.cadetcoder.ai.AIManager;
+import com.eonmux.cadetcoder.config.AiConfig;
 import com.eonmux.cadetcoder.harness.loop.Reasoner;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.test.UnreachableModel;
+import com.eonmux.cadetcoder.testing.TestServices;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
 
 /**
  * A run that stops getting anywhere has to be able to hand over to something stronger.
@@ -35,17 +38,35 @@ class AStuckRunHandsOverToTheModelTheUserNamedTest {
 
     private final List<String> reported = new ArrayList<>();
 
-    /** A configuration naming a provider, the model in use, and whatever to escalate to. */
-    private static Configuration.AiConfig ai(String provider, String model, String escalateTo) {
-        Configuration.AiConfig ai = new Configuration.AiConfig();
+    /** Where the services, and the stronger model's client, keep what they cache. */
+    @TempDir
+    Path baseDir;
+
+    /** The services whose settings name the models, and whose connectors reach them. */
+    private TestServices services;
+
+    @BeforeEach
+    void openTheServices() {
+        services = TestServices.create(baseDir);
+        // The chain names the model in use by asking which one answers; nothing here is asked
+        // anything, so no model server on the test machine should be probed to find out.
+        UnreachableModel.configure(services.settings());
+    }
+
+    /**
+     * The services' configuration, naming a provider, the model in use, and whatever to escalate
+     * to: the stronger model is reached through the same connectors the services built from it.
+     */
+    private AiConfig ai(String provider, String model, String escalateTo) {
+        AiConfig ai = services.settings().getAi();
         ai.setProvider(provider);
         ai.setModel(model);
         ai.setEscalateTo(escalateTo);
         return ai;
     }
 
-    private List<Reasoner> chainFor(Configuration.AiConfig ai) {
-        return Reasoners.from(ai, mock(AIManager.class), reported::add);
+    private List<Reasoner> chainFor(AiConfig ai) {
+        return Reasoners.from(ai, services.completions(), reported::add);
     }
 
     @Test
@@ -96,7 +117,7 @@ class AStuckRunHandsOverToTheModelTheUserNamedTest {
 
     @Test
     void aRunWithNoConfigurationAtAllStillHasSomebodyToThinkWith() {
-        assertThat(Reasoners.from(null, mock(AIManager.class), reported::add)).hasSize(1);
+        assertThat(chainFor(null)).hasSize(1);
         assertThat(reported).isEmpty();
     }
 }

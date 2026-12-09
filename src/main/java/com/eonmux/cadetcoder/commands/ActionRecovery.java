@@ -1,5 +1,8 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.ai.parsing.AIAction;
+import com.eonmux.cadetcoder.util.ProjectTreeWalk;
+
 import java.util.Map;
 
 /**
@@ -14,11 +17,7 @@ import java.util.Map;
  * pattern, a file the process may not read -- has no answer that can be inferred from the failure,
  * and inventing one produces an action the user never asked for.</p>
  *
- * <h2>What used to be here</h2>
- *
- * <p>A recovery arm per error kind and per command, of which all but two returned {@code null}
- * unconditionally. The scaffolding read as though permission errors and malformed greps were
- * handled; nothing handled them, and a reader had to follow four calls to find that out.</p>
+ * <p>Not thread-safe: it belongs to one conversation, whose actions run one at a time.</p>
  */
 final class ActionRecovery {
 
@@ -30,11 +29,13 @@ final class ActionRecovery {
     private final FilenameSimilarity    names;
 
     /**
-     * @param log where to record what was mended and what was not
+     * @param log      where to record what was mended and what was not
+     * @param treeWalk what a search of the project for a misnamed file skips
+     * @param found    what earlier searches of the run found, which this one adds to
      */
-    ActionRecovery(LoggingCommandSupport log) {
+    ActionRecovery(LoggingCommandSupport log, ProjectTreeWalk treeWalk, FileSearchMemory found) {
         this.log   = log;
-        this.files = new ProjectFileSearch(log);
+        this.files = new ProjectFileSearch(log, treeWalk, found);
         this.names = new FilenameSimilarity(log);
     }
 
@@ -46,7 +47,7 @@ final class ActionRecovery {
      * @param errorDetails what specifically went wrong
      * @return {@code true} when {@link #mended} is worth calling
      */
-    static boolean isMendable(ChatCommand.AIAction action, String errorType, String errorDetails) {
+    static boolean isMendable(AIAction action, String errorType, String errorDetails) {
         if (action == null || errorType == null) {
             return false;
         }
@@ -64,20 +65,15 @@ final class ActionRecovery {
      * @param context      the conversation, which knows what files it has already found
      * @return the corrected action, or {@code null} when nothing here can correct it
      */
-    ChatCommand.AIAction mended(ChatCommand.AIAction action, String errorType, String errorDetails,
+    AIAction mended(AIAction action, String errorType, String errorDetails,
                                 ChatContext context) {
         if (!isMendable(action, errorType, errorDetails)) {
             return null;
         }
-        try {
-            if (ActionOutcome.FILE_NOT_FOUND.equals(errorType)) {
-                return fileFoundElsewhere(action, context);
-            }
-            return writeWithEmptyContent(action, errorDetails);
-        } catch (Exception e) {
-            log.logWarning("Error Recovery", "Failed to recover from error: " + e.getMessage());
-            return null;
+        if (ActionOutcome.FILE_NOT_FOUND.equals(errorType)) {
+            return fileFoundElsewhere(action, context);
         }
+        return writeWithEmptyContent(action, errorDetails);
     }
 
     /**
@@ -86,34 +82,41 @@ final class ActionRecovery {
      * <p>What this conversation has already found comes first: a path proved to exist a moment ago
      * beats one the project structure suggests. The walk is the fallback.</p>
      */
-    private ChatCommand.AIAction fileFoundElsewhere(ChatCommand.AIAction action, ChatContext context) {
-        if (action.arguments == null || action.arguments.length == 0) {
-            return null;
-        }
-        String filePath = action.arguments[0];
-        if (filePath == null || filePath.isEmpty()) {
-            return null;
-        }
-        String fileName = names.baseFilename(filePath);
+    private AIAction fileFoundElsewhere(AIAction action, ChatContext context) {
+        String filePath = firstArgument(action);
+        String fileName = filePath == null ? null : names.baseFilename(filePath);
         if (fileName == null || fileName.isEmpty()) {
             return null;
         }
-
-        Map<String, String> foundFiles = context.getFoundFiles();
-        if (foundFiles != null) {
-            for (Map.Entry<String, String> entry : foundFiles.entrySet()) {
-                if (names.areSimilar(fileName, entry.getKey())) {
-                    log.logDebug("Error Recovery",
-                            "Found similar file: " + entry.getValue() + " for " + filePath);
-                    return pointedAt(action, entry.getValue());
-                }
-            }
+        String similar = similarFoundFile(fileName, context.getFoundFiles());
+        if (similar != null) {
+            log.logDebug("Error Recovery", "Found similar file: " + similar + " for " + filePath);
+            return pointedAt(action, similar);
         }
-
         String found = files.locate(fileName);
         if (found != null && !found.isEmpty()) {
             log.logDebug("Error Recovery", "Found file by searching: " + found + " for " + filePath);
             return pointedAt(action, found);
+        }
+        return null;
+    }
+
+    /** The action's first argument, or {@code null} when it has none worth reading as a path. */
+    private static String firstArgument(AIAction action) {
+        String[] arguments = action.arguments();
+        if (arguments.length == 0) {
+            return null;
+        }
+        String first = arguments[0];
+        return first == null || first.isEmpty() ? null : first;
+    }
+
+    /** Where this conversation found a file whose name is like {@code fileName}, if it did. */
+    private String similarFoundFile(String fileName, Map<String, String> foundFiles) {
+        for (Map.Entry<String, String> entry : foundFiles.entrySet()) {
+            if (names.areSimilar(fileName, entry.getKey())) {
+                return entry.getValue();
+            }
         }
         return null;
     }
@@ -124,24 +127,25 @@ final class ActionRecovery {
      * <p>Only for {@code write}, and only when the failure named {@code write}: a validation failure
      * reported for one command must not rewrite another.</p>
      */
-    private static ChatCommand.AIAction writeWithEmptyContent(ChatCommand.AIAction action,
+    private static AIAction writeWithEmptyContent(AIAction action,
                                                               String errorDetails) {
-        if (action.command == null
-            || !action.command.equals(errorDetails.substring(INVALID_ARGUMENTS.length()))
-            || !"write".equals(action.command)
-            || action.arguments == null || action.arguments.length != 1) {
+        String   command   = action.command();
+        String[] arguments = action.arguments();
+        if (command == null
+            || !command.equals(errorDetails.substring(INVALID_ARGUMENTS.length()))
+            || !"write".equals(command)
+            || arguments.length != 1) {
             return null;
         }
-        return new ChatCommand.AIAction(action.command,
-                                        new String[] {action.arguments[0], ""},
-                                        action.explanation + " (fixed args)");
+        return new AIAction(command, new String[] {arguments[0], ""},
+                                        action.explanation() + " (fixed args)");
     }
 
     /** The same action, aimed at a different file. */
-    private static ChatCommand.AIAction pointedAt(ChatCommand.AIAction action, String filePath) {
-        String[] arguments = action.arguments.clone();
+    private static AIAction pointedAt(AIAction action, String filePath) {
+        String[] arguments = action.arguments();
         arguments[0] = filePath;
-        return new ChatCommand.AIAction(action.command, arguments,
-                                        action.explanation + " (recovered)");
+        return new AIAction(action.command(), arguments,
+                                        action.explanation() + " (recovered)");
     }
 }

@@ -1,7 +1,7 @@
 package com.eonmux.cadetcoder.net;
 
-import com.eonmux.cadetcoder.ai.PromptData;
-import com.eonmux.cadetcoder.ai.providers.AuthScheme;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.testing.TestClock;
 import com.eonmux.cadetcoder.ui.ThinkingView;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.After;
@@ -104,8 +104,9 @@ public class CompletionStreamTest {
 
     private OpenAICompatibleBackend backend(String model) {
         OpenAICompatibleBackend backend = new OpenAICompatibleBackend(
-                model, baseUrl, "test-key", AuthScheme.BEARER, Map.of(), Map.of());
-        backend.setProviderId("streamtest-" + model);
+                BackendSettings.builder(model).providerId("streamtest-" + model).baseUrl(baseUrl)
+                               .apiKey("test-key").authScheme(AuthScheme.BEARER)
+                               .clock(TestClock.standing()).build());
         return backend;
     }
 
@@ -143,13 +144,14 @@ public class CompletionStreamTest {
                 .build();
 
         CompletionStream.Result result = CompletionStream.send(
-                client, request, "p", "m", baseUrl + "/chat/completions",
-                5, 60, seen::add);
+                new CompletionStream.Call(client, request,
+                                          ProviderExchange.to("p", "m", baseUrl + "/chat/completions"), 5, TestClock.standing()),
+                60, seen::add);
 
         assertThat(seen).containsExactly("looking at ", "the files\n");
-        assertThat(result.eventStream).isTrue();
-        assertThat(result.content).isEqualTo("the answer, assembled");
-        assertThat(result.reasoning).isEqualTo("looking at the files\n");
+        assertThat(result.eventStream()).isTrue();
+        assertThat(result.content()).isEqualTo("the answer, assembled");
+        assertThat(result.reasoning()).isEqualTo("looking at the files\n");
     }
 
     @Test

@@ -1,11 +1,9 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.ai.PromptImage;
+import com.eonmux.cadetcoder.ai.request.PromptImage;
 import com.eonmux.cadetcoder.logging.CadetLogger;
 
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -14,15 +12,16 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * What a paste too big to read at the prompt stands in for, and how it comes back.
+ * What a paste too big to read at the prompt stands in for, and how it comes back. Which pastes
+ * those are is decided from the text alone, by {@link PastedText}.
  *
  * <h2>Why a paste is not always typed in</h2>
  *
- * <p>A pasted block arrived as text, with its newlines turned into spaces so it would still be one
- * command. Forty lines of a stack trace became one line of four thousand characters: the field
- * scrolls to keep the caret visible, so what was on screen was the tail of the paste and nothing
- * else -- no prompt, no question, and no way to see what had been pasted without walking back
- * through it. Anything typed after it was lost in the same line.</p>
+ * <p>Typed in, a pasted block has its newlines turned into spaces so it is still one command, and
+ * forty lines of a stack trace become one line of four thousand characters: the field scrolls to
+ * keep the caret visible, so what is on screen is the tail of the paste and nothing else -- no
+ * prompt, no question, and no way to see what was pasted without walking back through it. Anything
+ * typed after it is lost in the same line.</p>
  *
  * <p>So a large paste is kept here and a short marker goes into the line instead. The marker is
  * ordinary text: it can be typed around, moved past a word at a time, and deleted like any other
@@ -45,14 +44,6 @@ import java.util.Map;
  * waits, and {@code ai/ImageChannel} for what happens when the model cannot read it.</p>
  */
 final class ShellPastes {
-
-    /**
-     * The longest paste still inserted as typed text.
-     *
-     * <p>Chosen so that a pasted path, URL or command line -- the pastes someone wants to see and
-     * edit in place -- goes in as text, and a block of output does not.</p>
-     */
-    static final int MAX_INLINE_CHARS = 200;
 
     /** How many stand-ins are remembered; the oldest goes first. */
     private static final int MAX_KEPT = 32;
@@ -85,50 +76,6 @@ final class ShellPastes {
     private int issued;
 
     /**
-     * Whether a paste goes in as a marker rather than as text.
-     *
-     * @param pasted what arrived
-     * @return whether it is more than one line, or longer than {@link #MAX_INLINE_CHARS}
-     */
-    static boolean standsInFor(String pasted) {
-        if (pasted == null || pasted.isEmpty()) {
-            return false;
-        }
-        return pasted.indexOf('\n') >= 0 || pasted.indexOf('\r') >= 0
-               || pasted.length() > MAX_INLINE_CHARS;
-    }
-
-    /**
-     * The file a paste names, when it names one.
-     *
-     * <p>A terminal quotes a dropped path when it contains a space and adds a trailing space
-     * either way, so both are taken off before the path is resolved.</p>
-     *
-     * @param pasted what arrived
-     * @return the file, or {@code null} when the paste is not a path to one that exists
-     */
-    static Path droppedFile(String pasted) {
-        if (pasted == null) {
-            return null;
-        }
-        String text = pasted.strip();
-        if (text.isEmpty() || text.indexOf('\n') >= 0 || text.indexOf('\r') >= 0) {
-            return null;
-        }
-        text = unquote(text, '\'');
-        text = unquote(text, '"');
-        if (text.isEmpty()) {
-            return null;
-        }
-        try {
-            Path path = Path.of(text);
-            return Files.isRegularFile(path) ? path.toAbsolutePath() : null;
-        } catch (InvalidPathException notAPath) {
-            return null;
-        }
-    }
-
-    /**
      * What a paste puts into the line.
      *
      * <p>A dropped file and a block too big to read at the prompt go in as a marker standing for
@@ -145,11 +92,11 @@ final class ShellPastes {
         if (pasted == null || pasted.isEmpty()) {
             return "";
         }
-        Path dropped = droppedFile(pasted);
+        Path dropped = PastedText.droppedFile(pasted);
         if (dropped != null) {
             return keepFile(dropped);
         }
-        return standsInFor(pasted) ? keep(pasted) : pasted;
+        return PastedText.standsInFor(pasted) ? keep(pasted) : pasted;
     }
 
     /**
@@ -160,7 +107,7 @@ final class ShellPastes {
      */
     String keep(String pasted) {
         String text   = pasted == null ? "" : pasted;
-        String marker = "[#" + (++issued) + ": " + describe(text) + "]";
+        String marker = "[#" + (++issued) + ": " + PastedText.describe(text) + "]";
         remember(marker, text);
         return marker;
     }
@@ -176,7 +123,7 @@ final class ShellPastes {
         PromptImage picture = pictureIn(file);
         String      label   = (picture == null ? "" : "image ") + (name == null ? "file" : name);
         String      marker  = "[#" + (++issued) + ": " + label + "]";
-        remember(marker, quoteIfNeeded(file.toString()));
+        remember(marker, PastedText.quoteIfNeeded(file.toString()));
         if (picture != null) {
             pictures.put(marker, picture);
             dropPicturesPastTheBudget();
@@ -267,29 +214,6 @@ final class ShellPastes {
         return false;
     }
 
-    /**
-     * How a block of pasted text is described in its marker.
-     *
-     * @param text what was pasted
-     * @return e.g. {@code "42 lines"} or {@code "1,203 characters"}
-     */
-    static String describe(String text) {
-        String body  = text == null ? "" : text;
-        int    lines = body.isEmpty() ? 0 : 1;
-        for (int i = 0; i < body.length(); i++) {
-            if (body.charAt(i) == '\n') {
-                lines++;
-            }
-        }
-        if (body.endsWith("\n")) {
-            lines--; // the terminator of the last line, not a line of its own
-        }
-        if (lines > 1) {
-            return lines + " lines";
-        }
-        return String.format("%,d characters", body.length());
-    }
-
     /** Keeps a marker, dropping the oldest once there are too many to keep. */
     private void remember(String marker, String text) {
         kept.put(marker, text);
@@ -321,18 +245,5 @@ final class ShellPastes {
                             + "; its marker still stands for the file.");
             oldestFirst.remove();
         }
-    }
-
-    /** Takes one pair of matching quotes off a dropped path. */
-    private static String unquote(String text, char quote) {
-        return text.length() > 1 && text.charAt(0) == quote
-               && text.charAt(text.length() - 1) == quote
-               ? text.substring(1, text.length() - 1)
-               : text;
-    }
-
-    /** Quotes a path that carries a space, so it survives as one argument. */
-    private static String quoteIfNeeded(String path) {
-        return path.indexOf(' ') < 0 ? path : "'" + path.replace("'", "'\\''") + "'";
     }
 }

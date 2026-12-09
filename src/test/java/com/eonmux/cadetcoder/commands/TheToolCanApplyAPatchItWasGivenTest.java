@@ -1,27 +1,25 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.SecurityConfig;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
+import com.eonmux.cadetcoder.util.UnifiedDiff;
 
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import org.mockito.MockedStatic;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.Assume.assumeTrue;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * The {@code patch} command.
@@ -81,21 +79,17 @@ public class TheToolCanApplyAPatchItWasGivenTest {
         return Files.readString(project.getRoot().toPath().resolve(name));
     }
 
-    /** Runs patch with the given arguments and a configuration the test controls. */
-    private int patch(Configuration config, String... args) {
-        try (MockedStatic<ConfigManager> configured = mockStatic(ConfigManager.class)) {
-            ConfigManager manager = mock(ConfigManager.class);
-            when(manager.getConfig()).thenReturn(config);
-            configured.when(ConfigManager::getInstance).thenReturn(manager);
-            return new PatchCommand().execute(args);
-        }
+    /** Runs patch with the given arguments and security settings the test controls. */
+    private int patch(Consumer<SecurityConfig> security, String... args) {
+        TestServices services = TestServices.create();
+        services.settings().getUi().setColorEnabled(false);
+        services.settings().getSecurity().setAllowOutsideProject(true);
+        security.accept(services.settings().getSecurity());
+        return new PatchCommand(services.services().safeguards(), services.reads()).execute(args);
     }
 
     private int patch(String... args) {
-        Configuration config = new Configuration();
-        config.getUi().setColorEnabled(false);
-        config.getSecurity().setAllowOutsideProject(true);
-        return patch(config, args);
+        return patch(security -> { }, args);
     }
 
     private String shown() {
@@ -210,9 +204,7 @@ public class TheToolCanApplyAPatchItWasGivenTest {
     @Test
     public void readOnlyModeRefusesBeforeAnythingIsWritten() throws Exception {
         write("notes.txt", "one\ntwo\nthree\n");
-        Configuration config = new Configuration();
-        config.getSecurity().setReadOnlyMode(true);
-        config.getSecurity().setAllowOutsideProject(true);
+        Consumer<SecurityConfig> config = security -> security.setReadOnlyMode(true);
 
         assertThat(patch(config, CHANGE_LINE_TWO)).isNotZero();
         assertThat(read("notes.txt")).isEqualTo("one\ntwo\nthree\n");
@@ -230,8 +222,8 @@ public class TheToolCanApplyAPatchItWasGivenTest {
     @Test
     public void whatDiffPrintsIsWhatPatchApplies() throws Exception {
         write("before.txt", "one\ntwo\nthree\n");
-        String diff = com.eonmux.cadetcoder.util.UnifiedDiff.between(
-                "before.txt", "one\ntwo\nthree\n", "before.txt", "one\nTWO\nthree\n", 3);
+        String diff = UnifiedDiff.between(new UnifiedDiff.Side("before.txt", "one\ntwo\nthree\n"),
+                                          new UnifiedDiff.Side("before.txt", "one\nTWO\nthree\n"), 3);
 
         assertThat(patch(diff)).isZero();
         assertThat(read("before.txt")).isEqualTo("one\nTWO\nthree\n");
@@ -399,9 +391,7 @@ public class TheToolCanApplyAPatchItWasGivenTest {
 
     @Test
     public void readOnlyModeRefusesACreationToo() {
-        Configuration config = new Configuration();
-        config.getSecurity().setReadOnlyMode(true);
-        config.getSecurity().setAllowOutsideProject(true);
+        Consumer<SecurityConfig> config = security -> security.setReadOnlyMode(true);
         String addition = """
                 --- /dev/null
                 +++ b/added.txt

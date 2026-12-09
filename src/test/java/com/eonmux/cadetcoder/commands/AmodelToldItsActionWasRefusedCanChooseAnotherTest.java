@@ -1,13 +1,13 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.commands.IterativeCommand.StepResult;
 
+import com.eonmux.cadetcoder.test.CommandsThatRan;
 import com.eonmux.cadetcoder.test.SandboxedShell;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
-
-import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -47,18 +47,6 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class AmodelToldItsActionWasRefusedCanChooseAnotherTest {
 
-    /** A chat that records the re-entry instead of running anything. */
-    private static final class RecordingChat extends ChatCommand {
-        private Map<String, Object> reEntered;
-
-        @Override
-        public StepResult executeStep(String[] args, Map<String, Object> contextAsMap,
-                                      String llmResponse) {
-            reEntered = contextAsMap;
-            return StepResult.success("re-entered", contextAsMap);
-        }
-    }
-
     private static final String REFUSED =
             "ACTION_START\n"
             + "COMMAND: bash\n"
@@ -68,11 +56,21 @@ public class AmodelToldItsActionWasRefusedCanChooseAnotherTest {
 
     private static final String ALLOWED = REFUSED.replace("ARGS: rm ", "ARGS: git rm --cached ");
 
-    private SandboxedShell sandbox;
+    private TestServices    services;
+    private SandboxedShell  sandbox;
+    private CommandsThatRan ran;
+    private ChatCommand     chat;
 
+    /** Sandbox mode with only git allowed, and a chat whose commands only record that they ran. */
     @Before
     public void allowOnlyGit() {
-        sandbox = SandboxedShell.allowing("git");
+        services = TestServices.create();
+        sandbox  = SandboxedShell.allowing(services.settings().getSecurity(), "git");
+
+        // One registry for both: each call for one makes a new registry.
+        CommandRegistry commands = services.registry();
+        ran  = CommandsThatRan.inPlaceOfEvery(commands);
+        chat = new ChatCommand(commands, services.conversation(), services.actionRules());
     }
 
     @After
@@ -87,18 +85,18 @@ public class AmodelToldItsActionWasRefusedCanChooseAnotherTest {
         return context;
     }
 
-    private static ChatFollowUp followUp(RecordingChat chat) {
-        return new ChatFollowUp(chat, new ActionRecovery(chat));
+    private ChatFollowUp followUp() {
+        return new ChatFollowUp(chat, new ActionRecovery(chat, services.services().treeWalk(),
+                                                         services.services().foundFiles()));
     }
 
     @Test
     public void therefusalAndItsReasonAreWhatTheModelIsTold() {
-        RecordingChat chat    = new RecordingChat();
-        ChatContext   context = running();
+        ChatContext context = running();
 
-        StepResult told = followUp(chat).afterAnAction(new String[0], context, REFUSED);
+        StepResult told = followUp().afterAnAction(new String[0], context, REFUSED);
 
-        assertThat(chat.reEntered).as("nothing refused is run").isNull();
+        assertThat(ran.lines()).as("nothing refused is run").isEmpty();
         assertThat(told.isComplete()).as("the run goes on").isFalse();
         assertThat(told.getAudience()).isEqualTo(StepResult.Audience.MODEL);
         assertThat(told.getNextPrompt())
@@ -113,12 +111,11 @@ public class AmodelToldItsActionWasRefusedCanChooseAnotherTest {
 
     @Test
     public void arefusalAfterTwoFormatCorrectionsDoesNotEndTheRun() {
-        RecordingChat chat    = new RecordingChat();
-        ChatContext   context = running();
+        ChatContext context = running();
         context.setStep("format_retry");
         context.setFormatRetryCount(FormatRetry.MAX_ATTEMPTS);
 
-        StepResult told = followUp(chat).afterACorrection(new String[0], context, REFUSED);
+        StepResult told = followUp().afterACorrection(new String[0], context, REFUSED);
 
         assertThat(told.isComplete())
                 .as("the model followed the format; the run must not give up on its format")
@@ -129,28 +126,26 @@ public class AmodelToldItsActionWasRefusedCanChooseAnotherTest {
     }
 
     @Test
-    public void theactionItChoosesInsteadIsRun() throws Exception {
-        RecordingChat chat    = new RecordingChat();
-        ChatContext   context = running();
+    public void theactionItChoosesInsteadIsRun() {
+        ChatContext context = running();
         context.setRefusedActionCount(2);
 
-        followUp(chat).afterAnAction(new String[0], context, ALLOWED);
+        StepResult result = followUp().afterAnAction(new String[0], context, ALLOWED);
 
-        assertThat(chat.reEntered).isNotNull();
-        assertThat(chat.reEntered.get("step")).isEqualTo("execute_single_action");
-        assertThat(chat.reEntered.get("refusedActionCount"))
+        assertThat(ran.lines()).containsExactly("bash git rm --cached .commandcode/taste/taste.md");
+        assertThat(result.getContext().get("refusedActionCount"))
                 .as("an action that runs ends the run of refusals")
                 .isEqualTo(0);
     }
 
     @Test
     public void refusalsInArowEndTheRunPastTheirLimit() {
-        RecordingChat chat    = new RecordingChat();
-        ChatContext   context = running();
+        ChatContext context = running();
         context.setRefusedActionCount(RefusedAction.MAX_IN_A_ROW);
 
-        StepResult ended = followUp(chat).afterAnAction(new String[0], context, REFUSED);
+        StepResult ended = followUp().afterAnAction(new String[0], context, REFUSED);
 
+        assertThat(ran.lines()).isEmpty();
         assertThat(ended.isComplete()).isTrue();
         assertThat(ended.isError()).isTrue();
         assertThat(ended.getOutput())

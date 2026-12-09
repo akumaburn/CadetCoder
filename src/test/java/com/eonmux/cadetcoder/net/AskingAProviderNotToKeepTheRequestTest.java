@@ -1,11 +1,14 @@
 package com.eonmux.cadetcoder.net;
 
-import com.eonmux.cadetcoder.ai.PromptData;
 import com.eonmux.cadetcoder.ai.providers.DataRetentionControl.Promise;
 import com.eonmux.cadetcoder.ai.providers.ProviderConnector;
+import com.eonmux.cadetcoder.ai.providers.ProviderCredential;
 import com.eonmux.cadetcoder.ai.providers.ProviderRegistry;
+import com.eonmux.cadetcoder.ai.providers.RetentionPreference;
+import com.eonmux.cadetcoder.ai.request.PromptData;
 import com.eonmux.cadetcoder.config.ConfigOverrides;
 import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.testing.TestClock;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -52,6 +55,9 @@ public class AskingAProviderNotToKeepTheRequestTest {
 
     private static final String ZDR_HEADER = "x-cmd-zdr";
 
+    private static final RetentionPreference ASK     = RetentionPreference.ASK_NOT_TO_RETAIN;
+    private static final RetentionPreference DEFAULT = RetentionPreference.PROVIDER_DEFAULT;
+
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private HttpServer server;
@@ -97,19 +103,21 @@ public class AskingAProviderNotToKeepTheRequestTest {
     }
 
     /** Sends one completion through the connector and returns the headers the server saw. */
-    private Map<String, String> headersSentBy(String providerId, String model, boolean zdr)
-            throws Exception {
-        ProviderConnector connector = ProviderRegistry.getInstance().get(providerId);
+    private Map<String, String> headersSentBy(String providerId, String model,
+                                              RetentionPreference retention) throws Exception {
+        ProviderConnector connector = new ProviderRegistry().get(providerId)
+                                                       .onClock(TestClock.standing());
         Map<String, String> options = Map.of("baseURL", "http://localhost:" + port + "/v1");
 
-        connector.createBackend(model, "key", options, zdr)
+        connector.createBackend(model, ProviderCredential.fixed("key"), options, retention)
                  .complete(new PromptData("sys", "hi"), new HashMap<>());
         return lastHeaders;
     }
 
     /** Sends one completion through the connector and returns the body the server saw. */
-    private JsonNode bodySentBy(String providerId, String model, boolean zdr) throws Exception {
-        headersSentBy(providerId, model, zdr);
+    private JsonNode bodySentBy(String providerId, String model, RetentionPreference retention)
+            throws Exception {
+        headersSentBy(providerId, model, retention);
         return lastBody;
     }
 
@@ -124,7 +132,8 @@ public class AskingAProviderNotToKeepTheRequestTest {
 
     @Test
     public void buildingABackendWithoutSayingAsksForIt() throws Exception {
-        ProviderConnector commandcode = ProviderRegistry.getInstance().get("commandcode");
+        ProviderConnector commandcode = new ProviderRegistry().get("commandcode")
+                                                         .onClock(TestClock.standing());
 
         commandcode.createBackend("deepseek/deepseek-v4-flash", "key",
                                   Map.of("baseURL", "http://localhost:" + port + "/v1"))
@@ -137,7 +146,7 @@ public class AskingAProviderNotToKeepTheRequestTest {
 
     @Test
     public void theOpenAiWireCarriesItToTheServer() throws Exception {
-        assertThat(headersSentBy("commandcode", "deepseek/deepseek-v4-flash", true))
+        assertThat(headersSentBy("commandcode", "deepseek/deepseek-v4-flash", ASK))
                 .containsEntry(ZDR_HEADER, "1");
     }
 
@@ -146,14 +155,14 @@ public class AskingAProviderNotToKeepTheRequestTest {
         // The defect this closes: the Anthropic backend took connector headers and then built its
         // request without them, so the promise lapsed for the Claude models alone -- and a perfectly
         // normal answer came back either way.
-        assertThat(headersSentBy("commandcode", "claude-sonnet-5", true))
+        assertThat(headersSentBy("commandcode", "claude-sonnet-5", ASK))
                 .containsEntry(ZDR_HEADER, "1");
     }
 
     @Test
     public void theAnthropicWireStillSendsWhatItAlwaysSent() throws Exception {
         // Anthropic's own connector, which is the one that declares x-api-key.
-        Map<String, String> sent = headersSentBy("anthropic", "claude-sonnet-5", true);
+        Map<String, String> sent = headersSentBy("anthropic", "claude-sonnet-5", ASK);
 
         assertThat(sent).containsEntry("x-api-key", "key");
         assertThat(sent).containsKey("anthropic-version");
@@ -165,7 +174,7 @@ public class AskingAProviderNotToKeepTheRequestTest {
         // backend hardcoded the header instead of reading the scheme the connector declares, so
         // the gateway's Claude models were authenticated wrongly while the rest of the same
         // connector -- going out over the OpenAI wire -- was authenticated correctly.
-        Map<String, String> sent = headersSentBy("commandcode", "claude-sonnet-5", true);
+        Map<String, String> sent = headersSentBy("commandcode", "claude-sonnet-5", ASK);
 
         assertThat(sent).containsEntry("authorization", "Bearer key");
         assertThat(sent).doesNotContainKey("x-api-key");
@@ -177,13 +186,13 @@ public class AskingAProviderNotToKeepTheRequestTest {
 
     @Test
     public void turningItOffStopsAskingOnTheOpenAiWire() throws Exception {
-        assertThat(headersSentBy("commandcode", "deepseek/deepseek-v4-flash", false))
+        assertThat(headersSentBy("commandcode", "deepseek/deepseek-v4-flash", DEFAULT))
                 .doesNotContainKey(ZDR_HEADER);
     }
 
     @Test
     public void turningItOffStopsAskingOnTheAnthropicWire() throws Exception {
-        assertThat(headersSentBy("commandcode", "claude-sonnet-5", false))
+        assertThat(headersSentBy("commandcode", "claude-sonnet-5", DEFAULT))
                 .doesNotContainKey(ZDR_HEADER);
     }
 
@@ -193,7 +202,7 @@ public class AskingAProviderNotToKeepTheRequestTest {
     public void openRouterIsAskedToRouteOnlyToUpstreamsThatWillNotKeepIt() throws Exception {
         // OpenRouter has no header for this: the control is a routing preference in the body, and
         // it answers 404 when no upstream serving the model has agreed to it.
-        JsonNode provider = bodySentBy("openrouter", "some-model", true).get("provider");
+        JsonNode provider = bodySentBy("openrouter", "some-model", ASK).get("provider");
 
         assertThat(provider).isNotNull();
         assertThat(provider.get("zdr").asBoolean()).isTrue();
@@ -201,7 +210,7 @@ public class AskingAProviderNotToKeepTheRequestTest {
 
     @Test
     public void openAiIsAskedNotToStoreTheExchange() throws Exception {
-        JsonNode store = bodySentBy("openai", "gpt-5", true).get("store");
+        JsonNode store = bodySentBy("openai", "gpt-5", ASK).get("store");
 
         assertThat(store).isNotNull();
         assertThat(store.asBoolean()).isFalse();
@@ -209,15 +218,15 @@ public class AskingAProviderNotToKeepTheRequestTest {
 
     @Test
     public void turningItOffStopsAskingInTheBodyToo() throws Exception {
-        assertThat(bodySentBy("openrouter", "some-model", false).has("provider")).isFalse();
-        assertThat(bodySentBy("openai", "gpt-5", false).has("store")).isFalse();
+        assertThat(bodySentBy("openrouter", "some-model", DEFAULT).has("provider")).isFalse();
+        assertThat(bodySentBy("openai", "gpt-5", DEFAULT).has("store")).isFalse();
     }
 
     @Test
     public void therestOfTheRequestIsUntouchedByTheMerge() throws Exception {
         // Merging extra fields into the body is one putAll away from redefining the request. What
         // the backend built has to still be there, and still be what it built.
-        JsonNode body = bodySentBy("openrouter", "some-model", true);
+        JsonNode body = bodySentBy("openrouter", "some-model", ASK);
 
         assertThat(body.get("model").asText()).isEqualTo("some-model");
         assertThat(body.get("messages").isArray()).isTrue();
@@ -231,8 +240,8 @@ public class AskingAProviderNotToKeepTheRequestTest {
     @Test
     public void abodyLevelControlIsNotSmuggledIntoAHeader() throws Exception {
         // And the reverse, so neither form leaks onto providers that read the other one.
-        assertThat(headersSentBy("openrouter", "some-model", true)).doesNotContainKey(ZDR_HEADER);
-        assertThat(bodySentBy("commandcode", "deepseek/deepseek-v4-flash", true).has("provider"))
+        assertThat(headersSentBy("openrouter", "some-model", ASK)).doesNotContainKey(ZDR_HEADER);
+        assertThat(bodySentBy("commandcode", "deepseek/deepseek-v4-flash", ASK).has("provider"))
                 .isFalse();
     }
 
@@ -246,8 +255,10 @@ public class AskingAProviderNotToKeepTheRequestTest {
      */
     @Test
     public void theAnthropicWireCarriesBodyFieldsAsWell() throws Exception {
-        new AnthropicBackend("claude-sonnet-5", "http://localhost:" + port, "key", "somegateway",
-                             Map.of(), Map.of("store", false))
+        new AnthropicBackend(
+                BackendSettings.builder("claude-sonnet-5").baseUrl("http://localhost:" + port).apiKey("key")
+                               .providerId("somegateway").body(Map.of("store", false))
+                               .authScheme(AuthScheme.X_API_KEY).clock(TestClock.standing()).build())
                 .complete(new PromptData("sys", "hi"), new HashMap<>());
 
         assertThat(lastBody.get("store")).isNotNull();
@@ -269,7 +280,7 @@ public class AskingAProviderNotToKeepTheRequestTest {
      */
     @Test
     public void whatEachProviderCanActuallyPromiseIsRecorded() {
-        ProviderRegistry registry = ProviderRegistry.getInstance();
+        ProviderRegistry registry = new ProviderRegistry();
 
         assertThat(registry.get("commandcode").retentionControl().promise())
                 .isEqualTo(Promise.ZERO_RETENTION);
@@ -284,7 +295,7 @@ public class AskingAProviderNotToKeepTheRequestTest {
 
     @Test
     public void aProviderWithNoSuchPromiseSaysSo() {
-        ProviderRegistry registry = ProviderRegistry.getInstance();
+        ProviderRegistry registry = new ProviderRegistry();
 
         assertThat(registry.get("commandcode").supportsZeroDataRetention()).isTrue();
         assertThat(registry.get("xai").supportsZeroDataRetention()).isFalse();
@@ -293,16 +304,16 @@ public class AskingAProviderNotToKeepTheRequestTest {
 
     @Test
     public void aProviderWithNoSuchPromiseSendsNothingExtraEitherWay() throws Exception {
-        assertThat(headersSentBy("xai", "grok-4", true)).doesNotContainKey(ZDR_HEADER);
-        assertThat(bodySentBy("xai", "grok-4", true).has("store")).isFalse();
-        assertThat(bodySentBy("xai", "grok-4", true).has("provider")).isFalse();
+        assertThat(headersSentBy("xai", "grok-4", ASK)).doesNotContainKey(ZDR_HEADER);
+        assertThat(bodySentBy("xai", "grok-4", ASK).has("store")).isFalse();
+        assertThat(bodySentBy("xai", "grok-4", ASK).has("provider")).isFalse();
     }
 
     @Test
     public void aConnectorsOwnHeadersSurviveTheMerge() throws Exception {
         // OpenRouter identifies the caller with two headers of its own; losing them to the merge
         // would fail for a reason that has nothing to do with retention.
-        assertThat(headersSentBy("openrouter", "some-model", true))
+        assertThat(headersSentBy("openrouter", "some-model", ASK))
                 .containsKeys("http-referer", "x-title");
     }
 
@@ -314,8 +325,9 @@ public class AskingAProviderNotToKeepTheRequestTest {
             + "zero-data-retention upstream. Remove the x-cmd-zdr header or choose another model.\"}}";
 
     private static LLMException refused(String body) {
-        return LLMErrorMapper.fromStatus("commandcode", "Qwen/Qwen3.8-Flash",
-                                         "https://api.commandcode.ai/provider/v1", 422, body, null);
+        return LLMErrorMapper.fromStatus(
+                ProviderExchange.to("commandcode", "Qwen/Qwen3.8-Flash", "https://api.commandcode.ai/provider/v1"),
+                422, body, null);
     }
 
     @Test

@@ -1,12 +1,9 @@
 package com.eonmux.cadetcoder.net;
 
-import com.eonmux.cadetcoder.ai.PromptData;
-import com.eonmux.cadetcoder.ai.PromptImage;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.ai.request.PromptImage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.mockito.MockedStatic;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -15,9 +12,6 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * What a Chat Completions request carries when a chat template is configured.
@@ -50,7 +44,8 @@ class TheModelIsSentRolesRatherThanControlTokensTest {
     @Test
     void thesystemPromptKeepsItsOwnRoleWhenAchatTemplateIsNamed() {
         List<Map<String, Object>> messages = ChatCompletionMessages.of(
-                new PromptData("SYSTEM TEXT", "transcribe this", "chatml"), false);
+                new PromptData("SYSTEM TEXT", "transcribe this", "chatml"), InlineCacheMarker.NONE,
+                SystemPromptOpening.NONE);
 
         assertThat(messages).hasSize(2);
         assertThat(messages.get(0)).containsEntry("role", "system")
@@ -63,7 +58,8 @@ class TheModelIsSentRolesRatherThanControlTokensTest {
     void nocontrolTokenIsWrittenIntoAnyMessage() {
         for (String template : new String[] {"chatml", "alpaca", "llama3", "plain"}) {
             List<Map<String, Object>> messages = ChatCompletionMessages.of(
-                    new PromptData("SYSTEM TEXT", "transcribe this", template), false);
+                    new PromptData("SYSTEM TEXT", "transcribe this", template), InlineCacheMarker.NONE,
+                    SystemPromptOpening.NONE);
 
             assertThat(messages.toString())
                     .as("a request built while %s is configured", template)
@@ -75,28 +71,19 @@ class TheModelIsSentRolesRatherThanControlTokensTest {
     }
 
     /**
-     * The template the configuration names is the one nobody passes, and it defaults to
-     * {@code chatml}, so this is the shape every ordinary request had.
+     * A request that names no template is every ordinary request, so this is the shape every
+     * ordinary request has, whatever template the configuration names.
      */
     @Test
     void theconfiguredDefaultTemplateChangesNothingAboutWhatIsSent() {
-        try (MockedStatic<ConfigManager> configs = mockStatic(ConfigManager.class)) {
-            ConfigManager          manager  = mock(ConfigManager.class);
-            Configuration          config   = mock(Configuration.class);
-            Configuration.AiConfig aiConfig = mock(Configuration.AiConfig.class);
-            configs.when(ConfigManager::getInstance).thenReturn(manager);
-            when(manager.getConfig()).thenReturn(config);
-            when(config.getAi()).thenReturn(aiConfig);
-            when(aiConfig.getChatTemplate()).thenReturn("chatml");
+        List<Map<String, Object>> messages = ChatCompletionMessages.of(
+                new PromptData("SYSTEM TEXT", "transcribe this"), InlineCacheMarker.NONE,
+                SystemPromptOpening.NONE);
 
-            List<Map<String, Object>> messages = ChatCompletionMessages.of(
-                    new PromptData("SYSTEM TEXT", "transcribe this"), false);
-
-            assertThat(messages).hasSize(2);
-            assertThat(messages.get(0)).containsEntry("role", "system");
-            assertThat(messages.get(1)).containsEntry("role", "user");
-            assertThat(messages.toString()).doesNotContain("<|im_start|>");
-        }
+        assertThat(messages).hasSize(2);
+        assertThat(messages.get(0)).containsEntry("role", "system");
+        assertThat(messages.get(1)).containsEntry("role", "user");
+        assertThat(messages.toString()).doesNotContain("<|im_start|>");
     }
 
     @Test
@@ -104,7 +91,8 @@ class TheModelIsSentRolesRatherThanControlTokensTest {
         PromptData withPicture = new PromptData("SYSTEM TEXT", "transcribe this", "chatml")
                 .withImages(List.of(picture()));
 
-        List<Map<String, Object>> messages = ChatCompletionMessages.of(withPicture, false);
+        List<Map<String, Object>> messages =
+                ChatCompletionMessages.of(withPicture, InlineCacheMarker.NONE, SystemPromptOpening.NONE);
 
         assertThat(messages).hasSize(2);
         assertThat(messages.get(0)).containsEntry("role", "system")

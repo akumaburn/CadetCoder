@@ -11,6 +11,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.URL;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -101,9 +102,15 @@ public class OneOutboundAddressRuleTest {
 
     @Test
     public void aHostThatDoesNotResolveIsNotReportedAsARefusal() throws Exception {
-        // .invalid never resolves (RFC 2606), and a name that resolves to nothing cannot be an SSRF
-        // target -- saying "refused" about it would blame the screen for a typo.
-        assertThat(screen("http://nowhere.invalid/").refusal()).isNull();
+        // A name that resolves to nothing cannot be an SSRF target -- saying "refused" about it
+        // would blame the screen for a typo.
+        OutboundAddress screened = OutboundAddress.of(new URI("http://nowhere.invalid/").toURL(),
+                                                      host -> {
+                                                          throw new UnknownHostException(host);
+                                                      });
+
+        assertThat(screened.refusal()).isNull();
+        assertThat(screened.pinned()).isNull();
     }
 
     @Test

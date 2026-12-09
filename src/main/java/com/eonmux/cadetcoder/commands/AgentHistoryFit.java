@@ -1,9 +1,10 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.ai.ModelAccess;
 import com.eonmux.cadetcoder.ai.PromptBudget;
 import com.eonmux.cadetcoder.ai.PromptSize;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.AiConfig;
+import com.eonmux.cadetcoder.config.CompactionConfig;
 
 import java.util.List;
 
@@ -24,66 +25,105 @@ import java.util.List;
  * run gives up its outputs once every several steps rather than on every step. After a refusal for
  * length the same is done whatever the estimate says, because the provider's count is the one that
  * decides.</p>
+ *
+ * <p>Thread-safe: it holds only the settings; the run it fits is changed only through its own
+ * methods.</p>
  */
 final class AgentHistoryFit {
 
-    private AgentHistoryFit() {
+    /** The AI settings, which name the model whose window and tokens the prompt is measured in. */
+    private final AiConfig         ai;
+    /** How many tokens the prompt may take, which the compaction shares are shares of. */
+    private final PromptBudget                   budget;
+    /** The compaction settings: whether to leave outputs out, when, and down to what. */
+    private final CompactionConfig compaction;
+
+    /**
+     * @param model      the model the prompt is measured for, and the budget it is held to
+     * @param compaction the compaction settings, read on every turn
+     */
+    AgentHistoryFit(ModelAccess model, CompactionConfig compaction) {
+        this.ai         = model.ai();
+        this.budget     = model.budget();
+        this.compaction = compaction;
     }
 
     /**
-     * Leaves the oldest outputs out of the prompt when it has to be smaller.
+     * Leaves the oldest outputs out of the prompt once it has grown past the trigger.
      *
      * @param state        the run, which records how many outputs are left out
      * @param systemPrompt the system prompt as sent, which counts against the same budget
      * @param userPrompt   the user prompt as built
-     * @param refused      whether the provider refused this prompt as too long
      * @return what was left out, or {@code null} when nothing was; the prompt then has to be built
      *         again
      */
-    static String fit(AgentState state, String systemPrompt, String userPrompt, boolean refused) {
-        Configuration.CompactionConfig settings = settings();
-        if (settings == null || !settings.isEnabled()) {
+    String fit(AgentState state, String systemPrompt, String userPrompt) {
+        CompactionConfig settings = enabledSettings();
+        if (settings == null) {
             return null;
         }
-        int budget = PromptBudget.tokens();
-        int prompt = PromptSize.tokens(systemPrompt) + PromptSize.tokens(userPrompt);
-        if (!refused && prompt < settings.getTrigger() * budget) {
+        int allowed = budget.tokens(ai);
+        int prompt  = budget.size().tokens(ai, systemPrompt) + budget.size().tokens(ai, userPrompt);
+        if (prompt < settings.getTrigger() * allowed) {
             return null;
         }
+        return leaveOut(state, prompt, allowed, prompt - (int) (settings.getTarget() * allowed));
+    }
 
-        List<AgentState.ActionResult> actions = state.getExecutedActions();
-        String model  = PromptSize.configuredModel();
-        int    excess = prompt - (int) (settings.getTarget() * budget);
-        if (refused) {
-            // The refused prompt is larger than the model's window, so half of it is near half the
-            // window, where compaction aims. Without a count, the estimate says nothing.
-            excess = Math.max(excess, prompt / 2);
+    /**
+     * Leaves the oldest outputs out of a prompt the provider refused as too long, whatever the
+     * estimate says.
+     *
+     * <p>The refused prompt is larger than the model's window, so half of it is near half the
+     * window, where compaction aims. Without a count, the estimate says nothing.</p>
+     *
+     * @param state        the run, which records how many outputs are left out
+     * @param systemPrompt the system prompt as sent, which counts against the same budget
+     * @param userPrompt   the user prompt as built
+     * @return what was left out, or {@code null} when nothing was
+     */
+    String fitAfterRefusal(AgentState state, String systemPrompt, String userPrompt) {
+        CompactionConfig settings = enabledSettings();
+        if (settings == null) {
+            return null;
         }
+        int allowed = budget.tokens(ai);
+        int prompt  = budget.size().tokens(ai, systemPrompt) + budget.size().tokens(ai, userPrompt);
+        int excess  = prompt - (int) (settings.getTarget() * allowed);
+        return leaveOut(state, prompt, allowed, Math.max(excess, prompt / 2));
+    }
+
+    /** @return the compaction settings when compaction is on, otherwise {@code null} */
+    private CompactionConfig enabledSettings() {
+        return compaction.isEnabled() ? compaction : null;
+    }
+
+    /**
+     * Leaves out the oldest outputs, never the latest, until {@code excess} tokens are reclaimed.
+     *
+     * @return what was left out, or {@code null} when nothing could be
+     */
+    private String leaveOut(AgentState state, int prompt, int allowed, int excess) {
+        List<AgentState.ActionResult> actions = state.getExecutedActions();
+        String model     = PromptSize.configuredModel(ai);
         int    first     = state.outputsLeftOut();
         int    next      = first;
         int    reclaimed = 0;
         while (next < actions.size() - 1 && reclaimed < excess) {
-            reclaimed += PromptSize.tokens(model, AgentPrompts.outputShown(actions.get(next)));
+            reclaimed += budget.size().tokens(model, AgentPrompts.outputShown(actions.get(next)));
             next++;
         }
         if (next == first) {
-            return TranscriptCompactor.cannotFit(prompt, budget);
+            new PromptOverLimitNotice(budget).warnIfOver(prompt, allowed, ai);
+            return null;
         }
         state.leaveOutOutputsBefore(next);
 
         int given = next - first;
         String note = given + " earlier output" + (given == 1 ? "" : "s") + " left out, ~"
                       + reclaimed + " tokens reclaimed";
-        return prompt - reclaimed <= budget
+        return prompt - reclaimed <= allowed
                ? note
-               : note + "; still " + TranscriptCompactor.measured(prompt - reclaimed, budget);
-    }
-
-    private static Configuration.CompactionConfig settings() {
-        try {
-            return ConfigManager.getInstance().getConfig().getCompaction();
-        } catch (RuntimeException e) {
-            return null;
-        }
+               : note + "; still " + PromptOverLimitNotice.measured(prompt - reclaimed, allowed);
     }
 }

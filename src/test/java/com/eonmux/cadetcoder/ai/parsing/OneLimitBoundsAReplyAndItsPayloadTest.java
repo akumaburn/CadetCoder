@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.SecurityConfig;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -17,12 +18,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class OneLimitBoundsAReplyAndItsPayloadTest {
 
     /** The largest content the shipped configuration allows one action to carry. */
-    private static final long CONFIGURED_LIMIT = new Configuration.SecurityConfig().getMaxFileContentBytes();
+    private static final long CONFIGURED_LIMIT = new SecurityConfig().getMaxFileContentBytes();
 
     /** What the old ceiling was, and what no reply this size should be stopped by now. */
     private static final int ONCE_REFUSED = 50_000;
 
-    private final SecurityValidator validator = new SecurityValidator();
+    private final SecurityValidator validator =
+            new SecurityValidator(TestServices.create().services().safeguards());
 
     @Test
     public void aReplyCarryingAFileTheConfigurationAllowsIsNotRefusedForItsLength() {

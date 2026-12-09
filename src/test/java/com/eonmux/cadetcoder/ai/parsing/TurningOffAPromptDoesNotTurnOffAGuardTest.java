@@ -2,19 +2,16 @@ package com.eonmux.cadetcoder.ai.parsing;
 
 import com.eonmux.cadetcoder.ai.parsing.SecurityValidator.SecurityLevel;
 import com.eonmux.cadetcoder.ai.parsing.SecurityValidator.ValidationResult;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
-
+import com.eonmux.cadetcoder.config.SecurityConfig;
+import com.eonmux.cadetcoder.security.PermissionModes;
+import com.eonmux.cadetcoder.security.Safeguards;
+import com.eonmux.cadetcoder.ui.ConsoleNotices;
 import org.junit.Test;
-import org.mockito.MockedStatic;
 
 import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * What {@code security.requireConfirmation} is allowed to decide.
@@ -96,22 +93,19 @@ public class TurningOffAPromptDoesNotTurnOffAGuardTest {
 
     /** The verdict on one shell line, with confirmation configured either way. */
     private ValidationResult verdictOn(String shellCommand, boolean requireConfirmation) {
-        Configuration config = new Configuration();
-        config.getSecurity().setRequireConfirmation(requireConfirmation);
-        ConfigManager manager = mock(ConfigManager.class);
-        when(manager.getConfig()).thenReturn(config);
-
-        try (MockedStatic<ConfigManager> configured = mockStatic(ConfigManager.class)) {
-            configured.when(ConfigManager::getInstance).thenReturn(manager);
-            ParsedAction action = new ParsedAction.Builder("bash")
-                    .addParameter("command", shellCommand)
-                    .setReasoning("Run a command")
-                    .build();
-            return new SecurityValidator().validateAction(
-                    action,
-                    new ParsingContext.Builder("do some work")
-                            .workingDirectory(System.getProperty("user.dir"))
-                            .build());
-        }
+        SecurityConfig security = new SecurityConfig();
+        security.setRequireConfirmation(requireConfirmation);
+        Safeguards safeguards = new Safeguards(
+                new com.eonmux.cadetcoder.security.SecurityValidator(security), security,
+                new PermissionModes(security), new ConsoleNotices());
+        ParsedAction action = new ParsedAction.Builder("bash")
+                .addParameter("command", shellCommand)
+                .setReasoning("Run a command")
+                .build();
+        return new SecurityValidator(safeguards).validateAction(
+                action,
+                new ParsingContext.Builder("do some work")
+                        .workingDirectory(System.getProperty("user.dir"))
+                        .build());
     }
 }

@@ -1,22 +1,23 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
-import com.eonmux.cadetcoder.OutputFormatter;
-import com.eonmux.cadetcoder.harness.cadet.RecordedRun;
-import com.eonmux.cadetcoder.harness.cadet.RunRecord;
-import com.eonmux.cadetcoder.harness.cadet.RunRecordException;
-import com.eonmux.cadetcoder.harness.cadet.RunSummary;
 import com.eonmux.cadetcoder.harness.ledger.LedgerException;
 import com.eonmux.cadetcoder.harness.ledger.LedgerStats;
 import com.eonmux.cadetcoder.harness.ledger.Transition;
-import com.eonmux.cadetcoder.harness.model.ModelRecord;
 import com.eonmux.cadetcoder.harness.model.ModelStoreException;
+import com.eonmux.cadetcoder.harness.run.RecordedRun;
+import com.eonmux.cadetcoder.harness.run.RunRecord;
+import com.eonmux.cadetcoder.harness.run.RunRecordException;
+import com.eonmux.cadetcoder.ui.CommandUsage;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
 
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.function.Supplier;
 
 /**
  * Opens the records that {@code agent} runs leave behind.
@@ -39,7 +40,7 @@ import java.util.Optional;
  * is unmistakably theirs.</p>
  */
 @picocli.CommandLine.Command (name = "runs", description = "Read what past agent runs recorded")
-public class RunsCommand implements CommandRegistry.Command {
+public final class RunsCommand implements CommandRegistry.Command {
 
     /** How wide a run's name column is: {@code yyyyMMdd-HHmmss} and a few characters of suffix. */
     private static final int NAME_WIDTH = 24;
@@ -53,8 +54,26 @@ public class RunsCommand implements CommandRegistry.Command {
     /** How many transitions {@code runs ledger} prints when it is not told. */
     private static final int DEFAULT_TRANSITIONS = 20;
 
-    /** How much of a run's notes is printed before the reader is sent to the file. */
-    private static final int NOTES_LINES = 40;
+    /** Where the project whose runs are read is, asked each time the command runs. */
+    private final Supplier<Path> project;
+
+    /**
+     * @param project where the project whose runs are read is; asked on every run rather than once,
+     *                so the command reads the project it is run in, not the one it was built in
+     */
+    public RunsCommand(Supplier<Path> project) {
+        this.project = Objects.requireNonNull(project, "project");
+    }
+
+    /**
+     * The project as every other command in this tool means it: the directory this process was
+     * started in.
+     *
+     * @return that directory
+     */
+    public static Path workingDirectory() {
+        return Paths.get(System.getProperty("user.dir"));
+    }
 
     @Override
     public int execute(String[] args) {
@@ -73,14 +92,9 @@ public class RunsCommand implements CommandRegistry.Command {
         }
     }
 
-    /**
-     * The project whose runs are being read.
-     *
-     * <p>The directory this process was started in, which is what every other command in this tool
-     * means by "the project". Overridable so a test can point one at a project it made.</p>
-     */
-    protected Path project() {
-        return Paths.get(System.getProperty("user.dir"));
+    /** @return the project whose runs are being read */
+    private Path project() {
+        return project.get();
     }
 
     /** Every run this project has a record of, newest first. */
@@ -108,79 +122,7 @@ public class RunsCommand implements CommandRegistry.Command {
         if (found.isEmpty()) {
             return noSuchRun(reference);
         }
-        RecordedRun run   = found.get();
-        boolean     whole = true;
-        OutputFormatter.printHeader("Run " + run.name());
-        Optional<RunSummary> summary = run.summary();
-        if (summary.isPresent()) {
-            printIndented(summary.get().render());
-        } else {
-            OutputFormatter.printWarning("  " + run.problem()
-                                                   .orElse("this record says nothing about itself"));
-            whole = false;
-        }
-        whole &= showEvidence(run);
-        whole &= showModels(run);
-        showNotes(run);
-        OutputFormatter.printInfo("  record: " + run.record().directory());
-        return whole ? 0 : 1;
-    }
-
-    /**
-     * What really happened, in the few numbers it comes to.
-     *
-     * <p>Reported rather than thrown, so that a run whose ledger was damaged still shows what it was
-     * asked to do and where the rest of its record is. The failure is what the exit code is for.</p>
-     *
-     * @return whether it could be read
-     */
-    private boolean showEvidence(RecordedRun run) {
-        try {
-            Optional<LedgerStats> evidence = run.evidence();
-            OutputFormatter.printInfo("  " + evidence.map(LedgerStats::render)
-                                                     .orElse("ledger: nothing was recorded"));
-            return true;
-        } catch (LedgerException failure) {
-            OutputFormatter.printError("  " + failure.getMessage());
-            return false;
-        }
-    }
-
-    /** @return whether the models this run wrote could be read */
-    private boolean showModels(RecordedRun run) {
-        try {
-            List<ModelRecord> models = run.models();
-            if (models.isEmpty()) {
-                OutputFormatter.printInfo("  models: none were written");
-                return true;
-            }
-            OutputFormatter.printInfo("  models: " + models.size()
-                                      + (models.size() == 1 ? " version" : " versions"));
-            for (ModelRecord model : models) {
-                OutputFormatter.printInfo("    " + model.render());
-            }
-            return true;
-        } catch (ModelStoreException failure) {
-            OutputFormatter.printError("  " + failure.getMessage());
-            return false;
-        }
-    }
-
-    /** What the agent wrote down for itself, up to the point where a terminal stops being useful. */
-    private void showNotes(RecordedRun run) {
-        Optional<String> notes = run.notes();
-        if (notes.isEmpty() || notes.get().isBlank()) {
-            return;
-        }
-        String[] lines = notes.get().split("\n", -1);
-        OutputFormatter.printSubheader("Notes");
-        for (int at = 0; at < Math.min(lines.length, NOTES_LINES); at++) {
-            OutputFormatter.println(lines[at]);
-        }
-        if (lines.length > NOTES_LINES) {
-            OutputFormatter.printInfo("... " + (lines.length - NOTES_LINES) + " more lines in "
-                                      + run.record().notes());
-        }
+        return RecordedRunReport.printInFull(found.get()) ? 0 : 1;
     }
 
     /** The last few things that really happened, as the chain recorded them. */
@@ -189,14 +131,10 @@ public class RunsCommand implements CommandRegistry.Command {
         if (found.isEmpty()) {
             return noSuchRun(reference);
         }
-        int count = DEFAULT_TRANSITIONS;
-        if (howMany != null) {
-            try {
-                count = Math.max(1, Integer.parseInt(howMany.trim()));
-            } catch (NumberFormatException notANumber) {
-                OutputFormatter.printError("Not a number of transitions: " + howMany);
-                return 1;
-            }
+        OptionalInt count = transitionCount(howMany);
+        if (count.isEmpty()) {
+            OutputFormatter.printError("Not a number of transitions: " + howMany);
+            return 1;
         }
         RecordedRun           run      = found.get();
         Optional<LedgerStats> evidence = run.evidence();
@@ -205,14 +143,35 @@ public class RunsCommand implements CommandRegistry.Command {
                                       + run.record().directory());
             return 0;
         }
+        printLedgerTail(run, evidence.get(), count.getAsInt());
+        return 0;
+    }
+
+    /**
+     * How many transitions {@code runs ledger} was asked for.
+     *
+     * @param howMany the number as typed, or null when none was given
+     * @return the count, at least 1; empty when the text is not a number
+     */
+    static OptionalInt transitionCount(String howMany) {
+        if (howMany == null) {
+            return OptionalInt.of(DEFAULT_TRANSITIONS);
+        }
+        try {
+            return OptionalInt.of(Math.max(1, Integer.parseInt(howMany.trim())));
+        } catch (NumberFormatException notANumber) {
+            return OptionalInt.empty();
+        }
+    }
+
+    private static void printLedgerTail(RecordedRun run, LedgerStats evidence, int count) {
         List<Transition> tail = run.lastTransitions(count);
         OutputFormatter.printHeader("Ledger of " + run.name() + "  (last " + tail.size() + " of "
-                                    + evidence.get().transitions() + ")");
+                                    + evidence.transitions() + ")");
         for (Transition transition : tail) {
             OutputFormatter.printInfo("  " + oneLine(transition.toString(), TRANSITION_WIDTH));
         }
         OutputFormatter.printInfo("  in full: " + run.record().ledger());
-        return 0;
     }
 
     private int noSuchRun(String reference) {
@@ -246,20 +205,14 @@ public class RunsCommand implements CommandRegistry.Command {
                                    .orElse("this record says nothing about itself"));
     }
 
-    private static void printIndented(String block) {
-        for (String line : block.split("\n", -1)) {
-            OutputFormatter.printInfo("  " + line);
-        }
-    }
-
     /** @return the text on one line, whole */
     private static String flat(String text) {
         return text == null ? "" : text.replaceAll("\\s+", " ").strip();
     }
 
     private static String oneLine(String text, int width) {
-        String flat = text == null ? "" : text.replaceAll("\\s+", " ").strip();
-        return flat.length() <= width ? flat : flat.substring(0, width - 3) + "...";
+        String whole = flat(text);
+        return whole.length() <= width ? whole : whole.substring(0, width - 3) + "...";
     }
 
     private static String argument(String[] args, int index) {

@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.commands;
 
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Where the shell's console currently is: how far the transcript is scrolled, what is focused, and
@@ -22,6 +23,12 @@ import java.util.List;
  * out and how far it was scrolled -- facts only the draw knows. So the draw records them, and the
  * click maps backwards through what was actually shown rather than through what the event path
  * guesses is shown now.</p>
+ *
+ * <h2>Why it holds the background work</h2>
+ *
+ * <p>Besides the transcript's results, what the console can focus is the session's workers and
+ * jobs, and every part that moves, draws or describes that focus has to see the same list of them.
+ * So the list comes with the console rather than being looked up by each part.</p>
  */
 final class ShellConsoleView {
 
@@ -68,13 +75,23 @@ final class ShellConsoleView {
 
     // ------------------------------------------------------------------ what the last frame drew
 
-    private volatile int[]        rowOwners;
-    private volatile int          hitTop;
-    private volatile int          hitLeft;
-    private volatile int          hitWidth;
-    private volatile int          hitHeight;
-    private volatile int          hitScroll;
-    private volatile List<String> documentLines = List.of();
+    /** Replaced whole by each frame, and by a drag that moves the view; see {@link ShellHitMap}. */
+    private volatile ShellHitMap hits = ShellHitMap.NONE;
+
+    // ------------------------------------------------------------------ what can be focused
+
+    /** The session's workers and jobs, each of which the console can focus. */
+    private final BackgroundPanes background;
+
+    /** @param background the session's workers and jobs, each of which the console can focus */
+    ShellConsoleView(BackgroundPanes background) {
+        this.background = Objects.requireNonNull(background, "background");
+    }
+
+    /** @return the session's workers and jobs, each of which the console can focus */
+    BackgroundPanes background() {
+        return background;
+    }
 
     // ================================================================== live transcript
 
@@ -159,7 +176,7 @@ final class ShellConsoleView {
             return false;
         }
         scrollOffset = moved;
-        hitScroll    = moved;
+        hits         = hits.scrolledTo(moved);
         return true;
     }
 
@@ -408,96 +425,48 @@ final class ShellConsoleView {
     /**
      * Records what the live transcript just drew, so a click or a drag can be mapped back to it.
      *
-     * <p>The scroll is floored at zero here rather than in each reader: a frame that hid a negative
-     * number of lines is not a frame, and a row resolved from one would index behind the start of
-     * the document -- differently in each reader, since only one of them bounds-checks.</p>
-     *
-     * @param lines     the raw text of every rendered line, in order
-     * @param owners    the transcript segment owning each of those lines
-     * @param top       the content area's first terminal row
-     * @param left      its first terminal column
-     * @param width     its width in columns
-     * @param height    its height in rows
-     * @param scroll    how many lines were hidden above the top
+     * @param drawn the rendered lines, who owns each, where they went and how far they were scrolled
      */
-    void publish(List<String> lines, int[] owners, int top, int left, int width, int height,
-                 int scroll) {
-        documentLines = lines == null ? List.of() : lines;
-        rowOwners     = owners;
-        hitTop        = top;
-        hitLeft       = left;
-        hitWidth      = width;
-        hitHeight     = height;
-        hitScroll     = Math.max(0, scroll);
+    void publish(ShellHitMap drawn) {
+        hits = drawn == null ? ShellHitMap.NONE : drawn;
     }
 
     /** The raw text of every line the last live frame drew. */
     List<String> documentLines() {
-        return documentLines;
+        return hits.lines();
     }
 
     /**
      * The document row under a terminal row, clamped to the content.
      *
-     * <p>An empty console has no rows, so a click in one lands on nothing. It used to land on row
-     * zero: {@code Math.max(0, size() - 1)} floors an empty document's last row at zero rather than
-     * at "there is none", so a click on the blank console after {@code Ctrl+L} began a selection
-     * over no text and, with it, froze auto-follow. Nothing on screen said why, and the next output
-     * to arrive scrolled past unseen -- which reads exactly like a hang.</p>
-     *
      * @param y the terminal row
      * @return the row, or {@link #NOTHING} when the cell is outside the console or it is empty
+     * @see ShellHitMap#rowAt(int)
      */
     int documentRowAt(int y) {
-        if (rowOwners == null || documentLines.isEmpty() || y < hitTop || y >= hitTop + hitHeight) {
-            return NOTHING;
-        }
-        return Math.min(hitScroll + (y - hitTop), documentLines.size() - 1);
+        return hits.rowAt(y);
     }
 
     /**
      * The document row a drag at this terminal row is pointing at, clamped into the visible window.
      *
-     * <p>Where {@link #documentRowAt(int)} answers "nothing" outside the console, this answers with
-     * the nearest row on screen. A drag is allowed to leave the console -- the terminal keeps
-     * reporting it anywhere in its window while the button is down -- and the far end of the
-     * selection has to keep moving when it does, or pulling past the edge selects nothing further
-     * however far the view scrolls.</p>
-     *
      * @param y the terminal row
      * @return the row, or {@link #NOTHING} when there is no document
+     * @see ShellHitMap#rowNear(int)
      */
     int documentRowNear(int y) {
-        if (rowOwners == null || documentLines.isEmpty()) {
-            return NOTHING;
-        }
-        int offset = Math.max(0, Math.min(y - hitTop, Math.max(0, hitHeight - 1)));
-        return Math.min(hitScroll + offset, documentLines.size() - 1);
+        return hits.rowNear(y);
     }
 
     /**
      * How far a drag at this terminal row asks the transcript to move.
      *
-     * <p>The first and last rows of the console are the trigger, and the pull grows with the
-     * distance past them. That distance is the only thing the user can vary: the terminal reports a
-     * drag anywhere in its window, so the pointer can sit several rows below the console over the
-     * input line and the status bar, but no further.</p>
-     *
      * @param y the terminal row
      * @return lines to scroll, negative for older lines; {@code 0} to stay where it is
+     * @see ShellHitMap#dragScrollLines(int, int)
      */
     int dragScrollLines(int y) {
-        if (rowOwners == null || documentLines.isEmpty() || hitHeight <= 0) {
-            return 0;
-        }
-        int last = hitTop + hitHeight - 1;
-        if (y <= hitTop) {
-            return -Math.min(1 + (hitTop - y), maxDragScrollLines());
-        }
-        if (y >= last) {
-            return Math.min(1 + (y - last), maxDragScrollLines());
-        }
-        return 0;
+        return hits.dragScrollLines(y, maxDragScrollLines());
     }
 
     /**
@@ -516,8 +485,7 @@ final class ShellConsoleView {
      * @return the column, never negative
      */
     int documentColumnAt(int x) {
-        int column = x - hitLeft;
-        return column < 0 ? 0 : column;
+        return hits.columnAt(x);
     }
 
     /**
@@ -531,18 +499,7 @@ final class ShellConsoleView {
      * @return whether a result was focused
      */
     boolean focusSegmentAt(int x, int y) {
-        int[] owners = rowOwners;
-        if (owners == null) {
-            return false;
-        }
-        if (x < hitLeft || x >= hitLeft + hitWidth || y < hitTop || y >= hitTop + hitHeight) {
-            return false;
-        }
-        int row = hitScroll + (y - hitTop);
-        if (row >= owners.length) {
-            return false;
-        }
-        int segment = owners[row];
+        int segment = hits.segmentAt(x, y);
         if (segment < 0) {
             return false;
         }

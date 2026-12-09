@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.net;
 
-import com.eonmux.cadetcoder.ai.PromptData;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.testing.TestClock;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.After;
 import org.junit.Before;
@@ -45,11 +46,8 @@ public class OpenAIBackendTest {
         System.setProperty(RetryPolicy.MAX_DELAY_MS_PROPERTY, "5");
 
         // Create backend with mocked HttpClient
-        openAIBackend = new OpenAIBackend(MODEL_NAME, API_ENDPOINT, API_KEY) {
-            {
-                this.httpClient = mockHttpClient;
-            }
-        };
+        openAIBackend = new OpenAIBackend(MODEL_NAME, API_ENDPOINT, API_KEY,
+                                          new BackendLink(mockHttpClient, TestClock.standing()));
     }
 
     @After
@@ -67,7 +65,8 @@ public class OpenAIBackendTest {
         String apiKey      = "custom-key";
 
         // When
-        OpenAIBackend backend = new OpenAIBackend(modelName, apiEndpoint, apiKey);
+        OpenAIBackend backend = new OpenAIBackend(modelName, apiEndpoint, apiKey,
+                                                  BackendLink.shared(TestClock.standing()));
 
         // Then
         assertThat(backend.getModelName()).isEqualTo(modelName);
@@ -77,7 +76,8 @@ public class OpenAIBackendTest {
     @Test
     public void constructor_WithNullApiKey_NotAvailable() {
         // When
-        OpenAIBackend backend = new OpenAIBackend(MODEL_NAME, API_ENDPOINT, null);
+        OpenAIBackend backend = new OpenAIBackend(MODEL_NAME, API_ENDPOINT, null,
+                                                  BackendLink.shared(TestClock.standing()));
 
         // Then
         assertThat(backend.isAvailable()).isFalse();
@@ -86,7 +86,8 @@ public class OpenAIBackendTest {
     @Test
     public void constructor_WithEmptyApiEndpoint_NotAvailable() {
         // When
-        OpenAIBackend backend = new OpenAIBackend(MODEL_NAME, "", API_KEY);
+        OpenAIBackend backend = new OpenAIBackend(MODEL_NAME, "", API_KEY,
+                                                  BackendLink.shared(TestClock.standing()));
 
         // Then
         assertThat(backend.isAvailable()).isFalse();

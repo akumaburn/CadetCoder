@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.agents;
 
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.commands.WorkersCommand;
 import org.junit.After;
 import org.junit.Before;
@@ -19,10 +20,16 @@ public class WorkersCommandTest {
     private final PrintStream           originalErr = System.err;
     private       WorkersCommand        command;
 
+    /** The register the command reads its runs from, which a test seeds with a run. */
+    private       WorkerRegistry        workers;
+    private       WorkerPool            pool;
+
     @Before
     public void setUp() {
-        command = new WorkersCommand();
-        WorkerRegistry.clear();
+        TestServices services = TestServices.create();
+        command = services.command(WorkersCommand.class);
+        workers = services.background().workers();
+        pool    = services.workerPool();
         PrintStream sink = new PrintStream(captured);
         System.setOut(sink);
         System.setErr(sink);
@@ -32,7 +39,6 @@ public class WorkersCommandTest {
     public void tearDown() {
         System.setOut(originalOut);
         System.setErr(originalErr);
-        WorkerRegistry.clear();
     }
 
     private String output() {
@@ -80,7 +86,7 @@ public class WorkersCommandTest {
 
     @Test
     public void aRecordedRunCanBeListedAndReprinted() {
-        WorkerRegistry.setActive(WorkerRun.finished(List.of(
+        workers.setActive(WorkerRun.finished(List.of(
                 new WorkerResult(new WorkerTask(1, "review retries", ""),
                                  WorkerResult.Status.COMPLETED, List.of("found three"), 1200, null),
                 new WorkerResult(new WorkerTask(2, "review the UI", ""),
@@ -97,7 +103,7 @@ public class WorkersCommandTest {
 
     @Test
     public void askingForAWorkerTheRunDidNotHaveIsAnError() {
-        WorkerRegistry.setActive(WorkerRun.finished(List.of(
+        workers.setActive(WorkerRun.finished(List.of(
                 new WorkerResult(new WorkerTask(1, "only task", ""),
                                  WorkerResult.Status.COMPLETED, List.of(), 100, null))));
 
@@ -110,7 +116,7 @@ public class WorkersCommandTest {
         // A stopped run has gaps: worker 2 never reported, so the results are [1, 3]. Addressing
         // them by position made `show 2` print worker 3 under worker 2's name and `show 3` claim
         // there was no such worker -- both wrong, and neither of them visibly so.
-        WorkerRegistry.setActive(WorkerRun.finished(List.of(
+        workers.setActive(WorkerRun.finished(List.of(
                 new WorkerResult(new WorkerTask(1, "review retries", ""),
                                  WorkerResult.Status.COMPLETED, List.of("first said this"), 100, null),
                 new WorkerResult(new WorkerTask(3, "review the UI", ""),
@@ -158,11 +164,12 @@ public class WorkersCommandTest {
 
     @Test
     public void waitRejectsSomethingThatIsNotANumberOfSeconds() {
-        WorkerRegistry.setActive(WorkerPool.start(
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        workers.setActive(pool.start(
                 java.util.List.of(new WorkerTask(1, "t", "")), 0, null,
                 (task, steps) -> {
                     try {
-                        Thread.sleep(200);
+                        release.await(10, java.util.concurrent.TimeUnit.SECONDS);
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                     }
@@ -172,15 +179,15 @@ public class WorkersCommandTest {
             assertThat(command.execute(new String[]{"wait", "soon"})).isEqualTo(1);
             assertThat(output()).contains("Not a number of seconds");
         } finally {
-            WorkerRegistry.active().ifPresent(com.eonmux.cadetcoder.agents.WorkerRun::cancel);
-            WorkerRegistry.clear();
+            release.countDown();
+            workers.active().ifPresent(WorkerRun::cancel);
         }
     }
 
     @Test
     public void asecondRunIsRefusedWhileTheFirstIsStillGoing() {
         java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
-        WorkerRegistry.setActive(WorkerPool.start(
+        workers.setActive(pool.start(
                 java.util.List.of(new WorkerTask(1, "t", "")), 0, null,
                 (task, steps) -> {
                     try {
@@ -197,8 +204,7 @@ public class WorkersCommandTest {
             assertThat(output()).contains("already running").contains("workers stop");
         } finally {
             release.countDown();
-            WorkerRegistry.active().ifPresent(com.eonmux.cadetcoder.agents.WorkerRun::cancel);
-            WorkerRegistry.clear();
+            workers.active().ifPresent(WorkerRun::cancel);
         }
     }
 }

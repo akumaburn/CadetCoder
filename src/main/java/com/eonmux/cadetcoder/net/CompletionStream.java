@@ -1,24 +1,20 @@
 package com.eonmux.cadetcoder.net;
 
-import com.eonmux.cadetcoder.ai.metrics.ReportedUsage;
-import com.eonmux.cadetcoder.ai.metrics.TokenUsage;
-import com.eonmux.cadetcoder.security.SecretRedactor;
-import com.fasterxml.jackson.databind.ObjectMapper;
-
 import java.io.BufferedReader;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.InterruptedIOException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
-import java.util.List;
-import java.util.Map;
+import java.time.Clock;
+import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.TimeoutException;
 
 /**
  * One Chat Completions request sent as a server-sent-event stream, read as it arrives.
@@ -48,54 +44,62 @@ import java.util.concurrent.atomic.AtomicLong;
  *
  * <h2>The deadline</h2>
  *
- * <p>A blocking {@code read()} on the body cannot be timed out directly, so a watch runs beside
- * the reader and closes the stream when the whole-exchange deadline passes or the reading thread
- * is interrupted. Closing the socket unblocks the read, which surfaces as the ordinary transport
- * failure the retry loop already knows how to classify -- the same failure a blocked completion
- * produces today, so streaming changes the liveness and not the failure semantics.</p>
+ * <p>A blocking {@code read()} on the body cannot be timed out directly, so a {@link BodyWatch}
+ * runs beside every read of the body -- the stream, a plain completion, and an error report alike
+ * -- and closes it when the whole-exchange deadline passes or the reading thread is interrupted.
+ * Closing the socket unblocks the read, which surfaces as the ordinary transport failure the retry
+ * loop already knows how to classify, or as a stop when it was the user's.</p>
+ *
+ * <p>Stateless, and therefore safe to use from any thread; each call reads on the calling
+ * thread.</p>
  */
 final class CompletionStream {
 
     /** Byte ceiling for a plain (non-streamed) body, which is read whole when it is not a stream. */
     private static final long PLAIN_BODY_LIMIT_BYTES = 64L * 1024 * 1024;
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
-
-    /**
-     * One daemon thread for every stream's watch. Scheduled once a second per stream, it does
-     * nothing but compare two clocks and close a socket when one of them runs out.
-     */
-    private static final ScheduledExecutorService WATCH = Executors.newSingleThreadScheduledExecutor(r -> {
-        Thread t = new Thread(r, "cadet-stream-watch");
-        t.setDaemon(true);
-        return t;
-    });
+    /** Byte ceiling for an error body, read only to report it; whatever arrives is enough of it. */
+    private static final long ERROR_BODY_LIMIT_BYTES = 1024L * 1024;
 
     private CompletionStream() {
     }
 
-    /** What one streamed request produced. */
-    static final class Result {
-
-        final boolean eventStream;
-        final String  plainBody;
-        final String  content;
-        final String  reasoning;
-
-        private Result(boolean eventStream, String plainBody, String content, String reasoning) {
-            this.eventStream = eventStream;
-            this.plainBody   = plainBody;
-            this.content     = content;
-            this.reasoning   = reasoning;
-        }
+    /**
+     * What one streamed request produced: either the assembled stream, or the plain body of a
+     * provider that answered with an ordinary completion instead.
+     *
+     * @param plainBody the plain body, or {@code null} when the answer was an event stream
+     * @param content   the streamed reply, or {@code null} for a plain body
+     * @param reasoning the streamed reasoning, or {@code null} for a plain body
+     */
+    record Result(String plainBody, String content, String reasoning) {
 
         static Result streamed(String content, String reasoning) {
-            return new Result(true, null, content, reasoning);
+            return new Result(null, content, reasoning);
         }
 
         static Result plain(String body) {
-            return new Result(false, body, null, null);
+            return new Result(body, null, null);
         }
+
+        /** @return whether the provider answered with the event stream that was asked for */
+        boolean eventStream() {
+            return plainBody == null;
+        }
+    }
+
+    /**
+     * One request to send.
+     *
+     * @param client               the shared client
+     * @param request              the request, whose body must ask for a stream
+     * @param target               who is asked, for the typed failures
+     * @param headerTimeoutSeconds how long to wait for the response headers
+     * @param clock                what the wait a provider asks for until a stated date is
+     *                             measured from
+     */
+    record Call(HttpClient client, HttpRequest request, ProviderExchange target,
+                int headerTimeoutSeconds, Clock clock) {
     }
 
     /** Told about each reasoning delta as it comes off the wire, for the live display. */
@@ -104,217 +108,159 @@ final class CompletionStream {
     }
 
     /**
-     * Sends {@code request} and reads what comes back.
+     * Sends a request and reads what comes back.
      *
-     * @param client               the shared client
-     * @param request              the request, whose body must ask for a stream
-     * @param provider             provider label for the typed failures
-     * @param model                model label for the typed failures
-     * @param endpoint             endpoint for the typed failures
-     * @param headerTimeoutSeconds how long to wait for the response headers
-     * @param deadlineSeconds      ceiling for the whole exchange, body included
-     * @param listener             told about reasoning deltas; may be {@code null}
+     * @param call            the request and who it is for
+     * @param deadlineSeconds ceiling for the whole exchange, body included
+     * @param listener        told about reasoning deltas; may be {@code null}
      * @return what the provider produced
+     * @throws LLMException on any failure, typed as the blocking send types it, and of kind
+     *                      {@link LLMException.Kind#STOPPED} when the reading thread is interrupted
      */
-    static Result send(HttpClient client, HttpRequest request, String provider, String model,
-                       String endpoint, int headerTimeoutSeconds, int deadlineSeconds,
-                       Listener listener) throws Exception {
+    static Result send(Call call, int deadlineSeconds, Listener listener) {
+        ProviderExchange          target   = call.target();
+        HttpResponse<InputStream> response = awaitHeaders(call);
+        if (response.statusCode() != 200) {
+            String body = errorBody(response.body(), deadlineSeconds);
+            throw LLMErrorMapper.fromStatus(target, response.statusCode(), body,
+                                            RetryAfter.from(response.headers(),
+                                                            call.clock().instant()));
+        }
+        String contentType = response.headers().firstValue("Content-Type").orElse("");
+        if (!contentType.toLowerCase(Locale.ROOT).contains("text/event-stream")) {
+            // Not a stream, though one was asked for: a proxy that ignores the parameter. The
+            // body is an ordinary completion, and the caller's own parser reads it unchanged.
+            return Result.plain(plainBody(response.body(), contentType, target, deadlineSeconds));
+        }
+        return readStream(response.body(), target, deadlineSeconds, listener);
+    }
+
+    /** Sends the request and waits, for no longer than the call allows, for the headers. */
+    private static HttpResponse<InputStream> awaitHeaders(Call call) {
+        ProviderExchange target  = call.target();
+        int              seconds = Math.max(1, call.headerTimeoutSeconds());
         CompletableFuture<HttpResponse<InputStream>> inFlight =
-                client.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream());
-        HttpResponse<InputStream> response;
+                call.client().sendAsync(call.request(), HttpResponse.BodyHandlers.ofInputStream());
         try {
-            response = inFlight.get(Math.max(1, headerTimeoutSeconds), TimeUnit.SECONDS);
-        } catch (java.util.concurrent.TimeoutException e) {
+            return inFlight.get(seconds, TimeUnit.SECONDS);
+        } catch (TimeoutException e) {
             inFlight.cancel(true);
-            throw new LLMTransportException(provider, model, endpoint,
-                    new java.io.IOException("No response headers within "
-                                            + Math.max(1, headerTimeoutSeconds) + "s", e));
+            throw unreachable(target, new IOException("No response headers within " + seconds + "s", e));
         } catch (InterruptedException e) {
             inFlight.cancel(true);
-            throw e;
-        } catch (java.util.concurrent.ExecutionException e) {
+            Thread.currentThread().interrupt();
+            throw stopped(target, e);
+        } catch (ExecutionException e) {
             inFlight.cancel(true);
             // Wrapped, not rethrown raw: the retry loop in the backend classifies failures by
             // type, and a connection refused is exactly as retryable coming from a streamed
             // request as from a plain one.
-            Throwable cause = e.getCause() == null ? e : e.getCause();
-            if (cause instanceof java.io.IOException io) {
-                throw new LLMTransportException(provider, model, endpoint, io);
-            }
-            throw new LLMTransportException(provider, model, endpoint, cause);
+            throw unreachable(target, failureIn(e));
         }
+    }
 
-        if (response.statusCode() != 200) {
-            String body = drain(response.body());
-            throw LLMErrorMapper.fromStatus(provider, model, endpoint, response.statusCode(),
-                                            body, response.headers());
+    /** What actually went wrong inside a failed send: its cause, or the failure itself without one. */
+    private static Throwable failureIn(ExecutionException e) {
+        return e.getCause() == null ? e : e.getCause();
+    }
+
+    /** Reads a plain completion whole, under the same watch a stream is read under. */
+    private static String plainBody(InputStream raw, String contentType, ProviderExchange target,
+                                    int deadlineSeconds) {
+        StringBuilder body = new StringBuilder();
+        try (InputStream in = raw; BodyWatch watch = BodyWatch.over(in, deadlineSeconds)) {
+            readPlain(in, contentType, body, new Reading(target, watch, "body"));
+        } catch (IOException ignored) {
+            // Only closing the body fails here, once it has been read: readPlain reports its own.
         }
+        return body.toString();
+    }
 
-        String contentType = response.headers().firstValue("Content-Type").orElse("");
-        if (!contentType.toLowerCase().contains("text/event-stream")) {
-            // Not a stream, though one was asked for: a proxy that ignores the parameter. The
-            // body is an ordinary completion, and the caller's own parser reads it unchanged.
-            // The watch runs over this read too: a body that stalls here is stalled all the same.
-            StringBuilder body = new StringBuilder();
-            long deadlineNanos = System.nanoTime()
-                    + TimeUnit.SECONDS.toNanos(Math.max(1, deadlineSeconds));
-            try {
-                BoundedBody.readInto(response.body(), BoundedBody.charsetOf(contentType),
-                                     PLAIN_BODY_LIMIT_BYTES, body);
-            } catch (java.io.IOException e) {
-                if (System.nanoTime() - deadlineNanos >= 0) {
-                    throw new LLMTransportException(provider, model, endpoint,
-                    new java.io.IOException("Body did not finish within "
-                                            + Math.max(1, deadlineSeconds) + "s; headers arrived "
-                                            + "but the body stopped", e));
-                }
-                throw e;
-            } finally {
-                closeQuietly(response.body());
-            }
-            return Result.plain(body.toString());
+    private static void readPlain(InputStream raw, String contentType, StringBuilder into,
+                                  Reading reading) {
+        try {
+            BoundedBody.readInto(raw, BoundedBody.charsetOf(contentType), PLAIN_BODY_LIMIT_BYTES, into);
+        } catch (InterruptedIOException e) {
+            throw stopped(reading.target(), e);
+        } catch (IOException e) {
+            throw reading.failed(e);
         }
-
-        return readStream(response.body(), provider, model, endpoint, deadlineSeconds, listener);
     }
 
     /** Reads one event stream to its end, telling the listener about reasoning as it arrives. */
-    private static Result readStream(InputStream raw, String provider, String model,
-                                     String endpoint, int deadlineSeconds, Listener listener)
-            throws Exception {
-        long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(Math.max(1, deadlineSeconds));
-        AtomicLong watchdogRuns = new AtomicLong();
-        Thread reader = Thread.currentThread();
+    private static Result readStream(InputStream raw, ProviderExchange target, int deadlineSeconds,
+                                     Listener listener) {
+        StreamedReply reply = new StreamedReply(target, listener);
+        try (InputStream in = raw; BodyWatch watch = BodyWatch.over(in, deadlineSeconds)) {
+            readLines(in, reply, new Reading(target, watch, "stream"));
+        } catch (IOException ignored) {
+            // Only closing the stream fails here, once it has been read: readLines reports its own.
+        }
+        return reply.result();
+    }
 
-        // Closing the body is what unblocks a read() parked on a silent socket, so the watch does
-        // exactly that -- once the deadline has passed, or once the user interrupted the reader and
-        // nothing else would ever notice.
-        java.util.concurrent.ScheduledFuture<?> watch = WATCH.scheduleAtFixedRate(() -> {
-            watchdogRuns.incrementAndGet();
-            if (System.nanoTime() - deadlineNanos >= 0 || reader.isInterrupted()) {
-                closeQuietly(raw);
-            }
-        }, 1, 1, TimeUnit.SECONDS);
-
-        StringBuilder content   = new StringBuilder();
-        StringBuilder reasoning = new StringBuilder();
-        boolean done = false;
-        try (BufferedReader in = new BufferedReader(
-                new InputStreamReader(raw, StandardCharsets.UTF_8))) {
-            String line;
+    private static void readLines(InputStream raw, StreamedReply reply, Reading reading) {
+        try (BufferedReader in = new BufferedReader(new InputStreamReader(raw, StandardCharsets.UTF_8))) {
+            boolean done = false;
+            String  line;
             while (!done && (line = in.readLine()) != null) {
                 if (Thread.currentThread().isInterrupted()) {
-                    throw LLMException.stopped(provider, model, endpoint,
-                                               new java.io.InterruptedIOException("stream interrupted"));
+                    throw stopped(reading.target(), new InterruptedIOException("stream interrupted"));
                 }
-                done = acceptLine(line, provider, model, endpoint, content, reasoning, listener);
+                done = reply.accept(line);
             }
-        } catch (java.io.IOException e) {
-            // The watch closed the stream under us: deadline, or the user's stop. Tell the two
-            // apart the way the blocking send does, by whose interruption it was.
-            if (Thread.currentThread().isInterrupted() || e instanceof java.io.InterruptedIOException) {
-                throw LLMException.stopped(provider, model, endpoint,
-                                           new java.io.InterruptedIOException("stream interrupted"));
-            }
-            if (System.nanoTime() - deadlineNanos >= 0) {
-                throw new LLMTransportException(provider, model, endpoint,
-                new java.io.IOException("Stream did not finish within "
-                                        + Math.max(1, deadlineSeconds) + "s; headers arrived but the "
-                                        + "stream stopped", e));
-            }
-            throw e;
-        } finally {
-            watch.cancel(false);
-            closeQuietly(raw);
-        }
-        return Result.streamed(content.toString(), reasoning.toString());
-    }
-
-    /**
-     * Handles one line of an event stream.
-     *
-     * @return whether the stream said it was done
-     */
-    private static boolean acceptLine(String line, String provider, String model, String endpoint,
-                                      StringBuilder content, StringBuilder reasoning,
-                                      Listener listener) throws Exception {
-        if (line == null || line.isEmpty() || line.startsWith(":")) {
-            return false; // blank separator or an SSE comment
-        }
-        String payload;
-        if (line.startsWith("data:")) {
-            payload = line.substring("data:".length()).trim();
-        } else if (line.startsWith("event:") || line.startsWith("id:") || line.startsWith("retry:")) {
-            return false; // SSE framing this protocol does not use
-        } else {
-            // Some smaller servers separate their JSON from any framing and send the chunk bare.
-            // A line that opens with the brace of a chunk is read as one; anything else is a
-            // protocol slip worth naming rather than dropping.
-            if (line.stripLeading().startsWith("{")) {
-                payload = line.stripLeading();
-            } else {
-                throw new LLMProtocolException(provider, model, endpoint,
-                "unrecognised line in stream: " + com.eonmux.cadetcoder.security.SecretRedactor
-                        .redact(line.length() > 120 ? line.substring(0, 120) : line));
-            }
-        }
-        if (payload.isEmpty()) {
-            return false;
-        }
-        if ("[DONE]".equals(payload)) {
-            return true;
-        }
-
-        Map<String, Object> chunk = MAPPER.readValue(payload,
-                new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() { });
-        if (chunk.containsKey("error")) {
-            throw new LLMProtocolException(provider, model, endpoint,
-            TransientPayload.describe(payload));
-        }
-        // The provider's own token counts arrive on their own final chunk, with no choices on it.
-        if (chunk.get("usage") != null) {
-            ReportedUsage.report(TokenUsage.from(chunk).orElse(null));
-        }
-        if (!(chunk.get("choices") instanceof List<?> choices) || choices.isEmpty()) {
-            return false;
-        }
-        if (!(choices.get(0) instanceof Map<?, ?> choice)
-                || !(choice.get("delta") instanceof Map<?, ?> delta)) {
-            return false;
-        }        append(delta, "reasoning_content", reasoning, listener);
-        append(delta, "reasoning", reasoning, listener);
-        append(delta, "content", content, null);
-        return false;
-    }
-
-    /** Appends one delta field to its builder, telling the listener when it is the reasoning. */
-    private static void append(Map<?, ?> delta, String field, StringBuilder into, Listener listener) {
-        if (delta.get(field) instanceof String piece && !piece.isEmpty()) {
-            into.append(piece);
-            if (listener != null) {
-                listener.reasoningDelta(piece);
-            }
+        } catch (InterruptedIOException e) {
+            throw stopped(reading.target(), e);
+        } catch (IOException e) {
+            throw reading.failed(e);
         }
     }
 
     /** Reads a body for an error report; whatever arrives is more than enough of it. */
-    private static String drain(InputStream raw) {
-        try {
-            StringBuilder out = new StringBuilder();
-            BoundedBody.readInto(raw, StandardCharsets.UTF_8, 1024 * 1024, out);
-            return out.toString();
-        } catch (java.io.IOException e) {
+    private static String errorBody(InputStream raw, int deadlineSeconds) {
+        StringBuilder out = new StringBuilder();
+        try (InputStream in = raw; BodyWatch ignored = BodyWatch.over(in, deadlineSeconds)) {
+            BoundedBody.readInto(in, StandardCharsets.UTF_8, ERROR_BODY_LIMIT_BYTES, out);
+        } catch (IOException unreadable) {
+            // The status already says what failed; a body that cannot be read adds nothing to it.
             return "";
-        } finally {
-            closeQuietly(raw);
         }
+        return out.toString();
     }
 
-    private static void closeQuietly(InputStream raw) {
-        try {
-            raw.close();
-        } catch (java.io.IOException ignored) {
-            // the socket is going away either way
+    private static LLMException unreachable(ProviderExchange target, Throwable cause) {
+        return new LLMTransportException(target.provider(), target.model(), target.endpoint(), cause);
+    }
+
+    private static LLMException stopped(ProviderExchange target, Throwable cause) {
+        return LLMException.stopped(target.provider(), target.model(), target.endpoint(), cause);
+    }
+
+    /**
+     * One body being read under its watch, and what to say when the read fails.
+     *
+     * @param target who answered
+     * @param watch  the watch over the read
+     * @param noun   what is being read, "body" or "stream", for the failure that names it
+     */
+    private record Reading(ProviderExchange target, BodyWatch watch, String noun) {
+
+        /**
+         * Why the read failed. The watch closes the body under the reader on a deadline or a stop,
+         * and the two are told apart the way the blocking send tells them apart: by whose
+         * interruption it was.
+         */
+        LLMException failed(IOException e) {
+            if (Thread.currentThread().isInterrupted()) {
+                return stopped(target, e);
+            }
+            if (watch.expired()) {
+                String what = Character.toUpperCase(noun.charAt(0)) + noun.substring(1);
+                return unreachable(target, new IOException(
+                        what + " did not finish within " + watch.seconds() + "s; headers arrived but the "
+                                + noun + " stopped", e));
+            }
+            return unreachable(target, e);
         }
     }
 }

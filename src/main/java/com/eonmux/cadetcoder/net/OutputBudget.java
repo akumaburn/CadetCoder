@@ -23,11 +23,11 @@ package com.eonmux.cadetcoder.net;
  * <h2>The one wire that cannot be told "no limit"</h2>
  *
  * <p>Anthropic's Messages API requires {@code max_tokens} and rejects a request without it. That
- * backend sends the model's own published output limit instead, which it reads from
- * {@link com.eonmux.cadetcoder.ai.OutputWindow}. A fixed number would not do: the ceiling is per
- * model, and asking above a model's ceiling is a 400.</p>
+ * backend sends the model's own published output limit instead, which it asks of the
+ * {@link RequiredOutputCeiling} it is given. A fixed number would not do: the ceiling is per model,
+ * and asking above a model's ceiling is a 400.</p>
  *
- * <p>{@link com.eonmux.cadetcoder.ai.OutputWindow} answers the related question of how many tokens
+ * <p>{@code OutputWindow} answers the related question of how many tokens
  * the model may produce even when no ceiling is sent, which the compactor needs so it can hold room
  * back in the input window for a reply.</p>
  */
@@ -40,6 +40,15 @@ public final class OutputBudget {
      * zero already means "unbounded" in this tool.</p>
      */
     public static final int UNLIMITED = 0;
+
+    /**
+     * The ceiling sent when nothing better is known.
+     *
+     * <p>Chosen as the largest value no current API refuses. It is the whole allowance of the
+     * smallest Claude models, so the Anthropic wire can send it to any of them without earning a
+     * 400, and it is well under what every other provider permits.</p>
+     */
+    public static final int ASSUMED_CEILING = 4096;
 
     private OutputBudget() {
     }

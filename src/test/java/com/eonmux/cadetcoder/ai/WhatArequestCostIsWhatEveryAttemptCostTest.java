@@ -1,15 +1,13 @@
 package com.eonmux.cadetcoder.ai;
 
 import com.eonmux.cadetcoder.ai.metrics.ReportedUsage;
-import com.eonmux.cadetcoder.ai.metrics.RequestMetricsRecorder;
 import com.eonmux.cadetcoder.ai.metrics.TokenUsage;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
-import com.eonmux.cadetcoder.session.SessionManager;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.config.AiConfig;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.MockedStatic;
 
 import java.util.HashMap;
 import java.util.List;
@@ -21,7 +19,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 /**
@@ -44,35 +41,30 @@ import static org.mockito.Mockito.when;
  */
 class WhatArequestCostIsWhatEveryAttemptCostTest {
 
-    private AIClientFactory originalFactory;
+    /** The client the tool is connected to; each test says how it answers. */
+    private AIClient connected;
+
+    private final TestServices services = TestServices.answeredBy(new ModelChoice() {
+        @Override
+        public AIClient choose() {
+            return connected;
+        }
+
+        @Override
+        public AIClient forModel(String model) {
+            return connected;
+        }
+    });
 
     @BeforeEach
-    void setUp() throws Exception {
-        resetManager();
-        RequestMetricsRecorder.getInstance().resetAll();
+    void setUp() {
         ReportedUsage.clear();
     }
 
     @AfterEach
-    void tearDown() throws Exception {
-        System.clearProperty(AIManager.RETRY_BACKOFF_PROPERTY);
-        resetManager();
-        if (originalFactory != null) {
-            AIManager.setClientFactory(originalFactory);
-        }
-        RequestMetricsRecorder.getInstance().resetAll();
+    void tearDown() {
+        System.clearProperty(CompletionService.RETRY_BACKOFF_PROPERTY);
         ReportedUsage.clear();
-    }
-
-    private void resetManager() throws Exception {
-        java.lang.reflect.Field instance = AIManager.class.getDeclaredField("instance");
-        instance.setAccessible(true);
-        instance.set(null, null);
-        java.lang.reflect.Field factoryField = AIManager.class.getDeclaredField("clientFactory");
-        factoryField.setAccessible(true);
-        if (originalFactory == null) {
-            originalFactory = (AIClientFactory) factoryField.get(null);
-        }
     }
 
     /**
@@ -81,45 +73,31 @@ class WhatArequestCostIsWhatEveryAttemptCostTest {
      */
     private void completeAnsweringInTurn(List<String> replies, List<TokenUsage> usages)
             throws Exception {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class);
-             MockedStatic<SessionManager> sessionMock = mockStatic(SessionManager.class)) {
 
-            ConfigManager          configManager = mock(ConfigManager.class);
-            Configuration          config        = mock(Configuration.class);
-            Configuration.AiConfig aiConfig      = mock(Configuration.AiConfig.class);
-            when(aiConfig.getApiEndpoint()).thenReturn("http://localhost:8012");
-            when(aiConfig.getModel()).thenReturn("test-model");
-            when(config.getAi()).thenReturn(aiConfig);
-            when(configManager.getConfig()).thenReturn(config);
-            configMock.when(ConfigManager::getInstance).thenReturn(configManager);
-            sessionMock.when(SessionManager::getInstance).thenReturn(mock(SessionManager.class));
+        AiConfig aiConfig = services.settings().getAi();
+        aiConfig.setApiEndpoint("http://localhost:8012");
+        aiConfig.setModel("test-model");
 
-            AIClientFactory factory = mock(AIClientFactory.class);
-            LocalAIClient   local   = mock(LocalAIClient.class);
-            APIClient       api     = mock(APIClient.class);
-            when(factory.createLocalAIClient()).thenReturn(local);
-            when(factory.createAPIClient()).thenReturn(api);
-            when(local.isAvailable()).thenReturn(false);
-            when(api.isAvailable()).thenReturn(true);
-            when(api.getModelName()).thenReturn("test-api-model");
+        AIClient api = mock(AIClient.class);
+        when(api.isAvailable()).thenReturn(true);
+        when(api.getModelName()).thenReturn("test-api-model");
 
-            AtomicInteger attempt = new AtomicInteger();
-            when(api.complete(any(PromptData.class), anyMap())).thenAnswer(invocation -> {
-                int index = attempt.getAndIncrement();
-                // The backend publishes usage as a side effect of parsing the response, exactly as
-                // the real ones do, and on the same thread.
-                ReportedUsage.report(usages.get(index));
-                return replies.get(index);
-            });
+        AtomicInteger attempt = new AtomicInteger();
+        when(api.complete(any(PromptData.class), anyMap())).thenAnswer(invocation -> {
+            int index = attempt.getAndIncrement();
+            // The backend publishes usage as a side effect of parsing the response, exactly as
+            // the real ones do, and on the same thread.
+            ReportedUsage.report(usages.get(index));
+            return replies.get(index);
+        });
 
-            AIManager.setClientFactory(factory);
-            AIManager.getInstance().complete(new PromptData("system", "user"), new HashMap<>());
-        }
+        connected = api;
+        services.completions().complete(new PromptData("system", "user"), new HashMap<>());
     }
 
     @Test
     void anAttemptThatWasBilledAndRejectedStillCountsTowardsTheBill() throws Exception {
-        System.setProperty(AIManager.RETRY_BACKOFF_PROPERTY, "0");
+        System.setProperty(CompletionService.RETRY_BACKOFF_PROPERTY, "0");
 
         // The first attempt reached the provider and came back empty. It was generated and paid
         // for; only what it produced was unusable.
@@ -127,7 +105,7 @@ class WhatArequestCostIsWhatEveryAttemptCostTest {
                                 List.of(new TokenUsage(800, 200, 55),
                                         new TokenUsage(800, 200, 60)));
 
-        String summary = RequestMetricsRecorder.getInstance().sessionSummary();
+        String summary = services.completions().metrics().sessionSummary();
         assertThat(summary).contains("2,000 in").contains("115 out");
         assertThat(summary)
                 .as("both attempts were reported by the provider, so nothing here is a guess")
@@ -137,7 +115,7 @@ class WhatArequestCostIsWhatEveryAttemptCostTest {
     @Test
     void theTimeReportedIsTheTimeTheAnswerTook() throws Exception {
         long backoffMillis = 400;
-        System.setProperty(AIManager.RETRY_BACKOFF_PROPERTY, Long.toString(backoffMillis));
+        System.setProperty(CompletionService.RETRY_BACKOFF_PROPERTY, Long.toString(backoffMillis));
 
         long started = System.currentTimeMillis();
         completeAnsweringInTurn(List.of("", "an answer"),
@@ -147,7 +125,7 @@ class WhatArequestCostIsWhatEveryAttemptCostTest {
         assertThat(wallClock)
                 .as("the retry really did pause, so there is something to have wrongly counted")
                 .isGreaterThanOrEqualTo(backoffMillis);
-        assertThat(RequestMetricsRecorder.getInstance().totalDurationMillis())
+        assertThat(services.completions().metrics().totalDurationMillis())
                 .as("the attempt that answered returned at once; the waiting was not it")
                 .isLessThan(backoffMillis);
     }
@@ -166,9 +144,9 @@ class WhatArequestCostIsWhatEveryAttemptCostTest {
      */
     @Test
     void aModelSelectionCannotSlipPastAthreadThatIsChoosingOne() throws Exception {
-        AIManager      manager  = AIManager.getInstance();
-        CountDownLatch started  = new CountDownLatch(1);
-        CountDownLatch finished = new CountDownLatch(1);
+        CompletionService manager  = services.completions();
+        CountDownLatch    started  = new CountDownLatch(1);
+        CountDownLatch    finished = new CountDownLatch(1);
 
         Thread selecting = new Thread(() -> {
             started.countDown();

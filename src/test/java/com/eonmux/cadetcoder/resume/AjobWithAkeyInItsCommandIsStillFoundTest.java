@@ -1,9 +1,11 @@
 package com.eonmux.cadetcoder.resume;
 
-import com.eonmux.cadetcoder.jobs.JobRegistry;
+import com.eonmux.cadetcoder.jobs.BackgroundWork;
 import com.eonmux.cadetcoder.session.ResumePoint;
-import com.eonmux.cadetcoder.session.SessionManager;
+import com.eonmux.cadetcoder.session.SessionStore;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestClock;
+import com.eonmux.cadetcoder.testing.TestServices;
 
 import org.junit.After;
 import org.junit.Before;
@@ -26,37 +28,39 @@ public class AjobWithAkeyInItsCommandIsStillFoundTest {
     private static final String KEY = "sk-live0123456789abcdef";
 
     private TestOutputCapture output;
+    private SessionStore      sessions;
+    private BackgroundWork    background;
 
     @Before
     public void setUp() {
-        JobRegistry.clear();
-        SessionManager.getInstance().clearResumePoint();
-        output = new TestOutputCapture();
+        TestServices services = TestServices.create();
+        sessions   = services.session();
+        background = services.background();
+        output     = new TestOutputCapture();
         output.startCapture();
     }
 
     @After
     public void tearDown() {
         output.stopCapture();
-        JobRegistry.stopAll();
-        JobRegistry.clear();
-        SessionManager.getInstance().clearResumePoint();
+        background.jobs().stopAll();
     }
 
     @Test
     public void theSavedJobHasNoKeyAndIsStillReportedAsRunning() throws Exception {
-        JobRegistry.start("API_KEY=" + KEY + " sleep 30", "the dev server",
-                          new File(System.getProperty("user.dir")));
-        try (ResumeScope scope = ResumeScope.open()) {
+        background.jobs().start("API_KEY=" + KEY + " sleep 30", "the dev server",
+                                new File(System.getProperty("user.dir")));
+        try (ResumeScope scope = ResumeScope.open(sessions, background)) {
             scope.stopped(ResumePoint.chat(List.of("serve it"),
-                                           new ResumePoint.Chat("serve it", List.of(), 0)));
+                                           new ResumePoint.Chat("serve it", List.of(), 0),
+                                           TestClock.standing()));
         }
 
-        ResumePoint point = SessionManager.getInstance().getResumePoint().orElseThrow();
+        ResumePoint point = sessions.getResumePoint().orElseThrow();
         assertThat(point.jobs()).hasSize(1);
         assertThat(point.jobs().get(0).command()).doesNotContain(KEY);
 
-        String briefing = ResumeBriefing.restore(point);
+        String briefing = ResumeBriefing.restore(point, background);
         assertThat(briefing).contains("is still running.").doesNotContain(KEY);
     }
 }

@@ -66,7 +66,7 @@ public record ToolSchema(String name, String purpose, List<ToolParam> parameters
         for (ToolParam parameter : parameters) {
             named.add(parameter.name());
         }
-        return named;
+        return List.copyOf(named);
     }
 
     /** The call as it is written, with the arguments that may be left out in brackets. */

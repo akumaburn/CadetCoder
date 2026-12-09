@@ -28,16 +28,26 @@ import java.util.Optional;
  *
  * <p>One request is often several attempts. A reply that arrived truncated, or empty, or wearing a
  * legacy {@code "Error: ..."} sentinel was still generated and still billed, and the attempt that
- * finally answered is billed on top of it. Overwriting meant the earlier attempts contributed
- * nothing to what the session reports having spent -- so the requests that cost the most were the
- * ones reported most wrongly. The slot is emptied once per request by {@link #clear()}, and every
+ * finally answered is billed on top of it. Overwriting would leave the earlier attempts contributing
+ * nothing to what the session reports having spent -- so the requests that cost the most would be
+ * the ones reported most wrongly. The slot is emptied once per request by {@link #clear()}, and every
  * attempt inside it adds to what is there.</p>
  */
 public final class ReportedUsage {
 
+    /**
+     * What the calling thread's current request has reported so far, every attempt added in.
+     *
+     * <p>Per-thread context, not shared state: the thread that sends a request fills and empties
+     * it, and no other thread reads it.</p>
+     */
     private static final ThreadLocal<TokenUsage> LAST = new ThreadLocal<>();
 
-    /** What the latest attempt alone reported, for measuring the prompt it sent. */
+    /**
+     * What the latest attempt alone reported, for measuring the prompt it sent.
+     *
+     * <p>Per-thread context, not shared state, like {@link #LAST}.</p>
+     */
     private static final ThreadLocal<TokenUsage> LATEST_ATTEMPT = new ThreadLocal<>();
 
     private ReportedUsage() {

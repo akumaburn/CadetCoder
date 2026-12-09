@@ -1,24 +1,32 @@
 package com.eonmux.cadetcoder.ai;
 
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.config.AiConfig;
+import com.eonmux.cadetcoder.config.UiConfig;
+import com.eonmux.cadetcoder.net.BackendLink;
 import com.eonmux.cadetcoder.net.BoundedHttp;
-import com.eonmux.cadetcoder.OutputFormatter;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
 import com.eonmux.cadetcoder.net.HttpRequests;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
 
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.*;
 import java.time.Duration;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * AI client implementation using remote API
+ * AI client implementation using remote API.
+ *
+ * <p>Thread-safe once constructed: the endpoint is chosen during construction and not changed
+ * afterwards, and availability is an atomic flag.</p>
  */
-public class APIClient implements AIClient {
+public final class APIClient implements AIClient {
     private final AtomicBoolean                        available = new AtomicBoolean(false);
     private final String                               apiKey;
-    private final HttpClient                           httpClient;
+    /** What the endpoints are probed and asked on, and the time the backend reads. */
+    private final BackendLink                          link;
     private       String                               apiEndpoint;
     private       String                               modelName;
     private       com.eonmux.cadetcoder.net.LLMBackend backend;
@@ -41,37 +49,52 @@ public class APIClient implements AIClient {
      */
     private       String                               catalogueProviderId;
 
-    public APIClient() {
-        Configuration          config   = ConfigManager.getInstance().getConfig();
-        Configuration.AiConfig aiConfig = config.getAi();
-        this.apiKey = aiConfig.getApiKey();
+    /** The AI settings, whose values fill in what a request does not ask for itself. */
+    private final AiConfig ai;
+    /** The interface settings, whose verbosity says whether requests are traced in full. */
+    private final UiConfig ui;
+    /** Which images the endpoint's model can be sent. */
+    private final ImageChannel           images;
 
-        this.httpClient = HttpClient.newBuilder()
-                                    .connectTimeout(Duration.ofSeconds(10))
-                                    .build();
+    /**
+     * @param aiConfig  the AI settings: the endpoints, the key, the model and its defaults
+     * @param ui        the interface settings, whose verbosity says whether requests are traced
+     * @param images    which images the endpoint's model can be sent
+     * @param link      what the endpoints are probed and asked on, and the time the backend reads
+     */
+    public APIClient(AiConfig aiConfig, UiConfig ui, ImageChannel images, BackendLink link) {
+        this.ai         = aiConfig;
+        this.ui         = ui;
+        this.images     = Objects.requireNonNull(images, "images");
+        this.apiKey     = aiConfig.getApiKey();
+        this.link       = Objects.requireNonNull(link, "link");
 
-        // Try the local endpoint first, then the configured API endpoint.
-        String candidateEndpoint = aiConfig.getLocalEndpoint();
-        String candidateModel    = aiConfig.getLocalModel();
-        this.apiEndpoint = candidateEndpoint;
-        this.modelName   = candidateModel;
-        // A model loaded by a local server is in no catalogue, so there is no provider to name.
-        this.catalogueProviderId = null;
-        backend          = new com.eonmux.cadetcoder.net.OpenAIBackend(modelName, apiEndpoint, apiKey);
-        checkAvailability();
+        // Try the local endpoint first, then the configured API endpoint. A model loaded by a
+        // local server is in no catalogue, so there is no provider to name for it.
+        connect(aiConfig.getLocalEndpoint(), aiConfig.getLocalModel(), null);
         if (!isAvailable()) {
             // Which endpoint this client settled on is internal bookkeeping; the user asked a
             // question, not for a tour of the selection algorithm.
             com.eonmux.cadetcoder.logging.DebugLogger.getInstance().debug("APIClient",
                     "Local endpoint unavailable, falling back to the API endpoint");
-            candidateEndpoint = aiConfig.getApiEndpoint();
-            candidateModel    = aiConfig.getModel();
-            this.apiEndpoint  = candidateEndpoint;
-            this.modelName    = candidateModel;
-            this.catalogueProviderId = named(aiConfig.getProvider());
-            backend           = new com.eonmux.cadetcoder.net.OpenAIBackend(modelName, apiEndpoint, apiKey);
-            checkAvailability();
+            connect(aiConfig.getApiEndpoint(), aiConfig.getModel(), named(aiConfig.getProvider()));
         }
+    }
+
+    /**
+     * Points this client at one endpoint and probes it.
+     *
+     * @param endpoint   the endpoint to post to
+     * @param model      the model it serves
+     * @param providerId the catalogue entry describing the model, or {@code null} when none does
+     */
+    private void connect(String endpoint, String model, String providerId) {
+        this.apiEndpoint         = endpoint;
+        this.modelName           = model;
+        this.catalogueProviderId = providerId;
+        this.backend             = new com.eonmux.cadetcoder.net.OpenAIBackend(modelName, apiEndpoint, apiKey,
+                                                                               link);
+        checkAvailability();
     }
 
     /**
@@ -91,45 +114,48 @@ public class APIClient implements AIClient {
     private static final int PROBE_DEADLINE_SECONDS = 15;
 
     private void checkAvailability() {
-        // Skip availability check in test mode
-        if (Boolean.getBoolean("cadet.test.mode")) {
-            available.set(true);
-            return;
-        }
-
         try {
-            HttpRequest request = HttpRequests.to(URI.create(apiEndpoint + "/health"))
-                                             .timeout(Duration.ofSeconds(5))
-                                             .GET()
-                                             .build();
-
-            HttpResponse<String> response = BoundedHttp.send(httpClient, request, PROBE_DEADLINE_SECONDS);
-
-            if (response.statusCode() == 200) {
+            int status = healthStatus();
+            if (status == 200) {
                 available.set(true);
                 OutputFormatter.printSuccess("API client connected successfully");
             } else {
                 available.set(false);
                 com.eonmux.cadetcoder.logging.DebugLogger.getInstance().debug("APIClient",
-                        "Availability probe returned HTTP " + response.statusCode());
+                        "Availability probe returned HTTP " + status);
             }
-        } catch (Exception e) {
-            available.set(false);
-            // getMessage() is null for plenty of exceptions -- a bare ConnectException among them --
-            // and "API client connection failed: null" is the least useful thing a terminal can say.
-            // The type is the part a reader can act on when there is no message.
-            String cause = e.getMessage() == null || e.getMessage().isBlank()
-                           ? e.getClass().getSimpleName()
-                           : e.getMessage();
-            com.eonmux.cadetcoder.logging.DebugLogger.getInstance()
-                    .error("APIClient", "Connection probe failed: " + cause, e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            probeFailed(e);
+        } catch (IOException | IllegalArgumentException e) {
+            probeFailed(e);
         }
     }
 
+    /** @return the HTTP status the endpoint's health check answers with */
+    private int healthStatus() throws IOException, InterruptedException {
+        HttpRequest request = HttpRequests.to(URI.create(apiEndpoint + "/health"))
+                                          .timeout(Duration.ofSeconds(5))
+                                          .GET()
+                                          .build();
+        HttpResponse<String> response = BoundedHttp.send(link.client(), request, PROBE_DEADLINE_SECONDS);
+        return response.statusCode();
+    }
+
+    private void probeFailed(Exception e) {
+        available.set(false);
+        // getMessage() is null for plenty of exceptions -- a bare ConnectException among them --
+        // and "API client connection failed: null" is the least useful thing a terminal can say.
+        // The type is the part a reader can act on when there is no message.
+        String cause = e.getMessage() == null || e.getMessage().isBlank()
+                       ? e.getClass().getSimpleName()
+                       : e.getMessage();
+        com.eonmux.cadetcoder.logging.DebugLogger.getInstance()
+                .error("APIClient", "Connection probe failed: " + cause, e);
+    }
+
     @Override
-    public String complete(PromptData promptData, Map<String, Object> parameters) throws Exception {
-        String systemPrompt = promptData.getSystemPrompt();
-        String prompt       = promptData.getUserPrompt();
+    public String complete(PromptData promptData, Map<String, Object> parameters) {
         if (!isAvailable()) {
             throw new IllegalStateException("API client is not available");
         }
@@ -137,20 +163,8 @@ public class APIClient implements AIClient {
         // What was asked for, with the configured values filled in for whatever was not. The
         // caller's map is left as it was found: a request's settings written into a map somebody
         // kept became the next request's, silently.
-        Map<String, Object> settings = RequestSettings.filledIn(parameters);
-        // Gated on VERBOSE, matching LocalAIClient. Ungated, this dumped the ENTIRE system prompt,
-        // the entire user prompt (which carries file contents and command output) and then the entire
-        // response to the terminal on every single request -- burying the run, and putting the
-        // project's source on screen for anyone looking over the user's shoulder or reading a pasted
-        // transcript. It is a debugging aid, so it is now asked for rather than assumed.
-        if (isVerbose()) {
-            OutputFormatter.printInfo("HTTP Request to LLM: prompt=" +
-                                      prompt +
-                                      ", systemPrompt=" +
-                                      systemPrompt +
-                                      ", parameters=" +
-                                      settings);
-        }
+        Map<String, Object> settings = RequestSettings.filledIn(parameters, ai);
+        traceRequest(promptData, settings);
         // Whether the model this endpoint serves reads images. The wire itself carries them; see
         // ImageChannel for why the model is asked here rather than by the provider.
         String response = backend.complete(fit(promptData), settings);
@@ -160,15 +174,30 @@ public class APIClient implements AIClient {
         return response;
     }
 
-    /** Whether the user asked for full request/response tracing. */
-    private static boolean isVerbose() {
-        try {
-            return ConfigManager.getInstance().getConfig().getUi().getVerbosityLevel()
-                   >= com.eonmux.cadetcoder.config.Configuration.UiConfig.VERBOSITY.VERBOSE.ordinal();
-        } catch (RuntimeException e) {
-            // A half-initialised configuration must not decide to start printing prompts.
-            return false;
+    /**
+     * Prints the request in full when tracing is asked for.
+     *
+     * <p>Gated on VERBOSE, matching LocalAIClient. Ungated, this dumped the ENTIRE system prompt,
+     * the entire user prompt (which carries file contents and command output) and then the entire
+     * response to the terminal on every single request -- burying the run, and putting the
+     * project's source on screen for anyone looking over the user's shoulder or reading a pasted
+     * transcript. It is a debugging aid, so it is asked for rather than assumed.</p>
+     */
+    private void traceRequest(PromptData promptData, Map<String, Object> settings) {
+        if (isVerbose()) {
+            OutputFormatter.printInfo("HTTP Request to LLM: prompt=" +
+                                      promptData.getUserPrompt() +
+                                      ", systemPrompt=" +
+                                      promptData.getSystemPrompt() +
+                                      ", parameters=" +
+                                      settings);
         }
+    }
+
+    /** Whether the user asked for full request/response tracing. */
+    private boolean isVerbose() {
+        return ui.getVerbosityLevel()
+               >= UiConfig.VERBOSITY.VERBOSE.ordinal();
     }
 
     @Override
@@ -183,7 +212,7 @@ public class APIClient implements AIClient {
      * @return the request, with anything this endpoint's model cannot read removed
      */
     private PromptData fit(PromptData promptData) {
-        return ImageChannel.fit(promptData, backend, catalogueProviderId, modelName);
+        return images.fit(promptData, backend, catalogueProviderId, modelName);
     }
 
     @Override

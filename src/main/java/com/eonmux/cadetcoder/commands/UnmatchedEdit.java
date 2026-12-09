@@ -2,18 +2,18 @@ package com.eonmux.cadetcoder.commands;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Why an edit's OLD text is not in the file, said in enough detail to be acted on.
  *
- * <h2>The defect this exists for</h2>
+ * <h2>Why "not found" is not enough</h2>
  *
- * <p>An edit that did not match used to report {@code String not found:} and the first fifty
- * characters of the text it had looked for. The model reading that already knows what it looked
- * for. What it does not know is what is actually there, and nothing in the message distinguished
- * "the indentation is one space out" from "that line is gone". So it guessed again, and again: one
- * recorded run spent six consecutive requests re-guessing the same javadoc block, re-reading the
- * file in between, and got it right only by giving up on the block and editing a single line.</p>
+ * <p>A report of {@code String not found:} and the first fifty characters of the text looked for
+ * tells the model what it already knows. What it does not know is what is actually there, and such
+ * a message does not distinguish "the indentation is one space out" from "that line is gone". So
+ * the model guesses again, and again, re-reading the file in between, spending a request on each
+ * guess at the same block.</p>
  *
  * <h2>What the answer carries instead</h2>
  *
@@ -29,12 +29,11 @@ import java.util.List;
  *
  * <h2>How the place is found when the first line is wrong</h2>
  *
- * <p>The place used to be found only by the edit's first line, so a first line wrong by a single
- * character was reported as text that is not in the file at all. A recorded run wrote
- * {@code ├── init.sql} for the line {@code └── init.sql}, was told the text "may be in a different
- * file", and spent a request reading the file again. The place is now also found by the file's
- * line closest to the edit's first line, and then by a later line of the edit that the file holds
- * once. A short line is never used for either, because short lines resemble too many others.</p>
+ * <p>Found only by the edit's first line, a first line wrong by a single character is reported as
+ * text that is not in the file at all: {@code ├── init.sql} written for the line
+ * {@code └── init.sql} is told the text "may be in a different file", and a request goes on reading
+ * the file again. So the place is also found by the file's line closest to the edit's first line,
+ * and then by a later line of the edit that the file holds once. A short line is never used for either, because short lines resemble too many others.</p>
  */
 final class UnmatchedEdit {
 
@@ -56,7 +55,13 @@ final class UnmatchedEdit {
     /** Largest file searched for a close line, in lines. */
     private static final int MOST_LINES_COMPARED = 20_000;
 
-    /** Where the edit was aiming, and the sentence that says how it was found. */
+    /**
+     * Where the edit was aiming, and what to say about how it was found.
+     *
+     * @param line  the line the quotation starts at, counting from zero
+     * @param found the sentences that say how the place was found, each opened by a space; empty
+     *              when the edit's first line occurs once and there is nothing to add
+     */
     private record Place(int line, String found) {
     }
 
@@ -74,36 +79,44 @@ final class UnmatchedEdit {
         if (content == null || wanted == null || wanted.isEmpty()) {
             return "The text to replace was empty, so there was nothing to look for.";
         }
-
         List<String> asked = linesOf(wanted);
         String       first = firstMeaningfulLine(asked);
         if (first == null) {
             return "The text to replace is nothing but whitespace, which is never searched for.";
         }
-
-        List<String>  held  = linesOf(content);
-        List<Integer> where = whereThatLineIs(held, first);
-        String        why   = howTheFileDiffers(content, wanted);
-
-        Place place = where.isEmpty() ? placeWithoutTheFirstLine(held, asked, first) : null;
-        if (where.isEmpty() && place == null) {
+        List<String>    held  = linesOf(content);
+        String          why   = howTheFileDiffers(content, wanted);
+        Optional<Place> place = placeAimedAt(held, asked, first);
+        if (place.isEmpty()) {
             return why + " No line of the file matches even the first line of it, ignoring "
                    + "indentation, so that text is not in this file: it may have been changed "
                    + "already, or it may be in a different file.";
         }
+        return why + place.get().found()
+               + "\nThe file's own lines there, as read shows them: everything after the bar is "
+               + "the line exactly, to copy into OLD:\n"
+               + quoted(held, place.get().line(), asked.size());
+    }
 
-        StringBuilder said = new StringBuilder(why);
-        if (place != null) {
-            said.append(' ').append(place.found());
-        } else if (where.size() > 1) {
-            said.append(" Its first line occurs ").append(where.size())
-                .append(" times in the file; the first of them is quoted below.");
+    /**
+     * Finds the place an edit was aiming at.
+     *
+     * @param held  every line of the file
+     * @param asked every line of the edit's text
+     * @param first the edit's first line with something on it, stripped
+     * @return the place and how it was found, or empty when nothing locates it
+     */
+    private static Optional<Place> placeAimedAt(List<String> held, List<String> asked,
+                                                String first) {
+        List<Integer> where = whereThatLineIs(held, first);
+        if (where.isEmpty()) {
+            return placeWithoutTheFirstLine(held, asked, first);
         }
-        int from = place != null ? place.line() : where.get(0);
-        said.append("\nThe file's own lines there, as read shows them: everything after the bar is ")
-            .append("the line exactly, to copy into OLD:\n")
-            .append(quoted(held, from, asked.size()));
-        return said.toString();
+        String found = where.size() > 1
+                ? " Its first line occurs " + where.size()
+                  + " times in the file; the first of them is quoted below."
+                : "";
+        return Optional.of(new Place(where.get(0), found));
     }
 
     /**
@@ -112,17 +125,17 @@ final class UnmatchedEdit {
      * @param held  every line of the file
      * @param asked every line of the edit's text
      * @param first the edit's first line with something on it, stripped
-     * @return the place and how it was found, or {@code null} when nothing locates it
+     * @return the place and how it was found, or empty when nothing locates it
      */
-    private static Place placeWithoutTheFirstLine(List<String> held, List<String> asked,
-                                                  String first) {
+    private static Optional<Place> placeWithoutTheFirstLine(List<String> held, List<String> asked,
+                                                            String first) {
         int closest = closestLine(held, first);
         if (closest >= 0) {
             String line = held.get(closest);
             int    column = indentation(line) + firstDifference(line.strip(), first) + 1;
-            return new Place(closest, "No line of the file is its first line exactly. The "
-                    + "closest is line " + (closest + 1) + ", which first differs from it at "
-                    + "column " + column + ".");
+            return Optional.of(new Place(closest, " No line of the file is its first line exactly. "
+                    + "The closest is line " + (closest + 1) + ", which first differs from it at "
+                    + "column " + column + "."));
         }
         for (int at = firstMeaningfulIndex(asked) + 1; at < asked.size(); at++) {
             String later = asked.get(at).strip();
@@ -132,12 +145,12 @@ final class UnmatchedEdit {
             List<Integer> found = whereThatLineIs(held, later);
             if (found.size() == 1) {
                 int start = Math.max(0, found.get(0) - at);
-                return new Place(start, "Its first line is not in the file, but its line "
-                        + (at + 1) + " is: line " + (found.get(0) + 1) + " of the file. The "
-                        + "file's lines from where the text would start are quoted below.");
+                return Optional.of(new Place(start, " Its first line is not in the file, but its "
+                        + "line " + (at + 1) + " is: line " + (found.get(0) + 1) + " of the file. "
+                        + "The file's lines from where the text would start are quoted below."));
             }
         }
-        return null;
+        return Optional.empty();
     }
 
     /**

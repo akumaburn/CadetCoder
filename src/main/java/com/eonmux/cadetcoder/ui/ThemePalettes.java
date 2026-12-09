@@ -1,10 +1,10 @@
 package com.eonmux.cadetcoder.ui;
 
 /**
- * Authentic, published 24-bit truecolor palettes used by {@link TuiThemeManager}.
+ * Authentic, published 24-bit truecolor palettes used by {@link TuiThemes}.
  *
  * <p>Each nested class holds the canonical hex values for a single named theme so the
- * theme construction in {@link TuiThemeManager} reads as a clear mapping from named
+ * theme construction in {@link TuiThemes} reads as a clear mapping from named
  * palette colour to UI slot rather than a wall of inline hex strings. All values are
  * the real, published palettes for each scheme (Solarized, Nord, Dracula, Gruvbox,
  * Monokai, One Dark, etc.) so the themes are visually distinct from one another.</p>

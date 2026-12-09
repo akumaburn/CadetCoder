@@ -53,8 +53,8 @@ public class ThemeSurfacesTest {
 
     @Test
     public void everyThemeDeclaresItsSurfacesAndTints() {
-        for (String name : TuiThemeManager.getAvailableThemes()) {
-            TuiTheme theme = TuiThemeManager.getTheme(name);
+        for (String name : TuiThemes.getAvailableThemes()) {
+            TuiTheme theme = TuiThemes.getTheme(name);
             assertThat(theme.getSurface()).as("%s surface", name).isNotNull();
             assertThat(theme.getSurfaceStrong()).as("%s strong surface", name).isNotNull();
             assertThat(theme.getSuccessBg()).as("%s success tint", name).isNotNull();
@@ -65,8 +65,8 @@ public class ThemeSurfacesTest {
 
     @Test
     public void surfacesStepAwayFromTheThemeBackgroundInTheRightDirection() {
-        for (String name : TuiThemeManager.getAvailableThemes()) {
-            TuiTheme theme = TuiThemeManager.getTheme(name);
+        for (String name : TuiThemes.getAvailableThemes()) {
+            TuiTheme theme = TuiThemes.getTheme(name);
             double base = luminance(theme.getWindowBackground().bg().orElse(Color.BLACK));
 
             if (isLight(theme)) {
@@ -94,8 +94,8 @@ public class ThemeSurfacesTest {
         // The "no strange colours" rule, as arithmetic: on a dark theme no painted background
         // may leave the bottom of the luminance range. The opencode surfaces this model comes
         // from sit between 0.005 and 0.06; a quarter of the range already forgives a great deal.
-        for (String name : TuiThemeManager.getAvailableThemes()) {
-            TuiTheme theme = TuiThemeManager.getTheme(name);
+        for (String name : TuiThemes.getAvailableThemes()) {
+            TuiTheme theme = TuiThemes.getTheme(name);
             if (isLight(theme)) {
                 continue;
             }
@@ -113,8 +113,8 @@ public class ThemeSurfacesTest {
         // The mirror of the dark rule: on a light theme a painted background stays near the
         // paper. A tint that darkened toward the text's own luminance would be a foreground
         // wearing a background's name.
-        for (String name : TuiThemeManager.getAvailableThemes()) {
-            TuiTheme theme = TuiThemeManager.getTheme(name);
+        for (String name : TuiThemes.getAvailableThemes()) {
+            TuiTheme theme = TuiThemes.getTheme(name);
             if (!isLight(theme)) {
                 continue;
             }
@@ -135,8 +135,8 @@ public class ThemeSurfacesTest {
         // variants -- Solarized's green on its cream is under three to one on the PLAIN
         // background -- so the floor is the palette's own convention, not a stricter one
         // invented here.
-        for (String name : TuiThemeManager.getAvailableThemes()) {
-            TuiTheme theme = TuiThemeManager.getTheme(name);
+        for (String name : TuiThemes.getAvailableThemes()) {
+            TuiTheme theme = TuiThemes.getTheme(name);
             double floor = isLight(theme) ? 2.3 : 3.0;
 
             assertThat(contrast(theme.getSuccess().fg().orElse(Color.BLACK), theme.getSuccessBg()))
@@ -154,8 +154,8 @@ public class ThemeSurfacesTest {
         // what the dimmest accent in the set manages (Solarized's magenta, which scores 3.6 on
         // its own plain background and 2.3 on the banner layer); anything below that is a
         // banner fading into its strip.
-        for (String name : TuiThemeManager.getAvailableThemes()) {
-            TuiTheme theme = TuiThemeManager.getTheme(name);
+        for (String name : TuiThemes.getAvailableThemes()) {
+            TuiTheme theme = TuiThemes.getTheme(name);
             double floor = isLight(theme) ? 2.4 : 2.2;
 
             assertThat(contrast(theme.getAccent1().fg().orElse(Color.BLACK), theme.getSurfaceStrong()))
@@ -167,7 +167,7 @@ public class ThemeSurfacesTest {
 
     @Test
     public void theStylerPaintsTheKindItsLineWasClassifiedAs() {
-        TuiTheme theme = TuiThemeManager.getCurrentTheme();
+        TuiTheme theme = TuiThemes.getTheme(TuiThemes.DEFAULT_THEME);
 
         assertThat(bg(OutputLineStyler.styleFor(Kind.HEADER, theme))).isEqualTo(theme.getSurfaceStrong());
         assertThat(bg(OutputLineStyler.styleFor(Kind.ITERATION, theme))).isEqualTo(theme.getSurfaceStrong());
@@ -191,7 +191,7 @@ public class ThemeSurfacesTest {
     public void theStylerKeepsTheTextColourItHad() {
         // The backgrounds change where a line sits, not what its text says: every kind keeps the
         // foreground it was mapped to before surfaces existed.
-        TuiTheme theme = TuiThemeManager.getCurrentTheme();
+        TuiTheme theme = TuiThemes.getTheme(TuiThemes.DEFAULT_THEME);
         assertThat(fg(OutputLineStyler.styleFor(Kind.ERROR, theme))).isEqualTo(fg(theme.getError()));
         assertThat(fg(OutputLineStyler.styleFor(Kind.SUCCESS, theme))).isEqualTo(fg(theme.getSuccess()));
         assertThat(fg(OutputLineStyler.styleFor(Kind.WARNING, theme))).isEqualTo(fg(theme.getWarning()));
@@ -205,7 +205,7 @@ public class ThemeSurfacesTest {
     public void aFencedCodeBlockSitsOnTheRaisedSurface() {
         // opencode sets its code blocks on a panel one step above the background; the shell's
         // renderer does the same, so a block's extent is visible without a rule or a gutter.
-        TuiTheme theme = TuiThemeManager.getCurrentTheme();
+        TuiTheme theme = TuiThemes.getTheme(TuiThemes.DEFAULT_THEME);
         MarkdownRenderer renderer = new MarkdownRenderer(theme, Glyphs.system());
 
         List<Line> lines = renderer.render(List.of("```", "int x = 1;", "```"), 80);

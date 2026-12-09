@@ -5,17 +5,16 @@ import java.time.Duration;
 /**
  * Typed failure raised when a call to an LLM provider does not yield a model reply.
  *
- * <p>Before this type existed the backends returned transport/API errors as ordinary completion
- * text (e.g. {@code "Error: Request failed with status 403"}). That text flowed up the pipeline as
- * if the model had answered it, so a completely failed request was indistinguishable from a
- * successful one and the process still exited 0. Failures now travel on their own channel:
- * callers either receive the model's answer or an {@code LLMException}.</p>
+ * <p>A transport or API error returned as ordinary completion text (e.g.
+ * {@code "Error: Request failed with status 403"}) flows up the pipeline as if the model had
+ * answered it, so a completely failed request is indistinguishable from a successful one and the
+ * process still exits 0. Failures therefore travel on their own channel: callers either receive the
+ * model's answer or an {@code LLMException}.</p>
  *
  * <p>It is deliberately <em>unchecked</em>. {@link LLMBackend#complete}, {@code AIClient.complete}
- * and {@code AIManager.complete} keep their existing signatures, so every existing caller — including
- * commands this change does not touch — still compiles, and the ones that already wrap AI calls in
- * {@code catch (Exception e)} turn the failure into their normal error path (a non-zero exit code)
- * with no edit at all.</p>
+ * and {@code CompletionService.complete} declare no checked failure, and a caller that wraps AI
+ * calls in {@code catch (Exception e)} turns the failure into its normal error path (a non-zero
+ * exit code) with no code of its own.</p>
  *
  * <p>The message is written for the user: it names the provider, the model and the HTTP status, says
  * what to do about it, and carries at most a short, redacted excerpt of the provider's response body
@@ -28,46 +27,40 @@ public class LLMException extends RuntimeException {
     /** Failure category. Determines whether a retry can possibly help. */
     public enum Kind {
         /** 401/403, or missing credentials: a retry can never help. */
-        AUTH(false),
+        AUTH,
         /** 429: the provider asked us to slow down. */
-        RATE_LIMITED(true),
+        RATE_LIMITED,
         /**
          * The account cannot pay for the request: no balance, an expired plan, or a usage
          * allowance used up. Not retryable, although some providers send it as HTTP 429; see
          * {@link LLMAccountLimitException}.
          */
-        ACCOUNT_LIMIT(false),
+        ACCOUNT_LIMIT,
         /** 400 and other terminal client errors: the request itself is wrong. */
-        BAD_REQUEST(false),
+        BAD_REQUEST,
         /** 5xx: the provider is broken or overloaded right now. */
-        SERVER_ERROR(true),
+        SERVER_ERROR,
         /** IO failure, connect/read timeout, or HTTP 408: the endpoint could not be reached. */
-        TRANSPORT(true),
+        TRANSPORT,
         /** HTTP 200 whose payload carries no usable completion (unparseable, no choices, no content). */
-        PROTOCOL(false),
+        PROTOCOL,
         /** Every attempt succeeded at the HTTP level but produced no text at all. */
-        EMPTY_RESPONSE(false),
+        EMPTY_RESPONSE,
         /**
          * The caller asked the request to stop, so it never finished.
          *
-         * <p>Not retryable, and deliberately not {@link #TRANSPORT}. An interruption used to be
-         * reported as one, which said the endpoint could not be reached -- untrue, and it sent the
-         * reader after a problem that was not there. Worse, transport failures are retryable, so a
-         * deliberate stop was offered back to the user as something to try again.</p>
+         * <p>Not retryable, and deliberately not {@link #TRANSPORT}. Reported as one, an
+         * interruption would say the endpoint could not be reached -- untrue, and it sends the
+         * reader after a problem that is not there. Worse, transport failures are retryable, so a
+         * deliberate stop would be offered back to the user as something to try again.</p>
          */
-        STOPPED(false),
+        STOPPED,
         /** Anything not covered above. */
-        UNKNOWN(false);
-
-        private final boolean retryable;
-
-        Kind(boolean retryable) {
-            this.retryable = retryable;
-        }
+        UNKNOWN;
 
         /** @return whether failures of this kind are worth retrying. */
         public boolean isRetryable() {
-            return retryable;
+            return this == RATE_LIMITED || this == SERVER_ERROR || this == TRANSPORT;
         }
     }
 
@@ -83,36 +76,27 @@ public class LLMException extends RuntimeException {
     private final Duration retryAfter;
 
     /**
-     * @param kind        failure category, never null
-     * @param message     user-facing, actionable description
-     * @param provider    provider id or host label ({@code null} becomes {@value #UNKNOWN_PROVIDER})
-     * @param model       model name, may be null
-     * @param endpoint    request URL or base URL, may be null
-     * @param statusCode  HTTP status, or 0 when no response was received
-     * @param bodyExcerpt already truncated and redacted response excerpt, may be null
-     * @param retryAfter  parsed {@code Retry-After}, may be null
-     * @param cause       underlying exception, may be null
+     * @param kind     failure category, never null
+     * @param message  user-facing, actionable description
+     * @param exchange what is known of the exchange that failed, never null; a {@code null}
+     *                 provider in it is reported as {@value #UNKNOWN_PROVIDER}
+     * @param cause    underlying exception, may be null
      */
-    public LLMException(Kind kind,
-                        String message,
-                        String provider,
-                        String model,
-                        String endpoint,
-                        int statusCode,
-                        String bodyExcerpt,
-                        Duration retryAfter,
-                        Throwable cause) {
+    public LLMException(Kind kind, String message, ProviderExchange exchange, Throwable cause) {
         super(message, cause);
         if (kind == null) {
             throw new IllegalArgumentException("kind must not be null");
         }
+        if (exchange == null) {
+            throw new IllegalArgumentException("exchange must not be null");
+        }
         this.kind        = kind;
-        this.provider    = (provider == null || provider.isBlank()) ? UNKNOWN_PROVIDER : provider;
-        this.model       = model;
-        this.endpoint    = endpoint;
-        this.statusCode  = statusCode;
-        this.bodyExcerpt = bodyExcerpt;
-        this.retryAfter  = retryAfter;
+        this.provider    = providerLabel(exchange.provider());
+        this.model       = exchange.model();
+        this.endpoint    = exchange.endpoint();
+        this.statusCode  = exchange.statusCode();
+        this.bodyExcerpt = exchange.bodyExcerpt();
+        this.retryAfter  = exchange.retryAfter();
     }
 
     public Kind getKind() {
@@ -177,7 +161,7 @@ public class LLMException extends RuntimeException {
      *
      * <p>Built here so every route to an interruption says the same thing. There are two: the
      * backend, where the interrupt lands on the thread waiting for the response, and
-     * {@code AIManager}, where it lands on a thread waiting to retry. Reported differently they
+     * {@code CompletionService}, where it lands on a thread waiting to retry. Reported differently they
      * described the same key press as two unrelated events, and only one of them said what had
      * actually happened.</p>
      *
@@ -193,6 +177,6 @@ public class LLMException extends RuntimeException {
                                 "The request to provider '" + providerLabel(provider) + "'"
                                         + modelPhrase(model) + " was stopped before the model"
                                         + " answered.",
-                                provider, model, endpoint, 0, null, null, cause);
+                                ProviderExchange.to(provider, model, endpoint), cause);
     }
 }

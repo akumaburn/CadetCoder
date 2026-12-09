@@ -1,23 +1,22 @@
 package com.eonmux.cadetcoder.context;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.ContextConfig;
+import com.eonmux.cadetcoder.config.IndexingConfig;
+import com.eonmux.cadetcoder.testing.TestServices;
 
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import org.mockito.MockedStatic;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.file.Files;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * Searching the index with a sentence somebody wrote.
@@ -56,6 +55,9 @@ public class WhatSomebodyTypedIsNotAQueryLanguageTest {
     private File   project;
     private File   indexDirectory;
 
+    private final OpenedEngines engines = new OpenedEngines();
+    private Configuration       config;
+
     @Before
     public void setUp() throws Exception {
         wasWorkingDir  = System.getProperty("user.dir");
@@ -69,33 +71,25 @@ public class WhatSomebodyTypedIsNotAQueryLanguageTest {
         if (wasWorkingDir != null) {
             System.setProperty("user.dir", wasWorkingDir);
         }
-        ContextEngine.resetInstance();
+        engines.close();
     }
 
-    private ConfigManager configuredManager() {
-        ConfigManager                manager  = mock(ConfigManager.class);
-        Configuration                config   = new Configuration();
-        Configuration.IndexingConfig indexing = new Configuration.IndexingConfig();
+    private void configure() throws IOException {
+        config = TestServices.create(folder.newFolder().toPath()).settings();
+        IndexingConfig indexing = config.getIndexing();
         indexing.setEnabled(false);
         indexing.setIndexLocation(indexDirectory.getAbsolutePath());
-        config.setIndexing(indexing);
-        Configuration.ContextConfig context = new Configuration.ContextConfig();
+        ContextConfig context = config.getContext();
         context.setMaxFiles(50);
-        config.setContext(context);
-        when(manager.getConfig()).thenReturn(config);
-        return manager;
     }
 
     /** Runs {@code body} against an engine holding one indexed file. */
     private void withIndexed(String fileName, String content, Search body) throws Exception {
         Files.writeString(project.toPath().resolve(fileName), content);
-        ConfigManager manager = configuredManager();
-        try (MockedStatic<ConfigManager> configured = mockStatic(ConfigManager.class)) {
-            configured.when(ConfigManager::getInstance).thenReturn(manager);
-            ContextEngine engine = ContextEngine.getInstance();
-            engine.reindex();
-            body.run(engine);
-        }
+        configure();
+        ContextEngine engine = engines.open(config);
+        engine.reindex();
+        body.run(engine);
     }
 
     /** What a test does with the engine once it has an index. */

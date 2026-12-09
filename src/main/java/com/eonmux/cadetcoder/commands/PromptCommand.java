@@ -1,17 +1,21 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
-import com.eonmux.cadetcoder.OutputFormatter;
 import com.eonmux.cadetcoder.prompts.PromptTemplateEngine;
 import com.eonmux.cadetcoder.security.SecurityValidator;
+import com.eonmux.cadetcoder.ui.CommandUsage;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
 import picocli.CommandLine.Command;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.time.Clock;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.regex.Pattern;
 
 /**
@@ -30,15 +34,12 @@ import java.util.regex.Pattern;
  *
  * <p>The class-level {@link Command} annotation is REQUIRED: this class is
  * registered as a picocli subcommand of the top-level CLI (see {@code Main}),
- * and picocli reads the subcommand name from it. Only the per-field
- * {@code @Parameters}/{@code @Option} bindings were dead (superseded by the
- * hand-rolled {@link #parseArgs} parser) and were removed.
+ * and picocli reads the subcommand name from it. There are no per-field
+ * {@code @Parameters}/{@code @Option} bindings: the hand-rolled
+ * {@link PromptArguments} parser reads the arguments.
  */
 @Command(name = "prompt", description = "Show or edit the system prompts the AI is sent")
-public class PromptCommand implements CommandRegistry.Command {
-
-    /** Default action when none is supplied. */
-    private static final String DEFAULT_ACTION = "list";
+public final class PromptCommand implements CommandRegistry.Command {
 
     /** Only simple names are allowed, preventing path traversal into the prompts dir. */
     private static final Pattern VALID_PROMPT_NAME = Pattern.compile("[A-Za-z0-9_-]+");
@@ -46,10 +47,29 @@ public class PromptCommand implements CommandRegistry.Command {
     /** Sentinel prefix the engine returns when no template exists for a name. */
     private static final String NO_TEMPLATE_PREFIX = "No template found for prompt:";
 
+    /** The run's file rules, which decide whether {@code -f} may read the file it names. */
+    private final SecurityValidator    rules;
+    /** The prompt templates shown, saved, removed and reloaded. */
+    private final PromptTemplateEngine prompts;
+    /** When a customised prompt was saved, as its {@code created} metadata says. */
+    private final Clock                clock;
+
+    /**
+     * @param rules   the run's file rules, which decide whether {@code -f} may read the file it
+     *                names
+     * @param prompts the prompt templates shown, saved, removed and reloaded
+     * @param clock   when a customised prompt was saved, as its {@code created} metadata says
+     */
+    public PromptCommand(SecurityValidator rules, PromptTemplateEngine prompts, Clock clock) {
+        this.rules   = Objects.requireNonNull(rules, "rules");
+        this.prompts = Objects.requireNonNull(prompts, "prompts");
+        this.clock   = Objects.requireNonNull(clock, "clock");
+    }
+
     @Override
     public int execute(String[] args) {
-        ParsedArgs parsed = parseArgs(args);
-        String     action = parsed.action.toLowerCase();
+        PromptArguments parsed = PromptArguments.parse(args);
+        String          action = parsed.action().toLowerCase();
         if (action.equals("edit") || action.equals("reset")) {
             Integer refused = ModelDispatch.refuseSetupChange("prompt " + action);
             if (refused != null) {
@@ -58,108 +78,51 @@ public class PromptCommand implements CommandRegistry.Command {
         }
 
         try {
-            switch (action) {
-                case "list":
-                    return listPrompts();
-                case "show":
-                    return showPrompt(parsed.promptName);
-                case "edit":
-                    return editPrompt(parsed.promptName, parsed.content, parsed.contentFile);
-                case "reset":
-                    return resetPrompt(parsed.promptName);
-                case "reload":
-                    return reloadPrompts();
-                default:
-                    OutputFormatter.printError("Unknown action: " + parsed.action);
-                    OutputFormatter.printInfo("Available actions: list, show, edit, reset, reload");
-                    return 1;
-            }
-        } catch (Exception e) {
-            OutputFormatter.printError("Error during " + parsed.action + " action: " + e.getMessage());
+            return perform(action, parsed);
+        } catch (IOException | InvalidPathException e) {
+            OutputFormatter.printError("Error during " + parsed.action() + " action: " + e.getMessage());
             return 1;
         }
     }
 
-    /**
-     * Immutable result of parsing the raw argument array. Each field is resolved
-     * exactly once so callers never mutate parser state.
-     */
-    private static final class ParsedArgs {
-        final String action;
-        final String promptName;
-        final String content;
-        final String contentFile;
-
-        ParsedArgs(String action, String promptName, String content, String contentFile) {
-            this.action      = action;
-            this.promptName  = promptName;
-            this.content     = content;
-            this.contentFile = contentFile;
+    private int perform(String action, PromptArguments parsed) throws IOException {
+        switch (action) {
+            case "list":
+                return listPrompts();
+            case "show":
+                return showPrompt(parsed.promptName());
+            case "edit":
+                return editPrompt(parsed);
+            case "reset":
+                return resetPrompt(parsed.promptName());
+            case "reload":
+                return reloadPrompts();
+            default:
+                OutputFormatter.printError("Unknown action: " + parsed.action());
+                OutputFormatter.printInfo("Available actions: list, show, edit, reset, reload");
+                return 1;
         }
-    }
-
-    /**
-     * Parse the raw arguments into an immutable {@link ParsedArgs}.
-     *
-     * <p>The first non-option token is the action, the second non-option token is
-     * the prompt name (so the name may appear before or after options). When an
-     * option (-c/--content, -f/--file) is seen, the very next token is consumed as
-     * its VALUE unconditionally, even if that value itself starts with "-"; this
-     * stops a content/path value that looks like a flag from being mis-parsed.
-     */
-    private ParsedArgs parseArgs(String[] args) {
-        String action      = DEFAULT_ACTION;
-        String promptName  = "";
-        String content     = null;
-        String contentFile = null;
-        int    positional  = 0;
-
-        for (int i = 0; i < args.length; i++) {
-            String arg = args[i];
-            if (arg == null) {
-                continue;
-            }
-
-            if (arg.equals("-c") || arg.equals("--content")) {
-                if (i + 1 < args.length) {
-                    content = args[++i];
-                }
-                continue;
-            }
-            if (arg.equals("-f") || arg.equals("--file")) {
-                if (i + 1 < args.length) {
-                    contentFile = args[++i];
-                }
-                continue;
-            }
-            if (arg.startsWith("-")) {
-                // Unknown flag: ignore so it is not mistaken for a positional value.
-                continue;
-            }
-
-            // Positional token: first is action, second is prompt name.
-            if (positional == 0) {
-                action = arg;
-            } else if (positional == 1) {
-                promptName = arg;
-            }
-            positional++;
-        }
-
-        return new ParsedArgs(action, promptName, content, contentFile);
     }
 
     private int listPrompts() {
         OutputFormatter.printHeader("Available Prompt Templates");
 
-        Map<String, String> prompts = PromptTemplateEngine.getInstance().listAvailablePrompts();
+        Map<String, String> available = prompts.listAvailablePrompts();
 
-        // Group by source
         OutputFormatter.printSubheader("Default Prompts");
-        prompts.entrySet().stream()
+        available.entrySet().stream()
                .filter(e -> e.getValue().equals("default"))
                .forEach(e -> OutputFormatter.printInfo("  " + e.getKey()));
 
+        printUserOverrides(available);
+
+        OutputFormatter.printInfo("\nUse '" + CommandUsage.prefix() + "prompt show <name>' to view a prompt");
+        OutputFormatter.printInfo("Use '" + CommandUsage.prefix() + "prompt edit <name> -c \"content\"' to customize a prompt");
+
+        return 0;
+    }
+
+    private static void printUserOverrides(Map<String, String> prompts) {
         OutputFormatter.printSubheader("User Overrides");
         boolean hasOverrides = false;
         for (Map.Entry<String, String> entry : prompts.entrySet()) {
@@ -171,27 +134,16 @@ public class PromptCommand implements CommandRegistry.Command {
         if (!hasOverrides) {
             OutputFormatter.printInfo("  (none)");
         }
-
-        OutputFormatter.printInfo("\nUse '" + CommandUsage.prefix() + "prompt show <name>' to view a prompt");
-        OutputFormatter.printInfo("Use '" + CommandUsage.prefix() + "prompt edit <name> -c \"content\"' to customize a prompt");
-
-        return 0;
     }
 
     private int showPrompt(String promptName) {
-        if (isBlank(promptName)) {
-            OutputFormatter.printError("Please specify a prompt name");
+        // Validated before it is resolved to a file, as edit and reset do: a name like
+        // "../../something" would otherwise escape the prompts directory.
+        if (reportIfInvalidName(promptName)) {
             return 1;
         }
 
-        // Validate the prompt name before resolving it to a file, matching edit/reset:
-        // a name like "../../something" would otherwise escape the prompts directory.
-        if (!VALID_PROMPT_NAME.matcher(promptName).matches()) {
-            OutputFormatter.printError("Invalid prompt name: " + promptName);
-            return 1;
-        }
-
-        String template = PromptTemplateEngine.getInstance().getRawPrompt(promptName);
+        String template = prompts.getRawPrompt(promptName);
 
         // Report absence as a failure instead of printing a null/sentinel body.
         if (isMissingTemplate(template)) {
@@ -206,45 +158,22 @@ public class PromptCommand implements CommandRegistry.Command {
         return 0;
     }
 
-    private int editPrompt(String promptName, String content, String contentFile) throws IOException {
-        if (isBlank(promptName)) {
-            OutputFormatter.printError("Please specify a prompt name");
+    private int editPrompt(PromptArguments parsed) throws IOException {
+        String promptName = parsed.promptName();
+        if (reportIfInvalidName(promptName)) {
             return 1;
         }
 
-        if (!VALID_PROMPT_NAME.matcher(promptName).matches()) {
-            OutputFormatter.printError("Invalid prompt name: " + promptName);
+        Optional<String> newContent = newPromptContent(parsed.content(), parsed.contentFile());
+        if (newContent.isEmpty()) {
             return 1;
         }
 
-        String newContent;
-
-        if (content != null) {
-            newContent = content;
-        } else if (contentFile != null) {
-            // Validate the path before reading so -f cannot read arbitrary files
-            // (traversal, credential files, outside-project paths).
-            if (!new SecurityValidator().isFileAccessAllowed(contentFile)) {
-                OutputFormatter.printError("Access to file is not allowed: " + contentFile);
-                return 1;
-            }
-            Path file = Paths.get(contentFile);
-            if (!Files.exists(file)) {
-                OutputFormatter.printError("File not found: " + contentFile);
-                return 1;
-            }
-            newContent = Files.readString(file);
-        } else {
-            OutputFormatter.printError("Please provide content with -c or -f option");
-            return 1;
-        }
-
-        // Save the custom prompt
         Map<String, String> metadata = new HashMap<>();
         metadata.put("source", "user");
-        metadata.put("created", java.time.Instant.now().toString());
+        metadata.put("created", clock.instant().toString());
 
-        PromptTemplateEngine.getInstance().saveCustomPrompt(promptName, newContent, metadata);
+        prompts.saveCustomPrompt(promptName, newContent.get(), metadata);
 
         OutputFormatter.printSuccess("Prompt '" + promptName + "' has been customized");
         OutputFormatter.printInfo("Use 'prompt reset " + promptName + "' to restore the default");
@@ -252,14 +181,37 @@ public class PromptCommand implements CommandRegistry.Command {
         return 0;
     }
 
-    private int resetPrompt(String promptName) throws IOException {
-        if (isBlank(promptName)) {
-            OutputFormatter.printError("Please specify a prompt name");
-            return 1;
+    /**
+     * The new text of a prompt, from {@code -c} or else from the file {@code -f} names; says what
+     * is wrong when neither yields any.
+     *
+     * @return the content, or empty when a reason was reported
+     */
+    private Optional<String> newPromptContent(String content, String contentFile)
+            throws IOException {
+        if (content != null) {
+            return Optional.of(content);
         }
+        if (contentFile == null) {
+            OutputFormatter.printError("Please provide content with -c or -f option");
+            return Optional.empty();
+        }
+        // Validate the path before reading so -f cannot read arbitrary files
+        // (traversal, credential files, outside-project paths).
+        if (!rules.isFileAccessAllowed(contentFile)) {
+            OutputFormatter.printError("Access to file is not allowed: " + contentFile);
+            return Optional.empty();
+        }
+        Path file = Paths.get(contentFile);
+        if (!Files.exists(file)) {
+            OutputFormatter.printError("File not found: " + contentFile);
+            return Optional.empty();
+        }
+        return Optional.of(Files.readString(file));
+    }
 
-        if (!VALID_PROMPT_NAME.matcher(promptName).matches()) {
-            OutputFormatter.printError("Invalid prompt name: " + promptName);
+    private int resetPrompt(String promptName) {
+        if (reportIfInvalidName(promptName)) {
             return 1;
         }
 
@@ -267,7 +219,7 @@ public class PromptCommand implements CommandRegistry.Command {
         // is used as list/save (avoids re-deriving a divergent path / NPE).
         boolean deleted;
         try {
-            deleted = PromptTemplateEngine.getInstance().deleteCustomPrompt(promptName);
+            deleted = prompts.deleteCustomPrompt(promptName);
         } catch (IOException e) {
             OutputFormatter.printError("Failed to delete prompt override: " + e.getMessage());
             return 1;
@@ -283,13 +235,26 @@ public class PromptCommand implements CommandRegistry.Command {
     }
 
     private int reloadPrompts() {
-        PromptTemplateEngine.getInstance().clearCache();
+        prompts.clearCache();
         OutputFormatter.printSuccess("Prompt template cache cleared. Templates will be reloaded on next use.");
         return 0;
     }
 
-    private static boolean isBlank(String value) {
-        return value == null || value.isEmpty();
+    /**
+     * Says what is wrong with a prompt name that is missing or is not a simple name.
+     *
+     * @return whether the name was rejected
+     */
+    private static boolean reportIfInvalidName(String promptName) {
+        if (promptName == null || promptName.isEmpty()) {
+            OutputFormatter.printError("Please specify a prompt name");
+            return true;
+        }
+        if (!VALID_PROMPT_NAME.matcher(promptName).matches()) {
+            OutputFormatter.printError("Invalid prompt name: " + promptName);
+            return true;
+        }
+        return false;
     }
 
     /**

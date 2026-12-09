@@ -15,13 +15,11 @@ import java.util.Set;
  *
  * <h2>Why it is one class</h2>
  *
- * <p>{@code grep} kept this rule to itself -- 26 text extensions, 34 binary ones and a content
- * sniff, all private to {@code GrepCommand} -- while {@code ContextEngine} asked nothing at all and
- * indexed whatever was under half a megabyte. The same {@code target/classes/Main.class} was
- * therefore skipped by one command and stored whole by the other, and what the index holds is what
- * {@code search} prints and what {@code edit} and {@code agent} put into the prompt they send to
- * the provider. A rule that depends on which command you go through is one rule pretending to be
- * two.</p>
+ * <p>{@code grep} and {@code ContextEngine} both decide it. Decided separately, the same
+ * {@code target/classes/Main.class} can be skipped by one and stored whole by the other, and what
+ * the index holds is what {@code search} prints and what {@code edit} and {@code agent} put into
+ * the prompt they send to the provider. A rule that depends on which command you go through is one
+ * rule pretending to be two.</p>
  *
  * <h2>What it decides on</h2>
  *
@@ -31,9 +29,9 @@ import java.util.Set;
  * it is not text.</p>
  *
  * <p>The sample is a fixed size, so how big the file is never enters the answer. A ceiling above
- * which a large file was called binary without being opened saved nothing -- the sniff reads the
- * same few kilobytes either way -- and cost {@code grep} every multi-megabyte log, dump or export
- * whose name does not settle the question: it was skipped without a word. Callers that cannot
+ * which a large file is called binary without being opened saves nothing -- the sniff reads the
+ * same few kilobytes either way -- and costs {@code grep} every multi-megabyte log, dump or export
+ * whose name does not settle the question: it is skipped without a word. Callers that cannot
  * afford a large file, such as the index, bound it themselves, where the budget is theirs.</p>
  *
  * <p>UTF-16 is deliberately not text here. It is half NUL bytes, and nothing downstream decodes it:
@@ -43,11 +41,13 @@ import java.util.Set;
  * <h2>How that content is decoded</h2>
  *
  * <p>{@link #readText} and {@link #lossyUtf8Decoder} are here for the same reason the rest of the
- * class is. {@code grep} decoded as UTF-8 and said which files it had to replace characters in,
- * while {@code ContextEngine} wrote {@code new String(bytes)} -- the platform default charset, which
- * on a JVM started under {@code LANG=C} is US-ASCII. Every accented letter, symbol and CJK character
- * in the project was replaced before it reached the index, so {@code search} returned garbled
- * snippets and {@code edit} and {@code agent} sent them to the provider as the user's own code.</p>
+ * class is. {@code new String(bytes)} decodes with the platform default charset, which on a JVM
+ * started under {@code LANG=C} is US-ASCII: every accented letter, symbol and CJK character in the
+ * project would be replaced before it reached the index, so {@code search} would return garbled
+ * snippets and {@code edit} and {@code agent} would send them to the provider as the user's own
+ * code.</p>
+ *
+ * <p>Stateless, and safe to use from any thread.</p>
  */
 public final class TextFiles {
 
@@ -195,26 +195,52 @@ public final class TextFiles {
         if (read <= 0) {
             return true;
         }
-
-        int nulls   = 0;
-        int nonText = 0;
-        for (int i = 0; i < read; i++) {
-            byte b = sample[i];
-            if (b == 0 && ++nulls > 1) {
-                return false;
-            }
-            boolean printable = (b >= 32 && b <= 126) || b == '\n' || b == '\r' || b == '\t';
-            if (!printable) {
-                nonText++;
-            }
+        if (nulBytes(sample, read) > 1) {
+            return false;
         }
-        if ((double) nonText / read <= MAX_NON_TEXT_RATIO) {
+        if ((double) nonTextBytes(sample, read) / read <= MAX_NON_TEXT_RATIO) {
             return true;
         }
         // The ratio is a guess; a byte-order mark is the file saying what it is. A short UTF-8 file
         // that opens with one spends three of its handful of bytes on the mark, which fails the
         // ratio on its own, and the declaration is the better evidence.
         return hasUtf8ByteOrderMark(sample, read);
+    }
+
+    /**
+     * Counts the NUL bytes of a sample. Text holds at most a stray one; more mean a binary file.
+     *
+     * @param sample the leading bytes
+     * @param read   how many of them were actually read
+     * @return the number of NUL bytes
+     */
+    private static int nulBytes(byte[] sample, int read) {
+        int nulls = 0;
+        for (int i = 0; i < read; i++) {
+            if (sample[i] == 0) {
+                nulls++;
+            }
+        }
+        return nulls;
+    }
+
+    /**
+     * Counts the bytes of a sample that are neither printable ASCII nor a line break or tab.
+     *
+     * @param sample the leading bytes
+     * @param read   how many of them were actually read
+     * @return the number of such bytes
+     */
+    private static int nonTextBytes(byte[] sample, int read) {
+        int nonText = 0;
+        for (int i = 0; i < read; i++) {
+            byte    b         = sample[i];
+            boolean printable = (b >= 32 && b <= 126) || b == '\n' || b == '\r' || b == '\t';
+            if (!printable) {
+                nonText++;
+            }
+        }
+        return nonText;
     }
 
     /**

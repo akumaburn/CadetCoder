@@ -1,10 +1,13 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
-import com.eonmux.cadetcoder.OutputFormatter;
 import com.eonmux.cadetcoder.ai.UberMode;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.AiConfig;
+import com.eonmux.cadetcoder.config.ConfigStore;
+import com.eonmux.cadetcoder.ui.CommandUsage;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
+
+import java.util.Map;
+import java.util.Objects;
 
 /**
  * Turns on driving a task to the end rather than to the first plausible stopping point.
@@ -14,7 +17,7 @@ import com.eonmux.cadetcoder.config.Configuration;
  * <p>Two things, both about the moment a run says it has finished. The model is told, up front, that
  * finishing means every part of the request, verified by whatever the project can be checked with,
  * with the surrounding code still agreeing -- and that stopping to report progress is not finishing.
- * And the claim itself is no longer the end of the run: it is sent back to be checked against the
+ * And the claim itself does not end the run: it is sent back to be checked against the
  * request that started it, and against what the run actually changed, and only an answer that
  * survives every one of those checks in a row ends anything.</p>
  *
@@ -25,39 +28,57 @@ import com.eonmux.cadetcoder.config.Configuration;
  * behalf. A per-request flag would apply to the first turn and be gone by the third, which is when
  * it matters. Kept in the configuration, it also survives the session, so someone who works this way
  * is not turning it back on every morning.</p>
+ *
+ * <p>Thread-safe as far as this class goes: it holds no state; the setting lives in the
+ * configuration.</p>
  */
 @picocli.CommandLine.Command (name = "ubermode",
         description = "Keep working until the task is actually finished, not until it looks done")
-public class UberModeCommand implements CommandRegistry.Command {
+public final class UberModeCommand implements CommandRegistry.Command {
 
+    /** What each word asks the mode to become. */
+    private static final Map<String, Boolean> SETTINGS = Map.of(
+            "on", Boolean.TRUE, "true", Boolean.TRUE, "enable", Boolean.TRUE,
+            "off", Boolean.FALSE, "false", Boolean.FALSE, "disable", Boolean.FALSE);
+
+    /** The run's configuration, which the mode is saved to. */
+    private final ConfigStore config;
+
+    /** @param config the run's configuration, which the mode is saved to */
+    public UberModeCommand(ConfigStore config) {
+        this.config = Objects.requireNonNull(config, "config");
+    }
+
+    /**
+     * Turns the mode on, off, or over, or says what it is doing.
+     *
+     * <p>Every word but {@code status} asks for a change to the person's setup, which the model may
+     * not make; see {@link ModelDispatch#refuseSetupChange}.</p>
+     *
+     * @param args {@code on}, {@code off}, {@code status}, or nothing to turn it over
+     * @return the exit code
+     */
     @Override
     public int execute(String[] args) {
         String asked = args == null || args.length == 0 ? "" : args[0].trim().toLowerCase();
-        if (!asked.equals("status")) {
-            Integer refused = ModelDispatch.refuseSetupChange("ubermode " + asked);
-            if (refused != null) {
-                return refused;
-            }
+        if (asked.equals("status")) {
+            report();
+            return 0;
         }
-        switch (asked) {
-            case "":
-                return set(!UberMode.isOn());
-            case "on":
-            case "true":
-            case "enable":
-                return set(true);
-            case "off":
-            case "false":
-            case "disable":
-                return set(false);
-            case "status":
-                report();
-                return 0;
-            default:
-                OutputFormatter.printError("Unknown option: " + args[0]);
-                OutputFormatter.printInfo(getUsage());
-                return 1;
+        Integer refused = ModelDispatch.refuseSetupChange("ubermode " + asked);
+        if (refused != null) {
+            return refused;
         }
+        if (asked.isEmpty()) {
+            return setUberMode(!UberMode.isOn(config.getConfig().getAi()));
+        }
+        Boolean wanted = SETTINGS.get(asked);
+        if (wanted == null) {
+            OutputFormatter.printError("Unknown option: " + args[0]);
+            OutputFormatter.printInfo(getUsage());
+            return 1;
+        }
+        return setUberMode(wanted);
     }
 
     /**
@@ -66,12 +87,12 @@ public class UberModeCommand implements CommandRegistry.Command {
      * @param on what it should become
      * @return the exit code
      */
-    private int set(boolean on) {
-        Configuration.AiConfig ai = ConfigManager.getInstance().getConfig().getAi();
+    private int setUberMode(boolean on) {
+        AiConfig ai  = config.getConfig().getAi();
         boolean                was = ai.isUberMode();
         ai.setUberMode(on);
 
-        if (!ConfigManager.getInstance().saveConfig()) {
+        if (!config.saveConfig()) {
             // Reverted rather than left standing: a mode that is on for this session and off in the
             // file is the state that is hardest to reason about later, and the user has been told
             // nothing changed.
@@ -85,7 +106,7 @@ public class UberModeCommand implements CommandRegistry.Command {
 
     /** Says what the mode is doing, in terms of what will happen rather than of a flag's value. */
     private void report() {
-        if (!UberMode.isOn()) {
+        if (!UberMode.isOn(config.getConfig().getAi())) {
             OutputFormatter.printInfo("Uber mode is off. A run ends when the model says the task is"
                                       + " done.");
             OutputFormatter.printInfo(CommandUsage.render("ubermode on") + " keeps a run going until"

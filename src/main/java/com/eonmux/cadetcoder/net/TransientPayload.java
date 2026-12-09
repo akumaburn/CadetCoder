@@ -1,8 +1,10 @@
 package com.eonmux.cadetcoder.net;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import java.util.Optional;
 import java.util.regex.Pattern;
 
 /**
@@ -57,6 +59,7 @@ public final class TransientPayload {
     private TransientPayload() {
     }
 
+
     /**
      * Whether a 200 body that yielded no completion should be retried.
      *
@@ -69,28 +72,20 @@ public final class TransientPayload {
             // A completions endpoint answering 200 with nothing at all did not answer.
             return true;
         }
-        JsonNode root;
-        try {
-            root = MAPPER.readTree(body);
-        } catch (Exception e) {
+        Optional<JsonNode> root = parsed(body);
+        if (root.isEmpty()) {
             // Unparseable, so the question is why. A body that STARTS like a JSON document and then
             // stops was cut off in flight -- a transport failure, and worth another attempt. A body
             // that was never JSON means this endpoint does not speak the protocol at all, which is a
             // misconfiguration: retrying it ten times only delays telling the user so.
             return looksLikeTruncatedJson(body);
         }
-        if (root == null || !root.isObject()) {
-            // A well-formed document of the wrong shape parsed cleanly, so nothing was lost in
-            // transit. That is the wrong endpoint, not a blip.
-            return false;
-        }
-        JsonNode error = root.get("error");
-        if (error == null || error.isNull()) {
-            // A well-formed response with no error node and no content is a genuine empty answer.
-            // Retrying would produce the same thing.
-            return false;
-        }
-        return matchesTransientWording(error.toString());
+        // A well-formed document of the wrong shape, or one with no error node, parsed cleanly, so
+        // nothing was lost in transit: the wrong endpoint, or a genuine empty answer. Retrying
+        // would produce the same thing.
+        return root.map(TransientPayload::errorOf)
+                   .map(error -> matchesTransientWording(error.toString()))
+                   .orElse(false);
     }
 
     /**
@@ -115,17 +110,9 @@ public final class TransientPayload {
         if (body == null || body.isBlank()) {
             return false;
         }
-        try {
-            JsonNode root = MAPPER.readTree(body);
-            if (root == null || !root.isObject()) {
-                return false;
-            }
-            JsonNode error = root.get("error");
-            return error != null && !error.isNull();
-        } catch (Exception unparseable) {
-            // Not an error object; whether it is worth retrying is isTransient's question.
-            return false;
-        }
+        // An unparseable body is not an error object; whether it is worth retrying is
+        // isTransient's question.
+        return parsed(body).map(TransientPayload::errorOf).isPresent();
     }
 
     /**
@@ -138,21 +125,34 @@ public final class TransientPayload {
         if (body == null || body.isBlank()) {
             return "empty response body";
         }
+        return parsed(body).map(TransientPayload::errorOf)
+                           .map(error -> "provider error under HTTP 200: "
+                                         + ProviderErrorBody.excerpt(messageOf(error)))
+                           .orElse("response body ended mid-payload (truncated in flight)");
+    }
+
+    /** The body as a JSON tree, or empty when it does not parse. */
+    private static Optional<JsonNode> parsed(String body) {
         try {
-            JsonNode root = MAPPER.readTree(body);
-            if (root != null && root.isObject()) {
-                JsonNode error = root.get("error");
-                if (error != null && !error.isNull()) {
-                    JsonNode message = error.get("message");
-                    String text = message != null && message.isTextual() ? message.asText()
-                                                                         : error.toString();
-                    return "provider error under HTTP 200: " + LLMErrorMapper.excerpt(text);
-                }
-            }
-        } catch (Exception ignored) {
-            // Falls through to the truncation description below.
+            return Optional.ofNullable(MAPPER.readTree(body));
+        } catch (JsonProcessingException unparseable) {
+            return Optional.empty();
         }
-        return "response body ended mid-payload (truncated in flight)";
+    }
+
+    /** The top-level {@code error} node of an object, or {@code null} when it carries none. */
+    private static JsonNode errorOf(JsonNode root) {
+        if (!root.isObject()) {
+            return null;
+        }
+        JsonNode error = root.get("error");
+        return error == null || error.isNull() ? null : error;
+    }
+
+    /** The provider's own sentence about an error, or the whole node when it wrote none. */
+    private static String messageOf(JsonNode error) {
+        JsonNode message = error.get("message");
+        return message != null && message.isTextual() ? message.asText() : error.toString();
     }
 
     /**

@@ -10,7 +10,7 @@ class StandInAnswerTest {
     @Test
     void aconfirmationIsAnsweredYesOrNoWithItsReason() {
         StandInAnswer.Answer answer =
-                StandInAnswer.read("**ANSWER:** Yes.\nBECAUSE: it edits one line.", true).orElseThrow();
+                StandInReply.read("**ANSWER:** Yes.\nBECAUSE: it edits one line.", StandInAnswer.Question.CONFIRMATION).orElseThrow();
 
         assertThat(answer.text()).isEqualTo("yes");
         assertThat(answer.reason()).isEqualTo("it edits one line.");
@@ -18,17 +18,17 @@ class StandInAnswerTest {
 
     @Test
     void aconfirmationAnsweredWithAnythingElseHasNoAnswer() {
-        assertThat(StandInAnswer.read("ANSWER: probably\nBECAUSE: unsure", true)).isEmpty();
+        assertThat(StandInReply.read("ANSWER: probably\nBECAUSE: unsure", StandInAnswer.Question.CONFIRMATION)).isEmpty();
     }
 
     @Test
     void ananswerThatIsNotSaidFirstIsNotRead() {
-        assertThat(StandInAnswer.read("Let me think.\nANSWER: yes", true)).isEmpty();
+        assertThat(StandInReply.read("Let me think.\nANSWER: yes", StandInAnswer.Question.CONFIRMATION)).isEmpty();
     }
 
     @Test
     void aquestionThatIsNotAconfirmationTakesTheAnswerAsGiven() {
-        assertThat(StandInAnswer.read("ANSWER: 2\nBECAUSE: the source file", false).orElseThrow()
+        assertThat(StandInReply.read("ANSWER: 2\nBECAUSE: the source file", StandInAnswer.Question.OPEN).orElseThrow()
                                 .text()).isEqualTo("2");
     }
 }

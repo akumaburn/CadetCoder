@@ -7,14 +7,11 @@ import java.util.regex.Pattern;
 /**
  * The programs that reach the network, and the one place that decides.
  *
- * <p>{@code security.allowRemoteExecution} is a single setting, and two places each kept their own
- * idea of what it governs. {@code BashCommand} -- the gate a command typed at the prompt passes
- * through -- named {@code ssh scp rsync curl wget ftp sftp telnet nc netcat};
- * {@link com.eonmux.cadetcoder.ai.parsing.SecurityValidator}, which screens what the model
- * proposes, named {@code curl wget ssh scp ftp telnet nc netcat ping nslookup dig}. Written apart,
- * they drifted apart: with the setting off, {@code ping}, {@code nslookup} and {@code dig} were
- * refused to the model and run for the user, while {@code rsync} and {@code sftp} were refused at
- * the prompt and reached the model's screen unflagged.</p>
+ * <p>{@code security.allowRemoteExecution} is a single setting, and two places consult it:
+ * {@code BashCommand}, the gate a command typed at the prompt passes through, and
+ * {@code ai.parsing.SecurityValidator}, which screens what the model proposes. A list of its own in
+ * each drifts apart from the other: with the setting off, a tool one of them misses is refused to
+ * the model and run for the user, or refused at the prompt and passed to the model unflagged.</p>
  *
  * <h2>How a reference is recognised</h2>
  *
@@ -23,9 +20,11 @@ import java.util.regex.Pattern;
  * the socket is not reliably the word at the front. Over-refusing an argument that happens to name
  * a tool is the cheap mistake here; the setting exists to be switched on.</p>
  *
- * <p>Whole-word is the part that was wrong before. The screen matched {@code (curl|...)\s}, with no
- * boundary on the left, so any word ENDING in a tool's name counted: {@code npm run sync watch} was
- * refused as network access for the {@code nc} inside {@code sync}.</p>
+ * <p>Whole-word matters. A pattern such as {@code (curl|...)\s}, with no boundary on the left,
+ * counts any word ENDING in a tool's name: {@code npm run sync watch} would be refused as network
+ * access for the {@code nc} inside {@code sync}.</p>
+ *
+ * <p>Stateless and thread-safe.</p>
  */
 public final class NetworkCommands {
 

@@ -1,16 +1,17 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
-import com.eonmux.cadetcoder.OutputFormatter;
-import com.eonmux.cadetcoder.security.SecurityValidator;
+import com.eonmux.cadetcoder.security.Safeguards;
+import com.eonmux.cadetcoder.ui.CommandUsage;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.ui.UnifiedOutput;
 
 import picocli.CommandLine;
 
 import java.io.IOException;
 import java.nio.file.Path;
-import java.time.ZoneId;
+import java.time.Clock;
 import java.time.format.DateTimeFormatter;
+import java.util.Objects;
 
 /**
  * What a file is, without reading it out.
@@ -19,16 +20,27 @@ import java.time.format.DateTimeFormatter;
  *
  * <p>Deciding what to do with a file usually needs facts about the file rather than its contents.
  * Whether it is there. How large. How many lines, so a read can be budgeted or split. When it was
- * last written, so a build can be judged stale. Whether it is text at all. Each of those used to
- * cost a {@code read} of the whole file, or an {@code ls} of its directory and a guess.</p>
+ * last written, so a build can be judged stale. Whether it is text at all. Without this, each of
+ * those costs a {@code read} of the whole file, or an {@code ls} of its directory and a guess.</p>
  */
 @CommandLine.Command (name = "stat", description = "Report a file's size, kind and line count")
-public class StatCommand extends LoggingCommandSupport implements CommandRegistry.Command {
+public final class StatCommand extends LoggingCommandSupport implements CommandRegistry.Command {
 
-    private static final DateTimeFormatter WHEN =
-            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault());
+    /** The run's safety policy, which every file this command opens is put to. */
+    private final Safeguards safeguards;
 
-    private final SecurityValidator security = new SecurityValidator();
+    /** How a modification time is written, in the zone of the clock this was given. */
+    private final DateTimeFormatter when;
+
+    /**
+     * @param safeguards the run's safety policy, which every file this command opens is put to
+     * @param clock      the zone a modification time is written in
+     */
+    public StatCommand(Safeguards safeguards, Clock clock) {
+        this.safeguards = Objects.requireNonNull(safeguards, "safeguards");
+        this.when       = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+                                           .withZone(Objects.requireNonNull(clock, "clock").getZone());
+    }
 
     @Override
     public int execute(String[] args) {
@@ -54,7 +66,7 @@ public class StatCommand extends LoggingCommandSupport implements CommandRegistr
     /** One path's facts, or the reason there are none. */
     private int report(String given) {
         Path file  = ProjectFile.at(given);
-        String why = ProjectFile.reasonNotToTouch("stat", file, security);
+        String why = ProjectFile.reasonNotToTouch("stat", file, safeguards);
         if (why != null) {
             OutputFormatter.printError(why);
             return 1;
@@ -82,7 +94,7 @@ public class StatCommand extends LoggingCommandSupport implements CommandRegistr
      * of anything in it. Printed beside an entry count it invites the reader to treat it as the size
      * of the contents, which it is not, so a directory is described by what it holds instead.</p>
      */
-    private static String described(String given, FileFacts facts) {
+    private String described(String given, FileFacts facts) {
         StringBuilder said = new StringBuilder(given).append(": ");
         said.append(facts.directory() ? "directory" : facts.text() ? "text file" : "binary file");
 
@@ -99,7 +111,7 @@ public class StatCommand extends LoggingCommandSupport implements CommandRegistr
         if (!facts.permissions().isEmpty()) {
             said.append(", ").append(facts.permissions());
         }
-        said.append(", modified ").append(WHEN.format(facts.modified()));
+        said.append(", modified ").append(when.format(facts.modified()));
         return said.toString();
     }
 

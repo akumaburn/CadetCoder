@@ -1,16 +1,16 @@
 package com.eonmux.cadetcoder.ai;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
+import com.eonmux.cadetcoder.ai.request.PromptData;
 import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.security.SecurityValidator;
 import com.eonmux.cadetcoder.test.ProjectFolder;
-import org.junit.After;
+import com.eonmux.cadetcoder.test.StubbedProvider;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import org.mockito.ArgumentCaptor;
-import org.mockito.MockedStatic;
 
 import java.io.OutputStream;
 import java.nio.file.Files;
@@ -18,11 +18,6 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 
 /**
  * The safety check reads the script a command runs, and judges the command by it.
@@ -39,10 +34,9 @@ public class TheSafetyCheckReadsTheScriptItJudgesTest {
     @Rule
     public TemporaryFolder elsewhere = new TemporaryFolder();
 
-    private MockedStatic<ConfigManager> configs;
-    private MockedStatic<AIManager>     managers;
-    private AIManager                   model;
-    private Path                        root;
+    private StubbedProvider model;
+    private SafetyCheck     check;
+    private Path            root;
 
     @Before
     public void setUp() throws Exception {
@@ -50,32 +44,19 @@ public class TheSafetyCheckReadsTheScriptItJudgesTest {
         String searchPath = System.getenv("PATH");
         Assume.assumeTrue(searchPath != null && java.util.Arrays.stream(searchPath.split(":"))
                 .allMatch(entry -> !entry.isEmpty() && Paths.get(entry).isAbsolute()));
-        ConfigManager manager = mock(ConfigManager.class);
-        when(manager.getConfig()).thenReturn(new Configuration());
-        configs = mockStatic(ConfigManager.class);
-        configs.when(ConfigManager::getInstance).thenReturn(manager);
-        model = mock(AIManager.class);
-        when(model.completeUnrecorded(any(PromptData.class))).thenReturn("ALLOW: it prints a greeting");
-        managers = mockStatic(AIManager.class);
-        managers.when(AIManager::getInstance).thenReturn(model);
-        root = folder.getRoot().toPath();
+        model = StubbedProvider.answering("ALLOW: it prints a greeting");
+        check = new SafetyCheck(TestServices.answeredBy(model).completions(),
+                                new SafetyCheck.Evidence(
+                                        new SecurityValidator(new Configuration().getSecurity()),
+                                        RecentRequests.NONE));
+        root  = folder.getRoot().toPath();
     }
 
-    @After
-    public void tearDown() {
-        if (managers != null) {
-            managers.close();
-        }
-        if (configs != null) {
-            configs.close();
-        }
-    }
-
+    /** What the check sent the model about {@code command}, the one request it made. */
     private PromptData asked(String command) {
-        CommandApproval.judge(command, null, null);
-        ArgumentCaptor<PromptData> request = ArgumentCaptor.forClass(PromptData.class);
-        verify(model).completeUnrecorded(request.capture());
-        return request.getValue();
+        check.judge(command, null, null);
+        assertThat(model.asked()).hasSize(1);
+        return model.lastAsked();
     }
 
     @Test

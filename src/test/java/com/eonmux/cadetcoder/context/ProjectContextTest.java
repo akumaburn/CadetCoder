@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.context;
 
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
 
@@ -8,6 +9,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.List;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -26,26 +28,23 @@ public class ProjectContextTest {
     public void setUp() throws IOException {
         outputCapture      = new TestOutputCapture();
         originalWorkingDir = System.getProperty("user.dir");
-        // Reset on the way in as well as on the way out: suites that merely read the context leave
-        // this singleton loaded from the real project directory.
-        ProjectContextTestHelper.resetInstance();
     }
 
     @After
     public void tearDown() {
         outputCapture.restore();
         System.setProperty("user.dir", originalWorkingDir);
-        // Reset singleton instance for each test
-        ProjectContextTestHelper.resetInstance();
     }
 
     @Test
-    public void testProjectContext_Singleton() throws IOException {
+    public void testProjectContext_ReadOncePerRun() throws IOException {
         File testDir = tempFolder.newFolder("test-project");
         System.setProperty("user.dir", testDir.getAbsolutePath());
+        Supplier<ProjectContext> projectContext =
+                TestServices.create(tempFolder.newFolder().toPath()).services().projectContext();
 
-        ProjectContext context1 = ProjectContext.getInstance();
-        ProjectContext context2 = ProjectContext.getInstance();
+        ProjectContext context1 = projectContext.get();
+        ProjectContext context2 = projectContext.get();
 
         assertThat(context1).isSameAs(context2);
     }
@@ -55,7 +54,7 @@ public class ProjectContextTest {
         File testDir = tempFolder.newFolder("test-project");
         System.setProperty("user.dir", testDir.getAbsolutePath());
 
-        ProjectContext context = ProjectContext.getInstance();
+        ProjectContext context = new ProjectContext();
 
         assertThat(context.hasProjectContext()).isFalse();
         assertThat(context.getProjectContext()).isEmpty();
@@ -73,7 +72,7 @@ public class ProjectContextTest {
                 "# Project Context\nThis is a test project for CadetCoder.\n\n## Features\n- Command processing\n- AI integration";
         Files.writeString(cadetFile.toPath(), content);
 
-        ProjectContext context = ProjectContext.getInstance();
+        ProjectContext context = new ProjectContext();
 
         assertThat(context.hasProjectContext()).isTrue();
         assertThat(context.getProjectContext()).isEqualTo(content);
@@ -108,7 +107,7 @@ public class ProjectContextTest {
                          """;
         Files.writeString(cadetFile.toPath(), content);
 
-        ProjectContext context = ProjectContext.getInstance();
+        ProjectContext context = new ProjectContext();
 
         assertThat(context.hasProjectContext()).isTrue();
         assertThat(context.getContextFiles()).hasSize(3);
@@ -130,7 +129,7 @@ public class ProjectContextTest {
                          """;
         Files.writeString(cadetFile.toPath(), content);
 
-        ProjectContext context = ProjectContext.getInstance();
+        ProjectContext context = new ProjectContext();
 
         assertThat(context.hasProjectContext()).isTrue();
         assertThat(context.getContextFiles()).hasSize(1); // Only CADET.md itself
@@ -152,7 +151,7 @@ public class ProjectContextTest {
         String content   = "# Parent Project Context\nThis is in the parent directory.";
         Files.writeString(cadetFile.toPath(), content);
 
-        ProjectContext context = ProjectContext.getInstance();
+        ProjectContext context = new ProjectContext();
 
         assertThat(context.hasProjectContext()).isTrue();
         assertThat(context.getProjectContext()).isEqualTo(content);
@@ -180,7 +179,7 @@ public class ProjectContextTest {
         String content   = "# Grandparent Project Context";
         Files.writeString(cadetFile.toPath(), content);
 
-        ProjectContext context = ProjectContext.getInstance();
+        ProjectContext context = new ProjectContext();
 
         assertThat(context.hasProjectContext()).isTrue();
         assertThat(context.getProjectContext()).isEqualTo(content);
@@ -197,7 +196,7 @@ public class ProjectContextTest {
 
         // We can't easily simulate IOException in a cross-platform way,
         // so we'll test the basic functionality instead
-        ProjectContext context = ProjectContext.getInstance();
+        ProjectContext context = new ProjectContext();
 
         assertThat(context).isNotNull();
     }
@@ -207,7 +206,7 @@ public class ProjectContextTest {
         File testDir = tempFolder.newFolder("test-project");
         System.setProperty("user.dir", testDir.getAbsolutePath());
 
-        ProjectContext context = ProjectContext.getInstance();
+        ProjectContext context = new ProjectContext();
 
         // Initially no context
         assertThat(context.hasProjectContext()).isFalse();
@@ -280,7 +279,7 @@ public class ProjectContextTest {
         File testFile = new File(testDir, "test.txt");
         Files.writeString(testFile.toPath(), "test content");
 
-        ProjectContext context      = ProjectContext.getInstance();
+        ProjectContext context      = new ProjectContext();
         List<String>   contextFiles = context.getContextFiles();
 
         // Modifying the returned list should not affect the internal state
@@ -306,23 +305,8 @@ public class ProjectContextTest {
         String content   = "# Test\n@include " + absoluteFile.getAbsolutePath();
         Files.writeString(cadetFile.toPath(), content);
 
-        ProjectContext context = ProjectContext.getInstance();
+        ProjectContext context = new ProjectContext();
 
         assertThat(context.getContextFiles()).contains("CADET.md", absoluteFile.getAbsolutePath());
-    }
-
-    /**
-     * Helper class to reset the singleton instance for testing
-     */
-    public static class ProjectContextTestHelper {
-        public static void resetInstance() {
-            try {
-                java.lang.reflect.Field instanceField = ProjectContext.class.getDeclaredField("instance");
-                instanceField.setAccessible(true);
-                instanceField.set(null, null);
-            } catch (Exception e) {
-                // Ignore reflection errors in tests
-            }
-        }
     }
 }

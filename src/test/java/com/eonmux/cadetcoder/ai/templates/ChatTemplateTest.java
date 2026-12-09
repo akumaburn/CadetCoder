@@ -17,7 +17,7 @@ public class ChatTemplateTest {
 
     @BeforeEach
     void setUp() {
-        registry = ChatTemplateRegistry.getInstance();
+        registry = new ChatTemplateRegistry();
     }
 
     @Test
@@ -159,7 +159,7 @@ public class ChatTemplateTest {
         assertEquals("assistant", message.getRole());
         assertEquals("The answer is 42.", message.getContent());
         assertEquals("I need to calculate 6 * 7 to get the answer.", message.getReasoningContent());
-        assertNull(message.getToolCalls());
+        assertTrue(message.getToolCalls().isEmpty(), "a message that made no calls reports none, not null");
     }
 
     @Test

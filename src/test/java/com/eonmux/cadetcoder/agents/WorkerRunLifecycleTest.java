@@ -5,19 +5,33 @@ import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.jobs.BackgroundWork;
+import com.eonmux.cadetcoder.jobs.JobRegistry;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.testing.TestClock;
+import com.eonmux.cadetcoder.timers.TimerRegistry;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /** Starting workers, watching them, and stopping them. */
 public class WorkerRunLifecycleTest {
 
+    private final BackgroundWork background = new BackgroundWork(new TimerRegistry(TestClock.standing()),
+                                                                 new JobRegistry(ManualTicker.standing()),
+                                                                 new WorkerRegistry());
+    private final WorkerPool     pool       = new WorkerPool(new Configuration().getPerformance(),
+                                                             background::scopeEnded);
+
     private final CountDownLatch release = new CountDownLatch(1);
 
     @After
     public void tearDown() {
         release.countDown();
+        System.clearProperty(WorkerPool.CONCURRENCY_PROPERTY);
     }
 
     private static List<WorkerTask> tasks(int count) {
@@ -42,7 +56,7 @@ public class WorkerRunLifecycleTest {
 
     @Test
     public void startingReturnsBeforeTheWorkersFinish() {
-        WorkerRun run = WorkerPool.start(tasks(2), 0, null, blocking());
+        WorkerRun run = pool.start(tasks(2), 0, null, blocking());
 
         // The whole point of the background form: the caller gets control back and can do its own
         // work, or ask about the run, instead of being blocked until the last worker is done.
@@ -55,7 +69,7 @@ public class WorkerRunLifecycleTest {
     @Test
     public void progressIsVisibleWhileTheRunIsStillGoing() {
         CountDownLatch first = new CountDownLatch(1);
-        WorkerRun run = WorkerPool.start(tasks(3), 0, null, (task, steps) -> {
+        WorkerRun run = pool.start(tasks(3), 0, null, (task, steps) -> {
             if (task.index() > 1) {
                 try {
                     release.await(30, TimeUnit.SECONDS);
@@ -84,7 +98,7 @@ public class WorkerRunLifecycleTest {
 
     @Test
     public void stoppingEndsTheRunAndSaysHowManyWereStillGoing() {
-        WorkerRun run = WorkerPool.start(tasks(3), 0, null, blocking());
+        WorkerRun run = pool.start(tasks(3), 0, null, blocking());
         com.eonmux.cadetcoder.testing.Await.until("the run to be under way", () -> !run.isDone());
 
         int stopped = run.cancel();
@@ -97,7 +111,7 @@ public class WorkerRunLifecycleTest {
     @Test
     public void whatFinishedBeforeAStopIsKept() {
         CountDownLatch firstDone = new CountDownLatch(1);
-        WorkerRun run = WorkerPool.start(tasks(3), 0, null, (task, steps) -> {
+        WorkerRun run = pool.start(tasks(3), 0, null, (task, steps) -> {
             if (task.index() == 1) {
                 firstDone.countDown();
                 return 0;
@@ -121,7 +135,7 @@ public class WorkerRunLifecycleTest {
 
     @Test
     public void awaitingWithATimeoutReportsThatItIsStillGoingRatherThanBlocking() {
-        WorkerRun run = WorkerPool.start(tasks(2), 0, null, blocking());
+        WorkerRun run = pool.start(tasks(2), 0, null, blocking());
 
         long start = System.currentTimeMillis();
         boolean finished = run.await(200);
@@ -133,17 +147,26 @@ public class WorkerRunLifecycleTest {
         run.await(10_000);
     }
 
-    @Test
+    @Test (timeout = 15_000)
     public void resultsComeBackInWorkerOrderNotCompletionOrder() {
-        WorkerRun run = WorkerPool.start(tasks(3), 0, null, (task, steps) -> {
+        System.setProperty(WorkerPool.CONCURRENCY_PROPERTY, "3");
+        List<Integer>    finished = new CopyOnWriteArrayList<>();
+        CountDownLatch[] done     = {null, new CountDownLatch(1), new CountDownLatch(1), new CountDownLatch(1)};
+        WorkerRun run = pool.start(tasks(3), 0, null, (task, steps) -> {
+            // Each waits for the one after it, so they finish 3, 2, 1.
             try {
-                Thread.sleep((4 - task.index()) * 40L);
+                if (task.index() < 3) {
+                    done[task.index() + 1].await(10, TimeUnit.SECONDS);
+                }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
+            finished.add(task.index());
+            done[task.index()].countDown();
             return 0;
         });
-        run.await(10_000);
+        assertThat(run.await(10_000)).isTrue();
+        assertThat(finished).as("the workers finished in reverse").containsExactly(3, 2, 1);
 
         // "Worker 2" has to mean the same worker in the summary, in `show 2`, and in the transcript.
         List<WorkerResult> results = run.results();
@@ -155,12 +178,11 @@ public class WorkerRunLifecycleTest {
 
     @Test
     public void aFinishedRunIsNoLongerTheActiveOne() {
-        WorkerRun run = WorkerPool.start(tasks(1), 0, null, (task, steps) -> 0);
+        WorkerRun run = pool.start(tasks(1), 0, null, (task, steps) -> 0);
         run.await(10_000);
-        WorkerRegistry.setActive(run);
+        background.workers().setActive(run);
 
         // Otherwise a completed run would block every later start with "workers are already running".
-        assertThat(WorkerRegistry.active()).isEmpty();
-        WorkerRegistry.clear();
+        assertThat(background.workers().active()).isEmpty();
     }
 }

@@ -1,24 +1,19 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.ai.CommandApproval;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import com.eonmux.cadetcoder.ui.CapturedRun;
 import com.eonmux.cadetcoder.ui.InteractivePrompts;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.MockedStatic;
 
 import java.util.HashMap;
 import java.util.Map;
 import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * The confirmation question every writing command skips when it has nobody to ask.
@@ -44,6 +39,8 @@ import static org.mockito.Mockito.when;
  */
 class AskippedConfirmationIsSaidOutLoudByEveryWriterTest {
 
+    private final TestServices services = TestServices.create();
+
     @AfterEach
     void restorePrompts() {
         System.clearProperty(InteractivePrompts.PROPERTY);
@@ -57,20 +54,20 @@ class AskippedConfirmationIsSaidOutLoudByEveryWriterTest {
      * output {@code CapturedRun} is collecting is a run whose question reaches nobody, so
      * collecting it that way would decide the very thing these cases are about.</p>
      */
-    private static String multieditAtPreview() {
+    private String multieditAtPreview() {
         Map<String, Object> context = new HashMap<>();
         context.put("step", "preview_edits");
         context.put("args", new String[]{"a-file.txt"});
         return printedBy(() ->
-                new MultiEditCommand().executeStep(new String[]{"a-file.txt"}, context, null));
+                services.command(MultiEditCommand.class).executeStep(new String[]{"a-file.txt"}, context, null));
     }
 
     /** What {@code edit} prints when it reaches its confirmation step. */
-    private static String editAtPreview() {
+    private String editAtPreview() {
         Map<String, Object> context = new HashMap<>();
         context.put("step", "preview_changes");
         return printedBy(() ->
-                new EditCommand().executeStep(new String[]{"a-file.txt"}, context, null));
+                services.command(EditCommand.class).executeStep(new String[]{"a-file.txt"}, context, null));
     }
 
     /**
@@ -104,7 +101,7 @@ class AskippedConfirmationIsSaidOutLoudByEveryWriterTest {
         // In auto mode the model is asked instead; see AquestionInAmodelsStepIsPutToTheModelTest.
         System.setProperty(CommandApproval.PROPERTY, "manual");
         String printed = InteractivePrompts.asModelDrivenWork(
-                AskippedConfirmationIsSaidOutLoudByEveryWriterTest::multieditAtPreview);
+                this::multieditAtPreview);
 
         assertThat(printed)
                 .contains("without confirmation")
@@ -114,7 +111,7 @@ class AskippedConfirmationIsSaidOutLoudByEveryWriterTest {
     @Test
     void multieditNamesTheSettingWhenThatIsWhatTurnedThePromptOff() {
         assertThat(withPromptsOffByPreference(
-                AskippedConfirmationIsSaidOutLoudByEveryWriterTest::multieditAtPreview))
+                this::multieditAtPreview))
                 .contains("ui.interactivePrompts is off");
     }
 
@@ -142,7 +139,7 @@ class AskippedConfirmationIsSaidOutLoudByEveryWriterTest {
         context.put("args", new String[]{"a-file.txt"});
 
         String printed = CapturedRun.of(() -> {
-            new MultiEditCommand().executeStep(new String[]{"a-file.txt"}, context, null);
+            services.command(MultiEditCommand.class).executeStep(new String[]{"a-file.txt"}, context, null);
             return 0;
         }).output();
 
@@ -162,15 +159,12 @@ class AskippedConfirmationIsSaidOutLoudByEveryWriterTest {
     }
 
     /** Runs {@code body} with {@code ui.interactivePrompts} off and a terminal present. */
-    private static String withPromptsOffByPreference(Supplier<String> body) {
-        Configuration config = new Configuration();
-        config.getUi().setInteractivePrompts(false);
-        ConfigManager manager = mock(ConfigManager.class);
-        when(manager.getConfig()).thenReturn(config);
-
-        try (MockedStatic<ConfigManager> configured = mockStatic(ConfigManager.class)) {
-            configured.when(ConfigManager::getInstance).thenReturn(manager);
+    private String withPromptsOffByPreference(Supplier<String> body) {
+        services.settings().getUi().setInteractivePrompts(false);
+        try {
             return body.get();
+        } finally {
+            services.settings().getUi().setInteractivePrompts(true);
         }
     }
 

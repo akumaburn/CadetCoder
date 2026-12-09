@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
+import com.eonmux.cadetcoder.config.SecurityConfig;
 import org.junit.Test;
 
 import java.util.HashMap;
@@ -65,7 +66,7 @@ public class OneRuleDecidesWhetherAnActionNamesAFileTest {
     }
 
     private static ParsedResponse asJson(String body) {
-        return new JSONSchemaParser().parse(body, context());
+        return new JSONSchemaParser(gate()).parse(body, context());
     }
 
     private static ParsedResponse asBlock(String command, String args) {
@@ -197,5 +198,9 @@ public class OneRuleDecidesWhetherAnActionNamesAFileTest {
         assertThat(action.getValidation())
                 .as("the path is right there, so the action is not missing one")
                 .isEqualTo(ParsedAction.ValidationResult.VALID);
+    }
+
+    private static com.eonmux.cadetcoder.security.SecurityValidator gate() {
+        return new com.eonmux.cadetcoder.security.SecurityValidator(new SecurityConfig());
     }
 }

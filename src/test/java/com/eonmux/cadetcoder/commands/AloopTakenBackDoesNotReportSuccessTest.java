@@ -1,9 +1,10 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
-import com.eonmux.cadetcoder.ExitCode;
-import com.eonmux.cadetcoder.InterruptSignal;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.testing.TestServices;
+import com.eonmux.cadetcoder.util.ExitCode;
+import com.eonmux.cadetcoder.util.InterruptSignal;
 
 import org.junit.After;
 import org.junit.Before;
@@ -36,6 +37,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class AloopTakenBackDoesNotReportSuccessTest {
 
+    private final TestServices services = TestServices.create();
+
     private TestOutputCapture output;
 
     @Before
@@ -53,7 +56,7 @@ public class AloopTakenBackDoesNotReportSuccessTest {
     private static Map<String, Object> runInProgress(String step) {
         Map<String, Object> context = new HashMap<>();
         context.put("step", step);
-        context.put("agentState", new AgentState("add a retry", 0, System::currentTimeMillis));
+        context.put("agentState", new AgentState("add a retry", 0, ManualTicker.standing()));
         context.put("verboseMode", Boolean.FALSE);
         return context;
     }
@@ -63,7 +66,8 @@ public class AloopTakenBackDoesNotReportSuccessTest {
         InterruptSignal.request();
 
         IterativeCommand.StepResult stopped =
-                new AgentCommand().executeStep(new String[0], runInProgress("execute_agent_step"), null);
+                services.agent()
+                        .executeStep(new String[0], runInProgress("execute_agent_step"), null);
 
         assertThat(stopped.isComplete()).as("the run is over either way").isTrue();
         assertThat(stopped.isInterrupted()).as("it was stopped, not finished").isTrue();
@@ -79,7 +83,8 @@ public class AloopTakenBackDoesNotReportSuccessTest {
         context.put("userRequest", "list the files");
 
         IterativeCommand.StepResult stopped =
-                new ChatCommand().executeStep(new String[] {"list", "the", "files"}, context, null);
+                new ChatCommand(services.registry(), services.conversation(), services.actionRules())
+                        .executeStep(new String[] {"list", "the", "files"}, context, null);
 
         assertThat(stopped.isInterrupted()).isTrue();
         assertThat(stopped.isError()).isFalse();
@@ -92,11 +97,11 @@ public class AloopTakenBackDoesNotReportSuccessTest {
         Map<String, Object> context = new HashMap<>();
         context.put("step", "generate_changes");
         context.put("editRequest", "rename the field");
-        context.put("promptBuilder", new com.eonmux.cadetcoder.ai.PromptBuilder("edit"));
+        context.put("promptBuilder", new com.eonmux.cadetcoder.ai.PromptBuilder("edit", services.prompts()));
         context.put("fileContent", "class A {}");
 
         IterativeCommand.StepResult stopped =
-                new EditCommand().executeStep(new String[] {"A.java"}, context, null);
+                services.command(EditCommand.class).executeStep(new String[] {"A.java"}, context, null);
 
         assertThat(stopped.isInterrupted()).isTrue();
         assertThat(stopped.isError()).isFalse();
@@ -110,8 +115,9 @@ public class AloopTakenBackDoesNotReportSuccessTest {
     public void whatTheShellReadsForAstoppedAgentIsTheInterruptionCode() {
         InterruptSignal.request();
 
-        assertThat(new IterativeExecutor().execute(new AgentCommand(),
-                                                   new String[] {"--classic", "-y", "add a retry"}))
+        assertThat(new IterativeExecutor(services.conversation())
+                .execute(services.agent(),
+                         new String[] {"--classic", "-y", "add a retry"}))
                 .isEqualTo(ExitCode.INTERRUPTED);
     }
 
@@ -129,7 +135,7 @@ public class AloopTakenBackDoesNotReportSuccessTest {
      */
     private static List<CommandRegistry.InterruptibleCommand> everyInterruptibleCommand() {
         List<CommandRegistry.InterruptibleCommand> found = new ArrayList<>();
-        for (CommandRegistry.Command command : new CommandRegistry().getCommands().values()) {
+        for (CommandRegistry.Command command : TestServices.create().registry().getCommands().values()) {
             if (command instanceof CommandRegistry.InterruptibleCommand interruptible) {
                 found.add(interruptible);
             }
@@ -168,7 +174,7 @@ public class AloopTakenBackDoesNotReportSuccessTest {
         CommandRegistry.InterruptionContext given = new CommandRegistry.InterruptionContext();
         given.setInterrupted(true);
 
-        LSCommand ls = new LSCommand();
+        LSCommand ls = services.command(LSCommand.class);
         ls.setInterruptionContext(given);
 
         assertThat(ls.shouldInterrupt()).isTrue();

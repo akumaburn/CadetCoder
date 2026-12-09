@@ -1,14 +1,11 @@
 package com.eonmux.cadetcoder.util;
 
-import java.nio.file.FileVisitOption;
-import java.nio.file.FileVisitResult;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.nio.file.SimpleFileVisitor;
-import java.nio.file.attribute.BasicFileAttributes;
-import java.util.EnumSet;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.List;
+import java.util.Objects;
 import java.util.function.Consumer;
 
 /**
@@ -16,45 +13,73 @@ import java.util.function.Consumer;
  *
  * <h2>Why a command repairs the path it was given</h2>
  *
- * <p>Most calls to {@code ls} and {@code grep} come from a model, and a model that has not yet read
- * the project writes the path it has seen in a thousand tutorials: {@code path/to/src},
- * {@code src/main/java/com/example/}, {@code found_path/}. Each of those produces a run that finds
- * nothing and reports no reason, which costs a turn and teaches the model nothing.</p>
+ * <p>Most calls to {@code ls}, {@code grep} and {@code read} come from a model, and a model that
+ * has not yet read the project writes the path it has seen in a thousand tutorials:
+ * {@code path/to/src}, {@code src/main/java/com/example/Foo.java}, {@code found_path/}. Each of
+ * those produces a run that finds nothing and reports no reason, which costs a turn and teaches the
+ * model nothing. The name at the end is usually right, so the project is searched for it.</p>
  *
  * <h2>What is never repaired</h2>
  *
  * <p>A path that exists is left exactly as written -- that check comes first, before anything else
  * is asked. {@code src} and {@code test} are on the list because tutorials use them as stand-ins,
  * but they are also real directories in most projects, and a project that has them wants them
- * searched. The two commands that need this used to answer it separately and disagreed about that
- * rule: one checked existence first and the other did not, so a project with a real
- * {@code com/example} package had {@code ls} silently redirected somewhere else while {@code grep}
- * looked exactly where it was told.</p>
+ * searched; a project with a real {@code com/example} package wants that package read. Every
+ * command asks the same {@link #looksLikeStandIn} question in the same order, so a path that one
+ * command uses as written is not silently redirected by another.</p>
+ *
+ * <p>Stateless, and safe to use from any thread.</p>
  */
 public final class PlaceholderPath {
 
     /** How far below the working directory a named directory is looked for. */
     private static final int SEARCH_DEPTH = 3;
 
+    /** Where a Java file of a given name conventionally lives, most likely first. */
+    private static final List<String> JAVA_SOURCE_ROOTS = List.of("src/main/java", "src/test/java", ".");
+
     private PlaceholderPath() {}
 
     /**
-     * The path to actually use.
+     * The directory to actually search or list.
      *
-     * @param path what was asked for, or {@code null} for the working directory
-     * @param warn where to report a search that could not be run
+     * <p>A stand-in that names a Java file names no directory, so it is handed back for the caller
+     * to report as missing rather than swapped for a source root.</p>
+     *
+     * @param path     what was asked for, or {@code null} for the working directory
+     * @param warn     where to report a search that could not be run
+     * @param treeWalk what the search for a directory of the same name skips
      * @return the path as given when it exists, otherwise the best real path found for it
      */
-    public static String resolved(String path, Consumer<String> warn) {
+    public static String resolvedDirectory(String path, Consumer<String> warn, ProjectTreeWalk treeWalk) {
         if (path == null) {
             return ".";
         }
-        if (Files.exists(Paths.get(path)) || !looksLikeStandIn(path)) {
+        if (Files.exists(Paths.get(path)) || !looksLikeStandIn(path) || namesAJavaFile(path)) {
             return path;
         }
         String dirName = Paths.get(path).getFileName().toString();
-        String found   = directoryNamed(dirName, warn);
-        return found != null ? found : conventionalPath(dirName, path);
+        String found   = directoryNamed(dirName, warn, treeWalk);
+        return found != null ? found : conventionalDirectory(dirName, path);
+    }
+
+    /**
+     * The file to actually read.
+     *
+     * @param path     what was asked for
+     * @param warn     where to report a search that could not be run
+     * @param treeWalk what the search for a file of the same name skips
+     * @return the path as given when it exists or is no stand-in, otherwise the project's file of
+     *         that name, or the path as given when the project has none
+     */
+    public static String resolvedFile(String path, Consumer<String> warn, ProjectTreeWalk treeWalk) {
+        Objects.requireNonNull(path, "path");
+        if (Files.exists(Paths.get(path)) || !looksLikeStandIn(path)) {
+            return path;
+        }
+        String fileName = Paths.get(path).getFileName().toString();
+        String found    = fileNamed(fileName, warn, treeWalk);
+        return found != null ? found : conventionalJavaPath(fileName, path);
     }
 
     /**
@@ -75,42 +100,53 @@ public final class PlaceholderPath {
                || path.contains("example.")
                || path.contains("/path/to/")
                || path.equals("src")
-               || path.equals("test");
+               || path.equals("test")
+               || namesAJavaFile(path);
+    }
+
+    /** Whether the path is a bare Java file name: the model knows the name, not where it is. */
+    private static boolean namesAJavaFile(String path) {
+        return path.contains(".java") && !path.contains("/");
     }
 
     /**
      * The first directory of this name within {@value #SEARCH_DEPTH} levels of the working
      * directory, or {@code null} when there is none.
      */
-    private static String directoryNamed(String dirName, Consumer<String> warn) {
+    private static String directoryNamed(String dirName, Consumer<String> warn,
+                                         ProjectTreeWalk treeWalk) {
         try {
-            Path                    startPath = Paths.get(".");
-            AtomicReference<String> found     = new AtomicReference<>();
-
-            Files.walkFileTree(startPath, EnumSet.noneOf(FileVisitOption.class), SEARCH_DEPTH,
-                               new SimpleFileVisitor<>() {
-                                   @Override
-                                   public FileVisitResult preVisitDirectory(
-                                           Path dir, BasicFileAttributes attrs) {
-                                       // Build output and hidden directories are skipped -- but
-                                       // never the directory the walk started at, which is "." and
-                                       // would otherwise prune the entire search.
-                                       if (ProjectTreeWalk.isPruned(startPath, dir)) {
-                                           return FileVisitResult.SKIP_SUBTREE;
-                                       }
-                                       Path name = dir.getFileName();
-                                       if (name != null && name.toString().equals(dirName)) {
-                                           found.set(dir.toString());
-                                           return FileVisitResult.TERMINATE;
-                                       }
-                                       return FileVisitResult.CONTINUE;
-                                   }
-                               });
-            return found.get();
-        } catch (Exception e) {
+            return treeWalk.firstDirectoryNamed(Paths.get("."), dirName, SEARCH_DEPTH);
+        } catch (IOException e) {
             warn.accept("Error searching for directory: " + e.getMessage());
             return null;
         }
+    }
+
+    /** The first file of this name in the project, or {@code null} when there is none. */
+    private static String fileNamed(String fileName, Consumer<String> warn, ProjectTreeWalk treeWalk) {
+        try {
+            return treeWalk.firstFileNamed(Paths.get("."), fileName);
+        } catch (IOException e) {
+            warn.accept("Error searching for file: " + e.getMessage());
+            return null;
+        }
+    }
+
+    /** Where a Java file of this name conventionally lives, or {@code originalPath} when nowhere. */
+    private static String conventionalJavaPath(String fileName, String originalPath) {
+        if (!fileName.endsWith(".java")) {
+            return originalPath;
+        }
+        for (String root : JAVA_SOURCE_ROOTS) {
+            Path path = Paths.get(root).resolve(fileName);
+            if (Files.exists(path)) {
+                return path.toString();
+            }
+        }
+        Path inPackage = packagePath(originalPath);
+        Path file      = inPackage != null ? inPackage.resolve(fileName) : null;
+        return file != null && Files.exists(file) ? file.toString() : originalPath;
     }
 
     /**
@@ -120,21 +156,10 @@ public final class PlaceholderPath {
      * @param originalPath the path that was asked for, returned when nothing better exists
      * @return a real directory, or {@code originalPath}
      */
-    private static String conventionalPath(String dirName, String originalPath) {
-        if (dirName.equals("src") || originalPath.contains("src")) {
-            String found = firstExisting("src");
-            if (found != null) {
-                return found;
-            }
-        }
-        if (dirName.equals("test") || originalPath.contains("test")) {
-            String found = firstExisting("src/test", "test", "tests");
-            if (found != null) {
-                return found;
-            }
-        }
-        if (dirName.equals("java") || originalPath.contains("java")) {
-            String found = firstExisting("src/main/java", "src/java");
+    private static String conventionalDirectory(String dirName, String originalPath) {
+        for (Convention convention : CONVENTIONS) {
+            String found = convention.appliesTo(dirName, originalPath)
+                           ? firstExisting(convention.locations()) : null;
             if (found != null) {
                 return found;
             }
@@ -143,8 +168,28 @@ public final class PlaceholderPath {
         return fromPackage != null ? fromPackage : originalPath;
     }
 
+    /**
+     * Where projects conventionally keep a directory that a stand-in path names.
+     *
+     * @param name      the directory name the stand-in mentions
+     * @param locations where such a directory is usually found, most likely first
+     */
+    private record Convention(String name, List<String> locations) {
+
+        /** Whether a stand-in path asks for this directory, by its last segment or anywhere in it. */
+        boolean appliesTo(String dirName, String originalPath) {
+            return dirName.equals(name) || originalPath.contains(name);
+        }
+    }
+
+    /** The conventions, in the order they are tried. */
+    private static final List<Convention> CONVENTIONS = List.of(
+            new Convention("src", List.of("src")),
+            new Convention("test", List.of("src/test", "test", "tests")),
+            new Convention("java", List.of("src/main/java", "src/java")));
+
     /** The first of these that exists and is a directory, or {@code null}. */
-    private static String firstExisting(String... candidates) {
+    private static String firstExisting(List<String> candidates) {
         for (String candidate : candidates) {
             Path path = Paths.get(candidate);
             if (Files.exists(path) && Files.isDirectory(path)) {
@@ -161,6 +206,17 @@ public final class PlaceholderPath {
      * package part of it does exist, under {@code src/main/java}.</p>
      */
     private static String packageDirectory(String originalPath) {
+        Path resolved = packagePath(originalPath);
+        return resolved != null && Files.isDirectory(resolved) ? resolved.toString() : null;
+    }
+
+    /**
+     * The path under {@code src/main/java} of the package the original path names, from its first
+     * {@code com} or {@code org} segment on.
+     *
+     * @return that path, or {@code null} when the original path names no such package
+     */
+    private static Path packagePath(String originalPath) {
         if (!originalPath.contains("com/") && !originalPath.contains("org/")) {
             return null;
         }
@@ -172,10 +228,6 @@ public final class PlaceholderPath {
                 packagePath.append(part).append("/");
             }
         }
-        if (!insidePackage) {
-            return null;
-        }
-        Path resolved = Paths.get("src/main/java").resolve(packagePath.toString());
-        return Files.exists(resolved) && Files.isDirectory(resolved) ? resolved.toString() : null;
+        return insidePackage ? Paths.get("src/main/java").resolve(packagePath.toString()) : null;
     }
 }

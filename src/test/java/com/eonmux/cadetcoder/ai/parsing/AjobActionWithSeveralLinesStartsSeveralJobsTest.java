@@ -1,6 +1,5 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
-import com.eonmux.cadetcoder.commands.ChatCommand;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
@@ -25,8 +24,8 @@ class AjobActionWithSeveralLinesStartsSeveralJobsTest {
     private List<String> argv(String block) throws Exception {
         ParsedResponse response = parser.parse(block, new ParsingContext.Builder("run both").build());
         assertThat(response.getActions()).hasSize(1);
-        ChatCommand.AIAction action = response.getActions().get(0).toLegacyAction();
-        Field field = ChatCommand.AIAction.class.getDeclaredField("arguments");
+        AIAction action = response.getActions().get(0).toLegacyAction();
+        Field field = AIAction.class.getDeclaredField("arguments");
         field.setAccessible(true);
         return Arrays.asList((String[]) field.get(action));
     }

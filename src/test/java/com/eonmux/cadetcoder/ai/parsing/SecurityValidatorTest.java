@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Test;
 
 import java.util.Arrays;
@@ -19,7 +20,8 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  */
 public class SecurityValidatorTest {
 
-    private final SecurityValidator validator = new SecurityValidator();
+    private final SecurityValidator validator =
+            new SecurityValidator(TestServices.create().services().safeguards());
 
     private ParsingContext context() {
         return new ParsingContext.Builder("do some work")

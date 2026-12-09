@@ -1,7 +1,9 @@
 package com.eonmux.cadetcoder.security;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+
+import com.eonmux.cadetcoder.config.PermissionMode;
+import com.eonmux.cadetcoder.config.SecurityConfig;
+import java.util.Objects;
 
 /**
  * The permission mode this session is in.
@@ -13,26 +15,34 @@ import com.eonmux.cadetcoder.config.Configuration;
  * with {@code Shift+Tab}, {@code /permissions} or {@code --permissions} lasts for the rest of the
  * session and is not saved. {@code config security.commandApproval} is what saves one.</p>
  *
- * <p>The choice is held for the whole process rather than per thread, because a worker or a
- * background command started under one mode belongs to the same session and the same person.</p>
+ * <p>One instance serves the whole run rather than one per thread, because a worker or a background
+ * command started under one mode belongs to the same session and the same person.</p>
+ *
+ * <p>Thread-safe: the choice is one volatile reference, so every thread sees the latest one.</p>
  */
 public final class PermissionModes {
 
-    /** The person's choice for this session, or {@code null} while they have made none. */
-    private static volatile PermissionMode chosen;
+    /** The security settings, read whenever no choice has been made. */
+    private final SecurityConfig security;
 
-    private PermissionModes() {
+    /** The person's choice for this session, or {@code null} while they have made none. */
+    private volatile PermissionMode chosen;
+
+    /**
+     * @param security the security settings whose mode is in force until the person chooses one
+     */
+    public PermissionModes(SecurityConfig security) {
+        this.security = Objects.requireNonNull(security, "security");
     }
 
     /**
      * @return the mode in force
      */
-    public static PermissionMode current() {
+    public PermissionMode current() {
         PermissionMode choice = chosen;
         if (choice != null) {
             return choice;
         }
-        Configuration.SecurityConfig security = ConfigManager.getInstance().getConfig().getSecurity();
         if (security.isReadOnlyMode()) {
             return PermissionMode.READ_ONLY;
         }
@@ -46,21 +56,14 @@ public final class PermissionModes {
      * <p>A read-only session asks few questions, because the commands that change something are
      * refused before anyone is asked. The ones left are answered as the configuration says.</p>
      *
-     * <p>A configuration that cannot be read does not say "auto" or "allow", so it is read as
-     * {@link PermissionMode#ASK}, the mode that lets nothing through on its own.</p>
-     *
      * @return the mode that answers
      */
-    public static PermissionMode approval() {
-        try {
-            PermissionMode mode = current();
-            if (mode != PermissionMode.READ_ONLY) {
-                return mode;
-            }
-            return configuredApproval(ConfigManager.getInstance().getConfig().getSecurity());
-        } catch (RuntimeException unreadable) {
-            return PermissionMode.ASK;
+    public PermissionMode approval() {
+        PermissionMode mode = current();
+        if (mode != PermissionMode.READ_ONLY) {
+            return mode;
         }
+        return configuredApproval(security);
     }
 
     /**
@@ -68,7 +71,7 @@ public final class PermissionModes {
      *
      * @param mode the mode; {@code null} goes back to the configuration's
      */
-    public static void choose(PermissionMode mode) {
+    public void choose(PermissionMode mode) {
         chosen = mode;
     }
 
@@ -77,18 +80,18 @@ public final class PermissionModes {
      *
      * @return the mode now in force
      */
-    public static PermissionMode cycle() {
+    public PermissionMode cycle() {
         PermissionMode next = current().next();
         chosen = next;
         return next;
     }
 
     /** @return whether the person chose the mode in this session, rather than the configuration */
-    public static boolean isChosen() {
+    public boolean isChosen() {
         return chosen != null;
     }
 
-    private static PermissionMode configuredApproval(Configuration.SecurityConfig security) {
+    private static PermissionMode configuredApproval(SecurityConfig security) {
         PermissionMode configured = PermissionMode.parse(security.getCommandApproval())
                                                   .orElse(PermissionMode.ASK);
         // security.commandApproval does not hold read-only; readOnlyMode is that setting.

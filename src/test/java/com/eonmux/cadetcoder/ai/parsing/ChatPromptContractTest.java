@@ -1,8 +1,9 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
-import com.eonmux.cadetcoder.CommandRegistry;
-import com.eonmux.cadetcoder.commands.ChatCommand;
+import com.eonmux.cadetcoder.agents.WorkerPool;
 import com.eonmux.cadetcoder.commands.CommandCatalog;
+import com.eonmux.cadetcoder.commands.CommandRegistry;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Test;
 
 import java.io.InputStream;
@@ -43,15 +44,15 @@ public class ChatPromptContractTest {
         }
     }
 
-    private String[] argsOf(ChatCommand.AIAction action) throws Exception {
-        Field field = ChatCommand.AIAction.class.getDeclaredField("arguments");
+    private String[] argsOf(AIAction action) throws Exception {
+        Field field = AIAction.class.getDeclaredField("arguments");
         field.setAccessible(true);
         return (String[]) field.get(action);
     }
 
     @Test
     public void everyActionExampleInThePromptParsesIntoADispatchableAction() throws Exception {
-        Set<String> registered = new CommandRegistry().getCommands().keySet();
+        Set<String> registered = TestServices.create().registry().getCommands().keySet();
         ParsingContext context = new ParsingContext.Builder("follow the prompt's example")
                 .setAvailableCommands(registered)
                 .build();
@@ -122,7 +123,7 @@ public class ChatPromptContractTest {
     }
 
     /** One example, dispatched the way the chat loop dispatches what the model writes. */
-    private ChatCommand.AIAction dispatch(String example, ParsingContext context) {
+    private AIAction dispatch(String example, ParsingContext context) {
         int    space = example.indexOf(' ');
         String verb  = space < 0 ? example : example.substring(0, space);
         String args  = space < 0 ? "" : example.substring(space + 1);
@@ -144,12 +145,12 @@ public class ChatPromptContractTest {
 
     @Test
     public void everyExampleTheCatalogueGivesDispatches() throws Exception {
-        Set<String>    registered = new CommandRegistry().getCommands().keySet();
+        Set<String>    registered = TestServices.create().registry().getCommands().keySet();
         ParsingContext context    = new ParsingContext.Builder("follow the catalogue's example")
                 .setAvailableCommands(registered)
                 .build();
 
-        List<String> examples = examplesIn(CommandCatalog.coreCommands());
+        List<String> examples = examplesIn(CommandCatalog.coreCommands(WorkerPool.DEFAULT_CONCURRENCY));
         examples.addAll(examplesIn(CommandCatalog.workerCommands()));
         assertThat(examples).as("the catalogue must give examples").isNotEmpty();
 
@@ -169,12 +170,12 @@ public class ChatPromptContractTest {
      */
     @Test
     public void ajobExampleKeepsItsDescriptionOutOfTheCommand() throws Exception {
-        Set<String>    registered = new CommandRegistry().getCommands().keySet();
+        Set<String>    registered = TestServices.create().registry().getCommands().keySet();
         ParsingContext context    = new ParsingContext.Builder("follow the catalogue's example")
                 .setAvailableCommands(registered)
                 .build();
 
-        List<String> jobs = examplesIn(CommandCatalog.coreCommands()).stream()
+        List<String> jobs = examplesIn(CommandCatalog.coreCommands(WorkerPool.DEFAULT_CONCURRENCY)).stream()
                                                                     .filter(line -> line.startsWith("job start"))
                                                                     .toList();
         assertThat(jobs).as("the catalogue shows how to start a job").isNotEmpty();
@@ -191,9 +192,9 @@ public class ChatPromptContractTest {
 
     @Test
     public void everyCatalogCommandIsRegistered() {
-        Set<String> registered = new CommandRegistry().getCommands().keySet();
+        Set<String> registered = TestServices.create().registry().getCommands().keySet();
 
-        Matcher matcher = Pattern.compile("(?m)^- ([a-z]+) ").matcher(CommandCatalog.coreCommands());
+        Matcher matcher = Pattern.compile("(?m)^- ([a-z]+) ").matcher(CommandCatalog.coreCommands(WorkerPool.DEFAULT_CONCURRENCY));
         List<String> advertised = new ArrayList<>();
         while (matcher.find()) {
             advertised.add(matcher.group(1));

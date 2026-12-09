@@ -1,7 +1,5 @@
 package com.eonmux.cadetcoder.ui;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
 
 /**
  * Whether the console shows the full output of commands the AI runs, or just a record that they ran.
@@ -55,23 +53,17 @@ public final class CommandOutputVisibility {
         if (override != null) {
             return override;
         }
-        try {
-            Configuration.UiConfig ui = ConfigManager.getInstance().getConfig().getUi();
-            return ui != null && ui.isShowCommandOutput();
-        } catch (RuntimeException e) {
-            // A missing or half-initialised configuration must not decide policy by crashing.
-            return false;
-        }
+        return ConfiguredUi.section().isShowCommandOutput();
     }
 
     /**
      * Reads the override, refusing anything that is not one of the two answers.
      *
-     * <h2>Why {@code Boolean.parseBoolean} was the wrong reader</h2>
+     * <h2>Why not {@code Boolean.parseBoolean}</h2>
      *
      * <p>It maps everything that is not "true" to false, so {@code -Dcadet.showCommandOutput=yes}
-     * turned output OFF -- the opposite of what was asked for, on a run somebody was explicitly
-     * configuring. {@code ConfigOverrides.asBoolean} refuses exactly this input for exactly this
+     * would turn output OFF -- the opposite of what was asked for, on a run somebody is explicitly
+     * configuring. {@code SettingValues.asBoolean} refuses exactly this input for exactly this
      * reason, and the same setting must not mean one thing typed at the prompt and another handed
      * to the JVM.</p>
      *
@@ -99,26 +91,34 @@ public final class CommandOutputVisibility {
     }
 
     /**
-     * Renders the one-line record shown in place of hidden output.
-     *
-     * <p>Carries the four things needed to follow an agent without reading its output: the position
-     * in the sequence, what ran, whether it worked, and how much output there was -- the last so a
-     * suspiciously empty or enormous result is still visible as a fact.</p>
+     * One command a run carried out, as its record line reports it.
      *
      * @param order     1-based position of this command in the run
      * @param command   the command name
      * @param arguments its arguments, already rendered
      * @param succeeded whether it reported success
      * @param output    the captured output, used only for its size (may be {@code null})
+     */
+    public record Step(int order, String command, String arguments, boolean succeeded,
+                       String output) {
+    }
+
+    /**
+     * Renders the one-line record shown in place of hidden output.
+     *
+     * <p>Carries the four things needed to follow an agent without reading its output: the position
+     * in the sequence, what ran, whether it worked, and how much output there was -- the last so a
+     * suspiciously empty or enormous result is still visible as a fact.</p>
+     *
+     * @param step the command that ran
      * @return the summary line
      */
-    public static String summarize(int order, String command, String arguments,
-                                   boolean succeeded, String output) {
+    public static String summarize(Step step) {
         StringBuilder line = new StringBuilder();
-        line.append('[').append(order).append("] ");
-        line.append(describe(command, arguments));
-        line.append(succeeded ? "  ok" : "  FAILED");
-        line.append("  (").append(describeSize(output)).append(')');
+        line.append('[').append(step.order()).append("] ");
+        line.append(describe(step.command(), step.arguments()));
+        line.append(step.succeeded() ? "  ok" : "  FAILED");
+        line.append("  (").append(describeSize(step.output())).append(')');
         return line.toString();
     }
 
@@ -133,14 +133,12 @@ public final class CommandOutputVisibility {
      * command's full output stands between the announcement and its outcome -- that is, when output
      * is visible -- use {@link #summarize} instead, so the record is still self-contained.</p>
      *
-     * @param order     1-based position of this command in the run
-     * @param succeeded whether it reported success
-     * @param output    the captured output, used only for its size (may be {@code null})
+     * @param step the command that ran
      * @return the outcome line
      */
-    public static String summarizeOutcome(int order, boolean succeeded, String output) {
-        return "[" + order + "] " + (succeeded ? "ok" : "FAILED")
-               + "  (" + describeSize(output) + ')';
+    public static String summarizeOutcome(Step step) {
+        return "[" + step.order() + "] " + (step.succeeded() ? "ok" : "FAILED")
+               + "  (" + describeSize(step.output()) + ')';
     }
 
     /**

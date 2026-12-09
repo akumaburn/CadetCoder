@@ -24,12 +24,12 @@ public class ASessionAskedForByNameIsOpenedOrTheRunStopsTest {
     /** The id these tests name; which id it is has never been what is under test. */
     private static final String SESSION_ID = "session-20250101-120000";
 
-    private SessionManager     sessions;
+    private SessionStore     sessions;
     private TestOutputCapture  output;
 
     @Before
     public void setUp() {
-        sessions = mock(SessionManager.class);
+        sessions = mock(SessionStore.class);
         output   = new TestOutputCapture();
     }
 
@@ -43,7 +43,7 @@ public class ASessionAskedForByNameIsOpenedOrTheRunStopsTest {
         when(sessions.getMostRecentSession()).thenReturn(sessionNamed(SESSION_ID));
         when(sessions.loadSessionById(SESSION_ID)).thenReturn(false);
 
-        int decision = SessionResumption.open(true, null, () -> sessions);
+        int decision = SessionResumption.continueMostRecent(() -> sessions);
 
         assertThat(decision).isEqualTo(SessionResumption.UNAVAILABLE);
     }
@@ -52,7 +52,7 @@ public class ASessionAskedForByNameIsOpenedOrTheRunStopsTest {
     public void aRunToldToResumeASessionThatWillNotOpenStopsTheSameWay() {
         when(sessions.loadSessionById(SESSION_ID)).thenReturn(false);
 
-        int decision = SessionResumption.open(false, SESSION_ID, () -> sessions);
+        int decision = SessionResumption.resume(SESSION_ID, () -> sessions);
 
         assertThat(decision).isEqualTo(SessionResumption.UNAVAILABLE);
     }
@@ -62,25 +62,18 @@ public class ASessionAskedForByNameIsOpenedOrTheRunStopsTest {
         when(sessions.getMostRecentSession()).thenReturn(sessionNamed(SESSION_ID));
         when(sessions.loadSessionById(SESSION_ID)).thenReturn(true);
 
-        assertThat(SessionResumption.open(true, null, () -> sessions)).isEqualTo(SessionResumption.CARRY_ON);
+        assertThat(SessionResumption.continueMostRecent(() -> sessions))
+                .isEqualTo(SessionResumption.CARRY_ON);
     }
 
     @Test
     public void aFirstRunWithNoSessionToContinueIsToldSoAndCarriesOn() {
         when(sessions.getMostRecentSession()).thenReturn(null);
 
-        int decision = SessionResumption.open(true, null, () -> sessions);
+        int decision = SessionResumption.continueMostRecent(() -> sessions);
 
         assertThat(decision).isEqualTo(SessionResumption.CARRY_ON);
         assertThat(output.getOutput()).contains("No recent session found");
-        verify(sessions, never()).loadSessionById(org.mockito.ArgumentMatchers.anyString());
-    }
-
-    @Test
-    public void aRunThatAskedForNoSessionOpensNone() {
-        assertThat(SessionResumption.open(false, null, () -> sessions)).isEqualTo(SessionResumption.CARRY_ON);
-
-        verify(sessions, never()).getMostRecentSession();
         verify(sessions, never()).loadSessionById(org.mockito.ArgumentMatchers.anyString());
     }
 

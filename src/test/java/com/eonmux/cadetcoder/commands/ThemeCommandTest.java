@@ -1,40 +1,30 @@
 package com.eonmux.cadetcoder.commands;
 
 import com.eonmux.cadetcoder.test.TestOutputCapture;
-import com.eonmux.cadetcoder.ui.ColorTheme;
-import com.eonmux.cadetcoder.ui.ColorThemeManager;
+import com.eonmux.cadetcoder.testing.TestServices;
+import com.eonmux.cadetcoder.ui.ActiveThemes;
 import org.junit.*;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 public class ThemeCommandTest {
 
+    private ActiveThemes      themes;
     private ThemeCommand      themeCommand;
     private TestOutputCapture outputCapture;
-    private String            originalTheme;
-    private String            originalColorTheme;
 
     @Before
     public void setUp() {
-        themeCommand  = new ThemeCommand();
+        TestServices services = TestServices.create();
+        themes        = services.services().themes();
+        themeCommand  = new ThemeCommand(services.services().config(), themes);
         outputCapture = new TestOutputCapture();
         outputCapture.startCapture();
-
-        // Save original theme
-        originalTheme = com.eonmux.cadetcoder.ui.TuiThemeManager.getCurrentTheme().getName();
-        ColorTheme currentColor = ColorThemeManager.getCurrentTheme();
-        originalColorTheme = currentColor != null ? currentColor.getName() : null;
     }
 
     @After
     public void tearDown() {
         outputCapture.stopCapture();
-
-        // Restore original theme
-        com.eonmux.cadetcoder.ui.TuiThemeManager.setTheme(originalTheme);
-        if (originalColorTheme != null) {
-            ColorThemeManager.setTheme(originalColorTheme);
-        }
     }
 
     @Test
@@ -75,8 +65,7 @@ public class ThemeCommandTest {
         assertThat(exitCode).isEqualTo(0);
         String output = outputCapture.getStdout();
         assertThat(output).contains("Applied theme: nord");
-        // Use new Jexer theme manager for verification
-        assertThat(com.eonmux.cadetcoder.ui.TuiThemeManager.getCurrentTheme().getName()).isEqualTo("nord");
+        assertThat(themes.shellTheme().getName()).isEqualTo("nord");
     }
 
     @Test
@@ -92,8 +81,8 @@ public class ThemeCommandTest {
 
     @Test
     public void testThemeCurrent() {
-        // Set a known theme first using new Jexer theme manager
-        com.eonmux.cadetcoder.ui.TuiThemeManager.setTheme("monokai");
+        // Set a known theme first
+        themes.useShellTheme("monokai");
 
         // Execute current command
         int exitCode = themeCommand.execute(new String[] {"current"});
@@ -109,25 +98,25 @@ public class ThemeCommandTest {
     @Test
     public void testPreviewNamedThemeIsReadOnly() {
         // Establish a known active console theme before previewing a different one.
-        ColorThemeManager.setTheme("monokai");
+        themes.useConsoleTheme("monokai");
 
         int exitCode = themeCommand.execute(new String[] {"preview", "nord"});
 
         assertThat(exitCode).isEqualTo(0);
         // 'preview' must not permanently change the active console theme.
-        assertThat(ColorThemeManager.getCurrentTheme().getName()).isEqualTo("monokai");
+        assertThat(themes.consoleTheme().getName()).isEqualTo("monokai");
     }
 
     @Test
     public void testPreviewAllThemesIsReadOnly() {
         // Establish a known active console theme before previewing every theme.
-        ColorThemeManager.setTheme("dracula");
+        themes.useConsoleTheme("dracula");
 
         int exitCode = themeCommand.execute(new String[] {"preview"});
 
         assertThat(exitCode).isEqualTo(0);
         // After previewing all themes, the original active theme must be restored.
-        assertThat(ColorThemeManager.getCurrentTheme().getName()).isEqualTo("dracula");
+        assertThat(themes.consoleTheme().getName()).isEqualTo("dracula");
     }
 
     @Test

@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -26,7 +27,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class AshellLineIsJudgedByTheProgramsItRunsTest {
 
-    private final SecurityValidator validator = new SecurityValidator();
+    private final SecurityValidator validator =
+            new SecurityValidator(TestServices.create().services().safeguards());
 
     private SecurityValidator.ValidationResult screened(String line) {
         ParsedAction action = new ParsedAction.Builder("bash")

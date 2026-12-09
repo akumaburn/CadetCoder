@@ -1,21 +1,23 @@
 package com.eonmux.cadetcoder.harness.cadet;
 
-import com.eonmux.cadetcoder.CommandRegistry;
+import com.eonmux.cadetcoder.commands.ActionRules;
+import com.eonmux.cadetcoder.commands.CommandCatalog;
+import com.eonmux.cadetcoder.commands.CommandOutputBudget;
+import com.eonmux.cadetcoder.commands.CommandRegistry;
+import com.eonmux.cadetcoder.commands.FileQuestion;
+import com.eonmux.cadetcoder.commands.ModelDispatch;
 import com.eonmux.cadetcoder.harness.env.Environment;
 import com.eonmux.cadetcoder.harness.env.Reversibility;
 import com.eonmux.cadetcoder.harness.env.StepOutcome;
-import com.eonmux.cadetcoder.commands.CommandCatalog;
-import com.eonmux.cadetcoder.commands.CommandOutputBudget;
-import com.eonmux.cadetcoder.commands.FileQuestion;
-import com.eonmux.cadetcoder.commands.ModelDispatch;
+import com.eonmux.cadetcoder.harness.run.RunRequest;
 import com.eonmux.cadetcoder.security.AllowedActions;
 import com.eonmux.cadetcoder.ui.CapturedRun;
 
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * This project, as a world the harness can act on: the workspace, reached through the same commands
@@ -76,40 +78,44 @@ public final class CommandEnvironment implements Environment {
     private final Path            workspace;
     private final String          task;
     private final String          goalCheck;
+    private final ActionRules     rules;
 
-    private String lastCommand = "";
-    private int    lastExit    = OK;
-    private String lastOutput  = "";
+    private LastCommand last = new LastCommand("", OK, "");
+
+    /** The command the agent ran last, which the next observation reports. */
+    private record LastCommand(String line, int exit, String output) {
+    }
 
     /**
-     * @param commands  the commands the agent may run
-     * @param workspace the directory whose contents are the observable world
-     * @param task      what the run is for, in the agent's own briefing
-     * @param goalCheck a command line that leaves with zero when the task is done, or {@code null}
-     *                  when there is nothing to check it with
-     * @throws IllegalArgumentException if the workspace is not a directory, the task is blank, or
-     *                                  the goal check names no command -- a check that silently
-     *                                  never passes is worse than no check
+     * @param commands the commands the agent may run
+     * @param request  the run: its project, whose contents are the observable world, the task it
+     *                 is for, and the command line that leaves with zero when the task is done, if
+     *                 there is one
+     * @param rules    what the agent's actions are held to
+     * @throws IllegalArgumentException if a part is missing, or the goal check names no command --
+     *                                  a check that silently never passes is worse than no check
      */
-    public CommandEnvironment(CommandRegistry commands, Path workspace, String task,
-                              String goalCheck) {
-        if (commands == null) {
-            throw new IllegalArgumentException("there has to be something to run commands with");
-        }
-        if (workspace == null || !Files.isDirectory(workspace)) {
-            throw new IllegalArgumentException("there is no workspace at " + workspace);
-        }
-        if (task == null || task.isBlank()) {
-            throw new IllegalArgumentException("there has to be a task for the run to be about");
-        }
-        if (goalCheck != null && !goalCheck.isBlank()
-            && !CommandInvocation.from(Map.of(COMMAND, goalCheck)).named()) {
-            throw new IllegalArgumentException("the goal check names no command: " + goalCheck);
+    public CommandEnvironment(CommandRegistry commands, RunRequest request, ActionRules rules) {
+        if (commands == null || request == null || rules == null) {
+            throw new IllegalArgumentException("there has to be something to run commands with, "
+                                               + "a run to run them for and rules to hold it to");
         }
         this.commands  = commands;
-        this.workspace = workspace;
-        this.task      = task;
-        this.goalCheck = goalCheck == null || goalCheck.isBlank() ? null : goalCheck;
+        this.workspace = request.project();
+        this.task      = request.task();
+        this.goalCheck = namedGoalCheck(request.goalCheck());
+        this.rules     = rules;
+    }
+
+    /** The goal check, or {@code null} when none was given. */
+    private static String namedGoalCheck(String goalCheck) {
+        if (goalCheck == null || goalCheck.isBlank()) {
+            return null;
+        }
+        if (!CommandInvocation.from(Map.of(COMMAND, goalCheck)).named()) {
+            throw new IllegalArgumentException("the goal check names no command: " + goalCheck);
+        }
+        return goalCheck;
     }
 
     @Override
@@ -119,11 +125,11 @@ public final class CommandEnvironment implements Environment {
 
     @Override
     public Object observe() {
-        WorkspaceTree       tree = WorkspaceTree.of(workspace);
+        WorkspaceTree       tree = WorkspaceTree.of(workspace, rules.treeWalk());
         Map<String, Object> seen = new LinkedHashMap<>();
-        seen.put(COMMAND, lastCommand);
-        seen.put(EXIT, lastExit);
-        seen.put(OUTPUT, lastOutput);
+        seen.put(COMMAND, last.line());
+        seen.put(EXIT, last.exit());
+        seen.put(OUTPUT, last.output());
         seen.put(TREE, tree.paths());
         seen.put(TREE_TOTAL, tree.total());
         seen.put(TREE_HASH, tree.digest());
@@ -139,10 +145,10 @@ public final class CommandEnvironment implements Environment {
      *
      * <h2>Where security.allowedActions is applied</h2>
      *
-     * <p>Here, because this is the only place this harness touches the world. The setting used to be
-     * read by {@code SecurityValidator} alone, which screens the classic {@code chat} loop and is
-     * never consulted on this path, so a user who narrowed the list narrowed nothing on the path the
-     * tool runs by default. Both paths now ask {@link AllowedActions} the same question.</p>
+     * <p>Here, because this is the only place this harness touches the world. {@code SecurityValidator}
+     * screens the classic {@code chat} loop and is never consulted on this path, so a setting read
+     * there alone would let a user narrow the list and narrow nothing on the path the tool runs by
+     * default. Both paths ask {@link AllowedActions} the same question.</p>
      *
      * <p>A refusal is answered the same way an unreadable action is: the step is spent, the reason
      * is in the observation, and the run continues. The alternative ends a run the user configured
@@ -152,28 +158,26 @@ public final class CommandEnvironment implements Environment {
     public StepOutcome act(Object action) {
         CommandInvocation asked = CommandInvocation.from(action);
         if (!asked.named()) {
-            lastCommand = "";
-            lastExit    = REFUSED;
-            lastOutput  = UNREADABLE;
+            last = new LastCommand("", REFUSED, UNREADABLE);
             return StepOutcome.of(observe());
         }
-        String notAllowed = AllowedActions.reasonToRefuse(asked.name());
+        String notAllowed = AllowedActions.reasonToRefuse(rules.safeguards().settings(),
+                                                          asked.name());
         if (notAllowed != null) {
-            lastCommand = asked.line();
-            lastExit    = REFUSED;
-            lastOutput  = notAllowed + ". Do the work with a command the list names.";
+            last = new LastCommand(asked.line(), REFUSED,
+                                   notAllowed + ". Do the work with a command the list names.");
             return StepOutcome.of(observe());
         }
         CapturedRun.Result ran = run(asked);
-        lastCommand = asked.line();
-        lastExit    = ran.exitCode();
-        lastOutput  = CommandOutputBudget.forPrompt(ran.output());
+        last = new LastCommand(asked.line(), ran.exitCode(),
+                               CommandOutputBudget.forPrompt(ran.output()));
         return checked();
     }
 
+    /** A shell has no list of actions; a model supplies its own. */
     @Override
-    public List<Object> actionSpace(Object observation) {
-        return null;
+    public Optional<List<Object>> actionSpace(Object observation) {
+        return Optional.empty();
     }
 
     @Override
@@ -208,7 +212,7 @@ public final class CommandEnvironment implements Environment {
      */
     @Override
     public String reference() {
-        return CommandCatalog.promptBlock(CommandCatalog.forThisAgent());
+        return CommandCatalog.promptBlock(CommandCatalog.forThisAgent(rules.workers()));
     }
 
     /**
@@ -279,11 +283,12 @@ public final class CommandEnvironment implements Environment {
      */
     private CapturedRun.Result run(CommandInvocation asked) {
         // Asked before the output is collected, so the question reaches the person's screen.
-        FileQuestion.Answer access = FileQuestion.put(asked.name(), asked.argv(), null);
+        FileQuestion.Answer access = new FileQuestion(rules.safeguards())
+                .put(asked.name(), asked.argv(), null);
         if (access.refused()) {
             return new CapturedRun.Result(1, access.refusal() + System.lineSeparator());
         }
         return CapturedRun.of(() -> access.running(() -> ModelDispatch.run(
-                asked.name(), () -> commands.executeCommand(asked.name(), asked.argv(), false))));
+                asked.name(), () -> commands.executeRegistered(asked.name(), asked.argv()))));
     }
 }

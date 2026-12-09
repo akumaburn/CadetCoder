@@ -25,6 +25,8 @@ import java.util.regex.Pattern;
  *       password is kept as often as an explanation.</li>
  *   <li>Every other line, such as the continuation of a quoted value that spans lines.</li>
  * </ul>
+ *
+ * <p>Stateless and thread-safe.</p>
  */
 public final class EnvironmentFileMask {
 

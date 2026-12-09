@@ -1,8 +1,9 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
+import com.eonmux.cadetcoder.config.Configuration;
 import com.eonmux.cadetcoder.security.SecurityValidator;
 import com.eonmux.cadetcoder.security.WritePathPolicy;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Test;
 
 import java.nio.file.Paths;
@@ -26,7 +27,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class EditRequestIsNotAPathTest {
 
     private static int pathArgumentIndex(String command) {
-        return PathArgument.indexFor(command, new ChatCommand());
+        TestServices services = TestServices.create();
+        return PathArgument.indexFor(command, new ChatCommand(services.registry(), services.conversation(),
+                                                              services.actionRules()));
     }
 
     @Test
@@ -39,7 +42,7 @@ public class EditRequestIsNotAPathTest {
     /** Why it matters: the gate's first question already says no to an ordinary sentence. */
     @Test
     public void theGateWouldRefuseAnOrdinaryEditRequest() {
-        SecurityValidator validator = new SecurityValidator();
+        SecurityValidator validator = new SecurityValidator(new Configuration().getSecurity());
 
         assertThat(validator.isFileAccessAllowed("raise the retry ceiling from 3..5"))
                 .as("the traversal pattern matches any '..', so this instruction was refused outright")
@@ -51,10 +54,10 @@ public class EditRequestIsNotAPathTest {
     /** And what still protects the files an edit writes. */
     @Test
     public void theFilesAnEditWritesAreStillPoliced() {
-        assertThat(WritePathPolicy.decide(Paths.get("/etc/passwd")).isAllowed())
+        assertThat(WritePathPolicy.decide(Paths.get("/etc/passwd"), rules()).isAllowed())
                 .as("EditCommand.validatePath consults this for every file it writes")
                 .isFalse();
-        assertThat(WritePathPolicy.decide(Paths.get("../outside-the-project.txt")).isAllowed())
+        assertThat(WritePathPolicy.decide(Paths.get("../outside-the-project.txt"), rules()).isAllowed())
                 .isFalse();
     }
 
@@ -75,8 +78,12 @@ public class EditRequestIsNotAPathTest {
     public void everyRegisteredCommandStillDeclaresWhichArgumentIsAPath() {
         assertThat(PathArgument.mappedCommands())
                 .as("a command missing here is silently left unchecked")
-                .containsAll(new CommandRegistry().getCommands().keySet())
+                .containsAll(TestServices.create().registry().getCommands().keySet())
                 .as("edit must still be declared, as having no path argument")
                 .contains("edit");
+    }
+
+    private static SecurityValidator rules() {
+        return new SecurityValidator(new Configuration().getSecurity());
     }
 }

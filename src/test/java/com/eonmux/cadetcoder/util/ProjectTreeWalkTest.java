@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.util;
 
+import com.eonmux.cadetcoder.config.IndexingConfig;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -21,6 +22,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class ProjectTreeWalkTest {
 
+    private final ProjectTreeWalk treeWalk = new ProjectTreeWalk(new IndexingConfig());
+
+
     @Rule
     public TemporaryFolder folder = new TemporaryFolder();
 
@@ -29,7 +33,7 @@ public class ProjectTreeWalkTest {
         Files.walkFileTree(start, new SimpleFileVisitor<Path>() {
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
-                return ProjectTreeWalk.isPruned(start, dir)
+                return treeWalk.isPruned(start, dir)
                         ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
             }
 
@@ -44,7 +48,7 @@ public class ProjectTreeWalkTest {
 
     @Test
     public void aWalkStartingAtDotStillVisitsTheProject() throws Exception {
-        assertThat(ProjectTreeWalk.isPruned(Paths.get("."), Paths.get(".")))
+        assertThat(treeWalk.isPruned(Paths.get("."), Paths.get(".")))
                 .as("Paths.get(\".\").getFileName() is \".\", which startsWith(\".\") -- pruning it "
                     + "leaves the walk with nothing to visit and no error to show for it")
                 .isFalse();
@@ -53,10 +57,10 @@ public class ProjectTreeWalkTest {
     @Test
     public void theStartDirectoryIsNeverPrunedEvenWhenItsNameWouldBe() {
         Path hidden = Paths.get("/home/someone/.config/myproject");
-        assertThat(ProjectTreeWalk.isPruned(hidden, hidden)).isFalse();
+        assertThat(treeWalk.isPruned(hidden, hidden)).isFalse();
 
         Path buildNamed = Paths.get("/srv/build");
-        assertThat(ProjectTreeWalk.isPruned(buildNamed, buildNamed)).isFalse();
+        assertThat(treeWalk.isPruned(buildNamed, buildNamed)).isFalse();
     }
 
     @Test
@@ -77,10 +81,10 @@ public class ProjectTreeWalkTest {
 
     @Test
     public void relativePathComponentsAreNotMistakenForHiddenDirectories() {
-        assertThat(ProjectTreeWalk.isPrunedName(".")).isFalse();
-        assertThat(ProjectTreeWalk.isPrunedName("..")).isFalse();
-        assertThat(ProjectTreeWalk.isPrunedName(".git")).isTrue();
-        assertThat(ProjectTreeWalk.isPrunedName(".idea")).isTrue();
-        assertThat(ProjectTreeWalk.isPrunedName("src")).isFalse();
+        assertThat(treeWalk.isPrunedName(".")).isFalse();
+        assertThat(treeWalk.isPrunedName("..")).isFalse();
+        assertThat(treeWalk.isPrunedName(".git")).isTrue();
+        assertThat(treeWalk.isPrunedName(".idea")).isTrue();
+        assertThat(treeWalk.isPrunedName("src")).isFalse();
     }
 }

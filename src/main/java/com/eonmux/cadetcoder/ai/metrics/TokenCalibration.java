@@ -1,7 +1,6 @@
 package com.eonmux.cadetcoder.ai.metrics;
 
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
+import com.eonmux.cadetcoder.util.BoundedCache;
 
 /**
  * How many characters one token covers for each model, as its provider counted them.
@@ -21,6 +20,18 @@ import java.util.concurrent.ConcurrentHashMap;
  * over-long prompt often says how many tokens it counted, and that count is a lower bound, so it
  * can only lower the ratio. The standard ratio stays the most a token is taken to cover: a coarser
  * tokenizer would otherwise let a prompt be undercounted until the next count arrives.</p>
+ *
+ * <h2>Who owns the ratios, and what they cost</h2>
+ *
+ * <p>The program builds one for a run and hands it to what sends requests, which teaches it, and to
+ * what measures prompts, which reads it, so both work with the same counts. A ratio is replaced by
+ * the next count for its model, and lowered by a refusal; nothing else invalidates it, because a
+ * model's tokenizer does not change while the process runs. One entry is kept per model a request
+ * went to, and no more than {@link #MOST_MODELS}: past that the model least recently measured is
+ * forgotten and falls back to the standard ratio until its next count.</p>
+ *
+ * <p>Thread-safe: the ratios are held in a synchronized bounded map, and a ratio is replaced
+ * whole.</p>
  */
 public final class TokenCalibration {
 
@@ -32,10 +43,16 @@ public final class TokenCalibration {
      */
     static final int SMALLEST_SAMPLE_CHARS = 4_000;
 
-    private static final Map<String, Double> CHARS_PER_TOKEN = new ConcurrentHashMap<>();
+    /**
+     * The most models whose ratio is kept.
+     *
+     * <p>A run sends its requests to the models the person chose and the few the tool asks on its
+     * own behalf, so this is far more than one run meets; it bounds the memory all the same.</p>
+     */
+    static final int MOST_MODELS = 64;
 
-    private TokenCalibration() {
-    }
+    /** Characters per token, by model. */
+    private final BoundedCache<String, Double> charsPerToken = new BoundedCache<>(MOST_MODELS);
 
     /**
      * Records what a provider counted for a prompt it accepted.
@@ -44,10 +61,10 @@ public final class TokenCalibration {
      * @param characters the prompt's length in characters
      * @param tokens     the tokens the provider counted in it
      */
-    public static void observe(String model, long characters, long tokens) {
+    public void observe(String model, long characters, long tokens) {
         Double ratio = ratio(model, characters, tokens);
         if (ratio != null) {
-            CHARS_PER_TOKEN.put(model, ratio);
+            charsPerToken.put(model, ratio);
         }
     }
 
@@ -58,10 +75,10 @@ public final class TokenCalibration {
      * @param characters the prompt's length in characters
      * @param atLeast    the fewest tokens the provider said the prompt has
      */
-    public static void observeAtLeast(String model, long characters, long atLeast) {
+    public void observeAtLeast(String model, long characters, long atLeast) {
         Double ratio = ratio(model, characters, atLeast);
         if (ratio != null) {
-            CHARS_PER_TOKEN.merge(model, ratio, Math::min);
+            charsPerToken.merge(model, ratio, Math::min);
         }
     }
 
@@ -69,8 +86,8 @@ public final class TokenCalibration {
      * @param model the model, as {@code PromptSize} names it; {@code null} for none
      * @return the characters one token covers for it
      */
-    public static double charsPerToken(String model) {
-        Double counted = model == null ? null : CHARS_PER_TOKEN.get(model);
+    public double charsPerToken(String model) {
+        Double counted = model == null ? null : charsPerToken.get(model).orElse(null);
         return counted == null ? TokenEstimator.CHARS_PER_TOKEN
                                : Math.min(TokenEstimator.CHARS_PER_TOKEN, counted);
     }
@@ -82,16 +99,11 @@ public final class TokenCalibration {
      * @param text  the text; {@code null} for none
      * @return the tokens; {@code 0} for blank text
      */
-    public static int estimate(String model, String text) {
+    public int estimate(String model, String text) {
         if (text == null || text.isBlank()) {
             return 0;
         }
         return (int) Math.ceil(text.length() / charsPerToken(model));
-    }
-
-    /** Forgets every count. Intended for tests. */
-    public static void clear() {
-        CHARS_PER_TOKEN.clear();
     }
 
     private static Double ratio(String model, long characters, long tokens) {

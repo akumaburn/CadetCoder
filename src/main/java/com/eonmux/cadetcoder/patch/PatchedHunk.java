@@ -17,7 +17,7 @@ import java.util.List;
  * <p>A file whose last line has no newline after it is a different file from one whose last line
  * does, and a patch that only adds or takes away that newline has nothing else in it at all. The
  * {@code \ No newline at end of file} marker is the only place the format says so, and it describes
- * whichever side of the hunk the line above it belongs to. Dropping it left such a patch applying
+ * whichever side of the hunk the line above it belongs to. Dropping it leaves such a patch applying
  * cleanly, changing nothing, and reporting success.</p>
  *
  * @param oldStart the line the old text is expected to start at, counted from one

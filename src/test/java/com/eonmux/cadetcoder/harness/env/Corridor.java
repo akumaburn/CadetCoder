@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * A corridor whose position is the whole of the observation: the world the harness is tested on.
@@ -105,8 +106,8 @@ public final class Corridor implements Environment {
     }
 
     @Override
-    public List<Object> actionSpace(Object observation) {
-        return List.of(move(1));
+    public Optional<List<Object>> actionSpace(Object observation) {
+        return Optional.of(List.of(move(1)));
     }
 
     @Override

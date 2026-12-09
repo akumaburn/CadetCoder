@@ -1,7 +1,9 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
+import com.eonmux.cadetcoder.ai.parsing.AIAction;
+import com.eonmux.cadetcoder.ai.parsing.CommandAliases;
 import com.eonmux.cadetcoder.ai.parsing.ParsedAction;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Test;
 
 import java.lang.reflect.Field;
@@ -27,29 +29,29 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class ActionVerbSynonymsDispatchTest {
 
-    private static Object fieldOf(ChatCommand.AIAction action, String name) throws Exception {
-        Field field = ChatCommand.AIAction.class.getDeclaredField(name);
+    private static Object fieldOf(AIAction action, String name) throws Exception {
+        Field field = AIAction.class.getDeclaredField(name);
         field.setAccessible(true);
         return field.get(action);
     }
 
-    private static String commandOf(ChatCommand.AIAction action) throws Exception {
+    private static String commandOf(AIAction action) throws Exception {
         return (String) fieldOf(action, "command");
     }
 
-    private static List<String> argsOf(ChatCommand.AIAction action) throws Exception {
+    private static List<String> argsOf(AIAction action) throws Exception {
         return Arrays.asList((String[]) fieldOf(action, "arguments"));
     }
 
     /** Every dispatched name must be a command that exists. */
-    private void dispatchesToARegisteredCommand(String verb, String expected,
-                                                ParsedAction action) throws Exception {
-        ChatCommand.AIAction legacy = action.toLegacyAction();
+    private void assertDispatchesToARegisteredCommand(String verb, String expected,
+                                                      ParsedAction action) throws Exception {
+        AIAction legacy = action.toLegacyAction();
         assertThat(commandOf(legacy))
                 .as("`%s` is not a registered command; dispatching it literally costs a round trip",
                     verb)
                 .isEqualTo(expected);
-        assertThat(new CommandRegistry().getCommands())
+        assertThat(TestServices.create().registry().getCommands())
                 .as("%s must actually exist", expected)
                 .containsKey(expected);
     }
@@ -62,7 +64,7 @@ public class ActionVerbSynonymsDispatchTest {
                 .setReasoning("create the notes file")
                 .build();
 
-        dispatchesToARegisteredCommand("create", "write", action);
+        assertDispatchesToARegisteredCommand("create", "write", action);
         assertThat(argsOf(action.toLegacyAction()))
                 .as("the write arm knows the path comes first and the content is one argument")
                 .containsExactly("notes.txt", "hello");
@@ -76,14 +78,14 @@ public class ActionVerbSynonymsDispatchTest {
                 .setReasoning("harden it")
                 .build();
 
-        dispatchesToARegisteredCommand("modify", "edit", action);
+        assertDispatchesToARegisteredCommand("modify", "edit", action);
         assertThat(argsOf(action.toLegacyAction()))
                 .containsExactly("src/Main.java", "add null checks");
     }
 
     @Test
     public void anUpdateActionEditsTheFileToo() throws Exception {
-        dispatchesToARegisteredCommand("update", "edit",
+        assertDispatchesToARegisteredCommand("update", "edit",
                 new ParsedAction.Builder("update")
                         .addParameter("file_path", "src/Main.java")
                         .addParameter("request", "bump the version")
@@ -99,7 +101,7 @@ public class ActionVerbSynonymsDispatchTest {
                 .setReasoning("look at the top of it")
                 .build();
 
-        dispatchesToARegisteredCommand("show", "read", action);
+        assertDispatchesToARegisteredCommand("show", "read", action);
         assertThat(argsOf(action.toLegacyAction()))
                 .as("the read arm emits --limit as its own token; the default arm emitted a bare 20")
                 .containsExactly("src/Main.java", "--limit", "20");
@@ -108,7 +110,7 @@ public class ActionVerbSynonymsDispatchTest {
     @Test
     public void catViewAndDisplayAllRead() throws Exception {
         for (String verb : new String[] {"cat", "view", "display"}) {
-            dispatchesToARegisteredCommand(verb, "read",
+            assertDispatchesToARegisteredCommand(verb, "read",
                     new ParsedAction.Builder(verb)
                             .addParameter("file_path", "src/Main.java")
                             .setReasoning("read it")
@@ -124,7 +126,7 @@ public class ActionVerbSynonymsDispatchTest {
                 .setReasoning("see the tree")
                 .build();
 
-        dispatchesToARegisteredCommand("list", "ls", action);
+        assertDispatchesToARegisteredCommand("list", "ls", action);
         assertThat(argsOf(action.toLegacyAction()))
                 .as("the ls arm turns the flag into -R; the default arm emitted the word \"true\"")
                 .containsExactly("src", "-R");
@@ -147,7 +149,7 @@ public class ActionVerbSynonymsDispatchTest {
      */
     @Test
     public void noRegisteredCommandNameIsRewrittenToAnother() {
-        for (String name : new CommandRegistry().getCommands().keySet()) {
+        for (String name : TestServices.create().registry().getCommands().keySet()) {
             if ("execute".equals(name)) {
                 assertThat(CommandAliases.canonicalize(name)).isEqualTo("bash");
                 continue;
@@ -165,7 +167,7 @@ public class ActionVerbSynonymsDispatchTest {
     /** Every alias must name a command that exists, or it is a round trip with extra steps. */
     @Test
     public void everyAliasResolvesToARegisteredCommand() {
-        CommandRegistry registry = new CommandRegistry();
+        CommandRegistry registry = TestServices.create().registry();
         for (String alias : CommandAliases.aliases()) {
             String target = CommandAliases.canonicalize(alias);
             assertThat(registry.getCommands())

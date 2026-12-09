@@ -1,5 +1,7 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.ai.parsing.AIAction;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Test;
 
 import java.util.ArrayList;
@@ -35,7 +37,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class TheContextSurvivesTheStepBoundaryTest {
 
-    private final ChatCommand log = new ChatCommand();
+    private final ChatCommand log = TestServices.create().command(ChatCommand.class);
 
     @Test
     public void everythingAStepSetsComesBack() {
@@ -49,8 +51,8 @@ public class TheContextSurvivesTheStepBoundaryTest {
         before.setFormatRetryCount(2);
         before.setActionRetryCount(1);
         before.setUberChecksPassed(1);
-        before.setCurrentAction(new ChatCommand.AIAction("read", new String[] {"a.java"}, "look"));
-        before.setFailedAction(new ChatCommand.AIAction("grep", new String[] {"x"}, "search"));
+        before.setCurrentAction(new AIAction("read", new String[] {"a.java"}, "look"));
+        before.setFailedAction(new AIAction("grep", new String[] {"x"}, "search"));
         before.setActionHistory(new ArrayList<>(List.of("read a.java")));
         before.setFoundFiles(new HashMap<>(Map.of("a.java", "src/a.java")));
 
@@ -65,8 +67,8 @@ public class TheContextSurvivesTheStepBoundaryTest {
         assertThat(after.getFormatRetryCount()).isEqualTo(2);
         assertThat(after.getActionRetryCount()).isEqualTo(1);
         assertThat(after.getUberChecksPassed()).isEqualTo(1);
-        assertThat(after.getCurrentAction().command).isEqualTo("read");
-        assertThat(after.getFailedAction().command).isEqualTo("grep");
+        assertThat(after.getCurrentAction().command()).isEqualTo("read");
+        assertThat(after.getFailedAction().command()).isEqualTo("grep");
         assertThat(after.getActionHistory()).containsExactly("read a.java");
         assertThat(after.getFoundFiles()).containsEntry("a.java", "src/a.java");
     }

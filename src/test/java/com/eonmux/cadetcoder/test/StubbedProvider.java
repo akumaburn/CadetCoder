@@ -1,11 +1,12 @@
 package com.eonmux.cadetcoder.test;
 
 import com.eonmux.cadetcoder.ai.AIClient;
-import com.eonmux.cadetcoder.ai.AIManager;
-import com.eonmux.cadetcoder.ai.PromptData;
+import com.eonmux.cadetcoder.ai.ModelChoice;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.net.LLMException;
+import com.eonmux.cadetcoder.net.ProviderExchange;
+import com.eonmux.cadetcoder.util.InterruptSignal;
 
-import java.lang.reflect.Constructor;
-import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -15,145 +16,123 @@ import java.util.function.Function;
 /**
  * A provider that answers with what the test says, and remembers what it was asked.
  *
- * <h2>Why this exists</h2>
+ * <p>Stood in for the provider the settings name by building the services over it, as
+ * {@code TestServices.answeredBy(stub)} does, so every request the services put to a model reaches
+ * it -- whichever model the request names, since a stub answers for all of them. Nothing is
+ * installed anywhere: the stub ends with the services built over it.</p>
  *
- * <p>Several loops in this project reach the model through {@link AIManager#getInstance()} rather
- * than through anything injectable, so a test of what they SEND has no seam other than the singleton
- * itself. {@code AIManager.setClientFactory} is package-private to its own package and unreachable
- * from a test that lives anywhere else, so the singleton is replaced by reflection here -- in one
- * place, with one way to put it back, rather than once per test class with a different way each
- * time.</p>
- *
- * <h2>Why it must be closed</h2>
- *
- * <p>The singleton is process-wide: a test that installed a stub and did not restore it would leave
- * every later test in the same JVM talking to it. {@link #close()} puts back whatever was there, so
- * a try-with-resources or an {@code @After} is all that is needed.</p>
+ * <p>Thread-safe: a run may ask from a worker thread while the test reads what was asked.</p>
  */
-public final class StubbedProvider implements AutoCloseable {
+public final class StubbedProvider implements ModelChoice {
 
     private final Recorder recorder;
-    private final Object   previousInstance;
 
-    private StubbedProvider(Recorder recorder, Object previousInstance) {
-        this.recorder         = recorder;
-        this.previousInstance = previousInstance;
+    private StubbedProvider(Recorder recorder) {
+        if (recorder.replies.isEmpty() && recorder.failure == null && recorder.script == null) {
+            throw new IllegalArgumentException("a stubbed provider needs something to answer with");
+        }
+        this.recorder = recorder;
     }
 
     /**
-     * Installs a provider that gives these replies in order, repeating the last one for as long as
-     * it is asked.
+     * A provider that gives these replies in order, repeating the last one for as long as it is
+     * asked.
      *
      * @param replies what the model says, in order; at least one
-     * @return the installed stub, which must be closed
+     * @return the stub
      */
     public static StubbedProvider answering(String... replies) {
-        return install(new Recorder(replies == null ? List.of() : Arrays.asList(replies), null));
+        return new StubbedProvider(new Recorder(Script.of(replies)));
     }
 
     /**
-     * Installs a provider that gives these replies in order until the user interrupts, at request
-     * number {@code stoppedAt}.
+     * A provider that gives these replies in order until the user interrupts, at request number
+     * {@code stoppedAt}.
      *
      * <p>That request behaves as a request cut off by F2 does: the interrupt is asked for, and the
      * request fails as stopped before the model answered.</p>
      *
      * @param stoppedAt which request is interrupted, counting from 1
      * @param replies   what the model says before then, in order; at least one
-     * @return the installed stub, which must be closed
+     * @return the stub
      */
     public static StubbedProvider interruptedAt(int stoppedAt, String... replies) {
-        Recorder recorder = new Recorder(replies == null ? List.of() : Arrays.asList(replies), null);
-        recorder.stoppedAt = stoppedAt;
-        return install(recorder);
+        return new StubbedProvider(new Recorder(Script.of(replies).stoppedAt(stoppedAt)));
     }
 
     /**
-     * Installs a provider that gives these replies in order until request number {@code failedAt},
-     * which the provider refuses.
+     * A provider that gives these replies in order until request number {@code failedAt}, which
+     * the provider refuses.
      *
      * <p>The refusal is one that no retry can change, a revoked key, so no wait or question stands
      * between the failure and the end of the run.</p>
      *
      * @param failedAt which request fails, counting from 1
      * @param replies  what the model says before then, in order; at least one
-     * @return the installed stub, which must be closed
+     * @return the stub
      */
     public static StubbedProvider refusingAt(int failedAt, String... replies) {
-        Recorder recorder = new Recorder(replies == null ? List.of() : Arrays.asList(replies), null);
-        recorder.refusedAt = failedAt;
-        return install(recorder);
+        return new StubbedProvider(new Recorder(Script.of(replies).refusedAt(failedAt)));
     }
 
     /**
-     * Installs a provider whose every call fails, the way an unreachable one does.
+     * A provider whose every call fails, the way an unreachable one does.
      *
      * @param why what the failure says
-     * @return the installed stub, which must be closed
+     * @return the stub
      */
     public static StubbedProvider failing(String why) {
-        return install(new Recorder(List.of(), new IllegalStateException(why)));
+        return failingWith(new IllegalStateException(why));
     }
 
     /**
-     * Installs a provider whose every call fails with this exact failure.
+     * A provider whose every call fails with this exact failure.
      *
      * <p>For the cases where WHICH failure it is decides what happens: a run tells a provider that
      * refused the request apart from one that was never reached, and only the real exception types
      * carry that.</p>
      *
      * @param failure what every request throws
-     * @return the installed stub, which must be closed
+     * @return the stub
      */
     public static StubbedProvider failingWith(RuntimeException failure) {
-        return install(new Recorder(List.of(), failure));
+        return new StubbedProvider(new Recorder(Script.of().failingWith(failure)));
     }
 
     /**
-     * Installs a provider that answers each request as {@code answer} says.
+     * A provider that answers each request as {@code answer} says.
      *
      * <p>For the cases where the answer depends on what was sent: the function may report usage the
      * way a backend does, or throw the failure a provider gives for that prompt.</p>
      *
      * @param answer what the model says to a request; it may throw
-     * @return the installed stub, which must be closed
+     * @return the stub
      */
     public static StubbedProvider answeringWith(Function<PromptData, String> answer) {
-        Recorder recorder = new Recorder(List.of(), null);
-        recorder.script = answer;
-        return install(recorder);
+        return new StubbedProvider(new Recorder(Script.of().answeringWith(answer)));
     }
 
-    private static StubbedProvider install(Recorder recorder) {
-        if (recorder.replies.isEmpty() && recorder.failure == null && recorder.script == null) {
-            throw new IllegalArgumentException("a stubbed provider needs something to answer with");
-        }
-        try {
-            Field instanceField = AIManager.class.getDeclaredField("instance");
-            instanceField.setAccessible(true);
-            Object previous = instanceField.get(null);
-
-            Constructor<AIManager> constructor = AIManager.class.getDeclaredConstructor();
-            constructor.setAccessible(true);
-            AIManager manager = constructor.newInstance();
-
-            set(manager, "activeClient", recorder);
-            set(manager, "initialized", Boolean.TRUE);
-            instanceField.set(null, manager);
-            return new StubbedProvider(recorder, previous);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException("could not stand a stubbed provider in for AIManager", e);
-        }
+    @Override
+    public AIClient choose() {
+        return recorder;
     }
 
-    /** @return every request made through the singleton while this stub was installed, in order */
+    @Override
+    public AIClient forModel(String model) {
+        return recorder;
+    }
+
+    /** @return every request made to this stub, in order */
     public List<PromptData> asked() {
-        return List.copyOf(recorder.asked);
+        synchronized (recorder) {
+            return List.copyOf(recorder.asked);
+        }
     }
 
     /** @return the most recent request, or {@code null} if the stub was never asked anything */
     public PromptData lastAsked() {
-        return recorder.asked.isEmpty() ? null : recorder.asked.get(recorder.asked.size() - 1);
+        List<PromptData> asked = asked();
+        return asked.isEmpty() ? null : asked.get(asked.size() - 1);
     }
 
     /** @return the user prompt of the most recent request, or {@code ""} if there was none */
@@ -162,52 +141,75 @@ public final class StubbedProvider implements AutoCloseable {
         return last == null ? "" : last.getUserPrompt();
     }
 
-    @Override
-    public void close() {
-        try {
-            Field instanceField = AIManager.class.getDeclaredField("instance");
-            instanceField.setAccessible(true);
-            instanceField.set(null, previousInstance);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException("could not put the real AIManager back", e);
-        }
-    }
+    /**
+     * What the stub answers with.
+     *
+     * @param replies   the replies, in order, the last repeated
+     * @param stoppedAt the request the user interrupts, counting from 1, or 0 for none
+     * @param refusedAt the request the provider refuses, counting from 1, or 0 for none
+     * @param failure   what every request throws, or {@code null}
+     * @param script    what answers each request in place of the replies, or {@code null}
+     */
+    private record Script(List<String> replies, int stoppedAt, int refusedAt,
+                          RuntimeException failure, Function<PromptData, String> script) {
 
-    private static void set(Object target, String name, Object value)
-            throws ReflectiveOperationException {
-        Field field = AIManager.class.getDeclaredField(name);
-        field.setAccessible(true);
-        field.set(target, value);
+        static Script of(String... replies) {
+            return new Script(replies == null ? List.of() : Arrays.asList(replies), 0, 0, null,
+                              null);
+        }
+
+        Script stoppedAt(int request) {
+            return new Script(replies, request, refusedAt, failure, script);
+        }
+
+        Script refusedAt(int request) {
+            return new Script(replies, stoppedAt, request, failure, script);
+        }
+
+        Script failingWith(RuntimeException thrown) {
+            return new Script(replies, stoppedAt, refusedAt, thrown, script);
+        }
+
+        Script answeringWith(Function<PromptData, String> answer) {
+            return new Script(replies, stoppedAt, refusedAt, failure, answer);
+        }
     }
 
     /** The client itself: answers from the script, keeps what it was given. */
     private static final class Recorder implements AIClient {
 
-        private final List<String>      replies;
-        private final RuntimeException  failure;
-        private final List<PromptData>  asked = new ArrayList<>();
-        private       int               stoppedAt;
-        private       int               refusedAt;
-        private       Function<PromptData, String> script;
+        private static final String MODEL = "test/stub";
 
-        private Recorder(List<String> replies, RuntimeException failure) {
-            this.replies = replies;
-            this.failure = failure;
+        private final List<String>                 replies;
+        private final int                          stoppedAt;
+        private final int                          refusedAt;
+        private final RuntimeException             failure;
+        private final Function<PromptData, String> script;
+        private final List<PromptData>             asked = new ArrayList<>();
+
+        private Recorder(Script given) {
+            this.replies   = given.replies();
+            this.stoppedAt = given.stoppedAt();
+            this.refusedAt = given.refusedAt();
+            this.failure   = given.failure();
+            this.script    = given.script();
         }
 
         @Override
         public String complete(PromptData promptData, Map<String, Object> parameters) {
-            asked.add(promptData);
-            if (asked.size() == stoppedAt) {
-                com.eonmux.cadetcoder.InterruptSignal.request();
-                throw com.eonmux.cadetcoder.net.LLMException.stopped(null, getModelName(), null,
-                                                                     null);
+            int number;
+            synchronized (this) {
+                asked.add(promptData);
+                number = asked.size();
             }
-            if (asked.size() == refusedAt) {
-                throw new com.eonmux.cadetcoder.net.LLMException(
-                        com.eonmux.cadetcoder.net.LLMException.Kind.AUTH,
-                        "The provider refused the key.", null, getModelName(), null, 401, null,
-                        null, null);
+            if (number == stoppedAt) {
+                InterruptSignal.request();
+                throw LLMException.stopped(null, MODEL, null, null);
+            }
+            if (number == refusedAt) {
+                throw new LLMException(LLMException.Kind.AUTH, "The provider refused the key.",
+                                       ProviderExchange.to(null, MODEL, null).answered(401, null),
+                                       null);
             }
             if (failure != null) {
                 throw failure;
@@ -215,8 +217,7 @@ public final class StubbedProvider implements AutoCloseable {
             if (script != null) {
                 return script.apply(promptData);
             }
-            int turn = asked.size() - 1;
-            return replies.get(Math.min(turn, replies.size() - 1));
+            return replies.get(Math.min(number - 1, replies.size() - 1));
         }
 
         @Override
@@ -226,7 +227,7 @@ public final class StubbedProvider implements AutoCloseable {
 
         @Override
         public String getModelName() {
-            return "test/stub";
+            return MODEL;
         }
     }
 }

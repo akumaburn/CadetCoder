@@ -1,23 +1,18 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import org.mockito.MockedStatic;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * The actions {@code copilot} answers to.
@@ -44,22 +39,15 @@ public class DisconnectingCopilotTest {
     @Rule
     public TemporaryFolder baseDir = new TemporaryFolder();
 
-    private MockedStatic<ConfigManager> configMock;
-    private TestOutputCapture           output;
-    private final CopilotCommand        copilot = new CopilotCommand();
+    private TestServices      services;
+    private TestOutputCapture output;
+    private CopilotCommand    copilot;
 
     @Before
     public void setUp() {
-        Configuration config = new Configuration();
-        config.setBaseDir(baseDir.getRoot().getAbsolutePath());
-        config.getUi().setColorEnabled(false);
-
-        ConfigManager manager = mock(ConfigManager.class);
-        when(manager.getConfig()).thenReturn(config);
-        when(manager.saveConfig()).thenReturn(true);
-
-        configMock = mockStatic(ConfigManager.class);
-        configMock.when(ConfigManager::getInstance).thenReturn(manager);
+        services = TestServices.create(baseDir.getRoot().toPath());
+        services.settings().getUi().setColorEnabled(false);
+        copilot = services.command(CopilotCommand.class);
 
         output = new TestOutputCapture();
     }
@@ -67,7 +55,6 @@ public class DisconnectingCopilotTest {
     @After
     public void tearDown() {
         output.restore();
-        configMock.close();
     }
 
     /** A stored token, as {@code copilot login} would have left it. */

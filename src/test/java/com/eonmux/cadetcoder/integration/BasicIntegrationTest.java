@@ -2,8 +2,11 @@ package com.eonmux.cadetcoder.integration;
 
 import com.eonmux.cadetcoder.Main;
 import com.eonmux.cadetcoder.build.BuildInfo;
-import com.eonmux.cadetcoder.test.AiTestSupport;
+import com.eonmux.cadetcoder.config.CadetHome;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.test.UnreachableModel;
+import com.eonmux.cadetcoder.testing.TestServices;
+import com.eonmux.cadetcoder.testing.TestSurroundings;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
 
@@ -23,12 +26,18 @@ public class BasicIntegrationTest {
 
     private TestOutputCapture outputCapture;
     private String            originalDir;
+    private String            originalUserHome;
 
     @Before
     public void setUp() {
         // Keep the chat fallback (testInvalidCommand routes an unknown command to ChatCommand) offline,
-        // so the test cannot block on a live AI call when a real model server is reachable locally.
-        AiTestSupport.installOfflineStub();
+        // so the test cannot block on a live AI call when a real model server is reachable locally:
+        // each run of the program reads the settings saved under a home of this test's own.
+        originalUserHome = System.getProperty("user.home");
+        System.setProperty("user.home", tempFolder.getRoot().getAbsolutePath());
+        TestServices home = TestServices.create(CadetHome.ofUser().directory());
+        UnreachableModel.configure(home.settings());
+        assertThat(home.services().config().saveConfig()).as("the settings were saved").isTrue();
         outputCapture = new TestOutputCapture();
         originalDir   = System.getProperty("user.dir");
         // Change to temp directory for tests
@@ -39,12 +48,12 @@ public class BasicIntegrationTest {
     public void tearDown() {
         outputCapture.restore();
         System.setProperty("user.dir", originalDir);
-        AiTestSupport.reset();
+        System.setProperty("user.home", originalUserHome);
     }
 
     @Test
     public void testMainHelp() {
-        int exitCode = Main.execute(new String[] {"--help"});
+        int exitCode = cadet("--help");
 
         assertThat(exitCode).isEqualTo(0);
         String output = outputCapture.getOutput();
@@ -62,7 +71,7 @@ public class BasicIntegrationTest {
 
     @Test
     public void testMainVersion() {
-        int exitCode = Main.execute(new String[] {"--version"});
+        int exitCode = cadet("--version");
 
         assertThat(exitCode).isEqualTo(0);
         String output = outputCapture.getOutput();
@@ -77,7 +86,7 @@ public class BasicIntegrationTest {
         File testFile = tempFolder.newFile("test.txt");
         Files.write(testFile.toPath(), "Hello, World!".getBytes());
 
-        int exitCode = Main.execute(new String[] {"read", testFile.getAbsolutePath()});
+        int exitCode = cadet("read", testFile.getAbsolutePath());
 
         assertThat(exitCode).isEqualTo(0);
         String output = outputCapture.getOutput();
@@ -88,7 +97,7 @@ public class BasicIntegrationTest {
     public void testWriteCommand() throws Exception {
         Path testFile = tempFolder.getRoot().toPath().resolve("output.txt");
 
-        int exitCode = Main.execute(new String[] {"write", testFile.toString(), "Test content"});
+        int exitCode = cadet("write", testFile.toString(), "Test content");
 
         assertThat(exitCode).isEqualTo(0);
         // Check file was created
@@ -98,7 +107,7 @@ public class BasicIntegrationTest {
 
     @Test
     public void testHelpCommand() {
-        int exitCode = Main.execute(new String[] {"help"});
+        int exitCode = cadet("help");
 
         assertThat(exitCode).isEqualTo(0);
         String output = outputCapture.getOutput();
@@ -115,7 +124,7 @@ public class BasicIntegrationTest {
 
     @Test
     public void testInvalidCommand() {
-        int exitCode = Main.execute(new String[] {"nonexistentcommand"});
+        int exitCode = cadet("nonexistentcommand");
 
         // A bare first word that is not a registered command is a natural-language request and must
         // still route to chat (which may then fail for lack of an AI provider, so the exit code is
@@ -130,7 +139,7 @@ public class BasicIntegrationTest {
 
     @Test
     public void testExplicitSlashCommandIsNotForwardedToChat() {
-        int exitCode = Main.execute(new String[] {"/nonexistentcommand"});
+        int exitCode = cadet("/nonexistentcommand");
 
         // The mirror image: an explicit "/name" is a command invocation. Forwarding a mistyped one to
         // the model costs a request and never tells the user the name was wrong.
@@ -141,7 +150,7 @@ public class BasicIntegrationTest {
 
     @Test
     public void testSlashPrefixedCommandRuns() {
-        int exitCode = Main.execute(new String[] {"/help"});
+        int exitCode = cadet("/help");
 
         assertThat(exitCode).isEqualTo(0);
         assertThat(outputCapture.getOutput()).contains("Commands");
@@ -149,11 +158,16 @@ public class BasicIntegrationTest {
 
     @Test
     public void testNoArguments() {
-        int exitCode = Main.execute(new String[0]);
+        int exitCode = cadet();
 
         assertThat(exitCode).isEqualTo(0);
         String output = outputCapture.getOutput();
         // Should show help when no arguments
         assertThat(output).contains("Usage:");
+    }
+
+    /** Runs the program as its command line would, reaching nothing outside the machine. */
+    private static int cadet(String... args) {
+        return Main.execute(args, TestSurroundings.offline());
     }
 }

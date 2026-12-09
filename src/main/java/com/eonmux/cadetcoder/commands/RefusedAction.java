@@ -12,16 +12,19 @@ import com.eonmux.cadetcoder.commands.IterativeCommand.StepResult;
  *
  * <p>A refused action was read without trouble. The screen refused it for what it would do -- a
  * shell line naming {@code rm}, a path outside the project -- and the same block sent again is
- * refused again. Answered with the format exemplar, as it used to be, the model was told the one
- * thing about its reply that was right was wrong. It sent the same block back, twice, and the run
- * ended on "AI failed to provide proper ACTION format" above a correct ACTION block. Told the
- * reason, it can do the same thing another way.</p>
+ * refused again. Answered with the format exemplar, the model would be told the one thing about its
+ * reply that was right was wrong, send the same block back, and end the run on "AI failed to provide
+ * proper ACTION format" above a correct ACTION block. Told the reason, it can do the same thing
+ * another way.</p>
  *
  * <h2>Why refusals have a ceiling of their own</h2>
  *
  * <p>A model that proposes refused actions over and over is stuck, and must not go on forever. The
  * ceiling is on refusals in a row: an action that runs sets the count back to zero, because a model
  * that found another way is not stuck.</p>
+ *
+ * <p>Thread-safe as far as this class goes: it holds no state; the context it changes belongs to
+ * the one thread that drives the run.</p>
  */
 final class RefusedAction {
 
@@ -69,7 +72,7 @@ final class RefusedAction {
                     + reason, context.toMap());
         }
         context.setStep("next_step");
-        return new StepResult(false, "Action refused: " + reason, context.toMap(),
+        return StepResult.continuing("Action refused: " + reason, context.toMap(),
                 "Nothing was run: the safety screen refused that action because: " + reason
                 + ". The same action will be refused again. Do what you meant another way, with a "
                 + "command the screen allows, or explain why it cannot be done.")

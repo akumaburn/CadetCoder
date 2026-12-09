@@ -28,19 +28,17 @@ public final class RequestMetrics {
     private final boolean estimated;
 
     /**
-     * @param cachedInputTokens input tokens a provider could serve from a cached prefix
-     * @param newInputTokens    input tokens that differ from the previous request
-     * @param outputTokens      tokens the model produced
-     * @param durationMillis    wall-clock time from request start to response in hand
-     * @param estimated         whether the token figures are estimated rather than provider-reported
+     * @param tokens         the input tokens a provider could serve from a cached prefix, those that
+     *                       differ from the previous request, and the tokens the model produced
+     * @param durationMillis wall-clock time from request start to response in hand
+     * @param source         whether the token figures are estimated or provider-reported
      */
-    public RequestMetrics(int cachedInputTokens, int newInputTokens, int outputTokens,
-                          long durationMillis, boolean estimated) {
-        this.cachedInputTokens = Math.max(0, cachedInputTokens);
-        this.newInputTokens    = Math.max(0, newInputTokens);
-        this.outputTokens      = Math.max(0, outputTokens);
+    public RequestMetrics(TokenUsage tokens, long durationMillis, TokenSource source) {
+        this.cachedInputTokens = tokens.cachedInputTokens();
+        this.newInputTokens    = tokens.newInputTokens();
+        this.outputTokens      = tokens.outputTokens();
         this.durationMillis    = Math.max(0, durationMillis);
-        this.estimated         = estimated;
+        this.estimated         = source == TokenSource.ESTIMATED;
     }
 
     public int cachedInputTokens() {
@@ -156,12 +154,6 @@ public final class RequestMetrics {
     }
 
     /**
-     * Formats a count with thousands separators.
-     *
-     * @param count the value
-     * @return the formatted count
-     */
-    /**
      * Formats a count compactly for a line that shares its row with other things.
      *
      * <p>{@code 5.6k} rather than {@code 5,554}. A digit of precision buys nothing in a figure the
@@ -186,6 +178,12 @@ public final class RequestMetrics {
         return text.endsWith(".0") ? text.substring(0, text.length() - 2) : text;
     }
 
+    /**
+     * Formats a count with thousands separators.
+     *
+     * @param count the value
+     * @return the formatted count
+     */
     public static String formatCount(int count) {
         return String.format("%,d", count);
     }

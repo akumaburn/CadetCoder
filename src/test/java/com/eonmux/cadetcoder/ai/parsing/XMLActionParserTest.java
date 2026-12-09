@@ -1,6 +1,5 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
-import com.eonmux.cadetcoder.commands.ChatCommand;
 import org.junit.Test;
 
 import java.lang.reflect.Field;
@@ -28,8 +27,8 @@ public class XMLActionParserTest {
     }
 
     private static List<String> argsOf(ParsedAction action) throws Exception {
-        ChatCommand.AIAction legacy = action.toLegacyAction();
-        Field field = ChatCommand.AIAction.class.getDeclaredField("arguments");
+        AIAction legacy = action.toLegacyAction();
+        Field field = AIAction.class.getDeclaredField("arguments");
         field.setAccessible(true);
         return Arrays.asList((String[]) field.get(legacy));
     }

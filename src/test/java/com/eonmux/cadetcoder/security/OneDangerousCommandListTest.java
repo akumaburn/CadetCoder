@@ -2,17 +2,13 @@ package com.eonmux.cadetcoder.security;
 
 import com.eonmux.cadetcoder.ai.parsing.ParsedAction;
 import com.eonmux.cadetcoder.ai.parsing.ParsingContext;
-import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
-import org.junit.After;
+import com.eonmux.cadetcoder.config.SecurityConfig;
+import com.eonmux.cadetcoder.ui.ConsoleNotices;
 import org.junit.Before;
 import org.junit.Test;
-import org.mockito.MockedStatic;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * The verbs CadetCoder holds for the person must be one list, not two that disagree.
@@ -35,44 +31,25 @@ import static org.mockito.Mockito.when;
  */
 public class OneDangerousCommandListTest {
 
-    private SecurityValidator                   gate;
-    private ConfigManager                       mockConfigManager;
-    private Configuration                       mockConfig;
-    private Configuration.SecurityConfig        mockSecurityConfig;
-    private MockedStatic<ConfigManager>         configMock;
-
-    private final com.eonmux.cadetcoder.ai.parsing.SecurityValidator screen =
-            new com.eonmux.cadetcoder.ai.parsing.SecurityValidator();
+    private SecurityValidator                                  gate;
+    private com.eonmux.cadetcoder.ai.parsing.SecurityValidator screen;
 
     @Before
     public void setUp() {
-        mockConfigManager  = mock(ConfigManager.class);
-        mockConfig         = mock(Configuration.class);
-        mockSecurityConfig = mock(Configuration.SecurityConfig.class);
-
-        when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-        when(mockConfig.getSecurity()).thenReturn(mockSecurityConfig);
-        when(mockSecurityConfig.isAllowOutsideProject()).thenReturn(false);
-        when(mockSecurityConfig.isSandboxMode()).thenReturn(false);
-
-        configMock = mockStatic(ConfigManager.class);
-        configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-
-        gate = new SecurityValidator();
+        SecurityConfig security = new Configuration().getSecurity();
+        gate   = new SecurityValidator(security);
+        screen = new com.eonmux.cadetcoder.ai.parsing.SecurityValidator(
+                new Safeguards(gate, security, new PermissionModes(security),
+                               new ConsoleNotices()));
     }
 
-    @After
-    public void tearDown() {
-        configMock.close();
-    }
-
-    private void gateRefuses(String command) {
+    private void assertGateRefuses(String command) {
         assertThat(gate.isCommandExecutionAllowed(command))
                 .as("`%s` is a command this tool must not run on its own", command)
                 .isFalse();
     }
 
-    private void gateAllows(String command) {
+    private void assertGateAllows(String command) {
         assertThat(gate.isCommandExecutionAllowed(command))
                 .as("`%s` is ordinary work and must keep running", command)
                 .isTrue();
@@ -91,32 +68,32 @@ public class OneDangerousCommandListTest {
                      .anyMatch(warning -> warning.startsWith("Needs approval to run: "));
     }
 
-    private void screenFlags(String command, String why) {
+    private void assertScreenFlags(String command, String why) {
         assertThat(screenFlags(command)).as(why, command).isTrue();
     }
 
     /** What the model was forbidden to propose, the user could type. */
     @Test
     public void theShellGateRefusesWhatTheModelScreenCallsDangerous() {
-        gateRefuses("chmod -R 777 /home/build/app");
-        gateRefuses("chown -R nobody /home/build/app");
-        gateRefuses("halt");
-        gateRefuses("init 0");
-        gateRefuses("iptables -F");
-        gateRefuses("ufw disable");
-        gateRefuses("mount /home/build/image /home/build/mnt");
-        gateRefuses("umount /home/build/mnt");
-        gateRefuses("fsck -y");
-        gateRefuses("useradd attacker");
-        gateRefuses("userdel builder");
+        assertGateRefuses("chmod -R 777 /home/build/app");
+        assertGateRefuses("chown -R nobody /home/build/app");
+        assertGateRefuses("halt");
+        assertGateRefuses("init 0");
+        assertGateRefuses("iptables -F");
+        assertGateRefuses("ufw disable");
+        assertGateRefuses("mount /home/build/image /home/build/mnt");
+        assertGateRefuses("umount /home/build/mnt");
+        assertGateRefuses("fsck -y");
+        assertGateRefuses("useradd attacker");
+        assertGateRefuses("userdel builder");
     }
 
     /** And what the gate refused, the model could propose unflagged. */
     @Test
     public void theModelScreenFlagsWhatTheShellGateRefuses() {
-        screenFlags("killall -9 java", "%s ends processes the gate already refuses to end");
-        screenFlags("pkill firefox", "%s ends processes the gate already refuses to end");
-        screenFlags("mkfs.ext4 /dev/sda", "%s is the very command the gate names in full");
+        assertScreenFlags("killall -9 java", "%s ends processes the gate already refuses to end");
+        assertScreenFlags("pkill firefox", "%s ends processes the gate already refuses to end");
+        assertScreenFlags("mkfs.ext4 /dev/sda", "%s is the very command the gate names in full");
     }
 
     /**
@@ -126,8 +103,8 @@ public class OneDangerousCommandListTest {
      */
     @Test
     public void theWholeMakeFilesystemFamilyIsRefusedNotJustTheEnumeratedMembers() {
-        gateRefuses("mkfs.vfat /home/build/image");
-        gateRefuses("mkfs.f2fs /home/build/image");
+        assertGateRefuses("mkfs.vfat /home/build/image");
+        assertGateRefuses("mkfs.f2fs /home/build/image");
         assertThat(screenFlags("mkfs.vfat /home/build/image"))
                 .as("the screen must know the same family")
                 .isTrue();
@@ -143,7 +120,7 @@ public class OneDangerousCommandListTest {
     @Test
     public void bothGatesHonourEveryNameOnTheOneList() {
         for (String verb : DangerousCommands.names()) {
-            gateRefuses(verb);
+            assertGateRefuses(verb);
             assertThat(screenFlags(verb + " something"))
                     .as("`%s` is refused by the shell gate and must be flagged for the model too", verb)
                     .isTrue();
@@ -156,12 +133,12 @@ public class OneDangerousCommandListTest {
      */
     @Test
     public void ordinaryWorkStillRuns() {
-        gateAllows("git status");
-        gateAllows("git init");
-        gateAllows("npm run build");
-        gateAllows("mvn -o -B test");
-        gateAllows("ls -la");
-        gateAllows("echo hello");
-        gateAllows("/usr/bin/git log --oneline");
+        assertGateAllows("git status");
+        assertGateAllows("git init");
+        assertGateAllows("npm run build");
+        assertGateAllows("mvn -o -B test");
+        assertGateAllows("ls -la");
+        assertGateAllows("echo hello");
+        assertGateAllows("/usr/bin/git log --oneline");
     }
 }

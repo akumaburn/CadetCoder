@@ -1,11 +1,10 @@
 package com.eonmux.cadetcoder.net;
 
 /**
- * Every attempt reached the provider but produced no text at all. Raised by the AI manager, which
- * previously returned an empty string here — silently, because its intended fallback message was
- * unreachable — making a total failure look like a successful, blank answer.
+ * Every attempt reached the provider but produced no text at all. Raised rather than answered with
+ * an empty string, which would make a total failure look like a successful, blank answer.
  */
-public class LLMEmptyResponseException extends LLMException {
+public final class LLMEmptyResponseException extends LLMException {
 
     private static final long serialVersionUID = 1L;
 
@@ -14,6 +13,6 @@ public class LLMEmptyResponseException extends LLMException {
               "AI completion failed after " + attempts + " attempt" + (attempts == 1 ? "" : "s")
                       + ": provider '" + providerLabel(provider) + "'" + modelPhrase(model)
                       + " returned an empty response.",
-              provider, model, null, 0, null, null, null);
+              ProviderExchange.to(provider, model, null), null);
     }
 }

@@ -1,7 +1,7 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.ui.CommandUsage;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
 
@@ -117,28 +117,6 @@ public class HelpCommandTest {
     }
 
     @Test
-    public void testHelpCommand_DefaultConstructor() {
-        // Create help command with default constructor
-        HelpCommand defaultHelpCommand = new HelpCommand();
-        defaultHelpCommand.setCommandRegistry(mockRegistry);
-
-        // Setup mock commands
-        Map<String, CommandRegistry.Command> mockCommands = new HashMap<>();
-        CommandRegistry.Command              mockCommand  = mock(CommandRegistry.Command.class);
-        when(mockCommand.getDescription()).thenReturn("Test command");
-        mockCommands.put("test", mockCommand);
-        when(mockRegistry.getCommands()).thenReturn(mockCommands);
-
-        // Execute command
-        int exitCode = defaultHelpCommand.execute(new String[] {});
-
-        // Verify
-        assertThat(exitCode).isEqualTo(0);
-        String output = outputCapture.getStdout();
-        assertThat(output).contains("Commands");
-    }
-
-    @Test
     public void testHelpCommand_ManyCommands() {
         // Setup many mock commands
         Map<String, CommandRegistry.Command> mockCommands = new HashMap<>();
@@ -182,17 +160,6 @@ public class HelpCommandTest {
         // The user-facing display preserves the original argument casing.
         assertThat(output).contains("cadet read");
         assertThat(output).contains("Read file contents");
-    }
-
-    @Test
-    public void testHelpCommand_NullRegistryIsGuarded() {
-        // A help command with no registry must fail with a friendly message, not an NPE.
-        HelpCommand noRegistryHelp = new HelpCommand();
-
-        int exitCode = noRegistryHelp.execute(new String[] {});
-
-        assertThat(exitCode).isEqualTo(1);
-        assertThat(outputCapture.getAllOutput()).contains("command registry not initialized");
     }
 
     @Test

@@ -1,6 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.ui.Glyphs;
 import dev.tamboui.tui.event.KeyCode;
 import dev.tamboui.tui.event.KeyEvent;
@@ -47,7 +47,7 @@ public class TheHelpOverlayOwnsTheKeyboardTest {
     /** The tallest of the cramped terminals swept for a box that outgrows the screen. */
     private static final int CRAMPED_ROWS = 6;
 
-    private final ShellHelp help = new ShellHelp(Glyphs.UNICODE, new CommandRegistry());
+    private final ShellHelp help = new ShellHelp(Glyphs.UNICODE, TestServices.create().registry());
 
     private static KeyEvent key(KeyCode code) {
         return KeyEvent.ofKey(code);
@@ -215,7 +215,7 @@ public class TheHelpOverlayOwnsTheKeyboardTest {
     public void everyRowOfASectionIsAlignedToTheSameColumn() {
         Pattern row = Pattern.compile("^ {2}(\\S[^ ]*(?: [^ ]+)*?) {2,}(\\S.*)$");
 
-        for (HelpContent.Section section : HelpContent.sections(new CommandRegistry(), "/")) {
+        for (HelpContent.Section section : HelpContent.sections(TestServices.create().registry(), "/")) {
             if (section.entries().isEmpty()) {
                 continue; // a section that is prose only, such as what a paste does
             }
@@ -241,7 +241,7 @@ public class TheHelpOverlayOwnsTheKeyboardTest {
 
     @Test
     public void anOverlayNeedsGlyphsAndCommandsToDescribe() {
-        assertThatThrownBy(() -> new ShellHelp(null, new CommandRegistry()))
+        assertThatThrownBy(() -> new ShellHelp(null, TestServices.create().registry()))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new ShellHelp(Glyphs.UNICODE, null))
                 .isInstanceOf(IllegalArgumentException.class);

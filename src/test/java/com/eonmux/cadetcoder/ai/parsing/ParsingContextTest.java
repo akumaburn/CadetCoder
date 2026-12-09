@@ -17,7 +17,7 @@ class ParsingContextTest {
     @Test
     void theBuilderCarriesEveryParsingPreferenceItWasGiven() {
         ParsingContext context = new ParsingContext.Builder("do the work")
-                .strictMode(true)
+                .strictMode()
                 .maxRetries(7)
                 .confidenceThreshold(0.95)
                 .build();

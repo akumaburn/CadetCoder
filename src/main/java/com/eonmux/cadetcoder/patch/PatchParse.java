@@ -29,9 +29,11 @@ import java.util.regex.Pattern;
  *
  * <p>Text that is not a patch describes no change, and reading it as no files is the right answer.
  * A hunk whose body does not say what its header says it does is different: it describes a change,
- * and it describes it wrongly. Reading it as the shorter change it happens to spell out replaced
- * fewer lines than the patch called for and reported success, so the file was left holding lines
- * the patch meant to take out. There is no safe reading of it, so it is refused.</p>
+ * and it describes it wrongly. Read as the shorter change it happens to spell out, it would replace
+ * fewer lines than the patch called for and report success, leaving the file holding lines the
+ * patch meant to take out. There is no safe reading of it, so it is refused.</p>
+ *
+ * <p>Stateless and thread-safe: each call reads with a reader of its own.</p>
  */
 public final class PatchParse {
 
@@ -81,7 +83,7 @@ public final class PatchParse {
         private int at;
 
         Reader(String[] lines) {
-            this.lines = lines;
+            this.lines = lines.clone();
         }
 
         List<PatchedFile> read() {
@@ -114,28 +116,7 @@ public final class PatchParse {
                 return null;
             }
             at += 2;
-
-            String  before   = named(oldSide.group(1));
-            String  after    = named(newSide.group(1));
-            boolean noBefore = before.isEmpty() || NOTHING.equals(before);
-            boolean noAfter  = after.isEmpty() || NOTHING.equals(after);
-
-            if (noBefore && noAfter) {
-                return null;
-            }
-            if (gitPrefixed(before, noBefore, after, noAfter)) {
-                before = noBefore ? before : before.substring(OLD_SIDE_PREFIX.length());
-                after  = noAfter  ? after  : after.substring(NEW_SIDE_PREFIX.length());
-            }
-            if (noBefore) {
-                return new Subject(after, PatchKind.CREATE);
-            }
-            if (noAfter) {
-                return new Subject(before, PatchKind.DELETE);
-            }
-            // The new side names where the content ends up, which is the file to write. A rename
-            // is not handled as one: the patch is applied to the name it writes to.
-            return new Subject(after, PatchKind.MODIFY);
+            return subjectOf(new Side(named(oldSide.group(1))), new Side(named(newSide.group(1))));
         }
 
         /** Every hunk that follows, up to the next file header or the end. */
@@ -166,9 +147,9 @@ public final class PatchParse {
          * <p>The marker on each line does not, because the format is ambiguous: a removal of a line
          * whose own text begins with {@code -- } looks exactly like the {@code ---} that opens the
          * next file, and an added line beginning with {@code ++} looks like the {@code +++} beside
-         * it. Reading by marker alone swallowed the header of the second file in a two-file patch,
-         * so the second file was never seen. The header says how many lines each side has, so that
-         * is what is read, and a body that does not come to those counts is refused.</p>
+         * it. Read by marker alone, the header of the second file in a two-file patch would be
+         * swallowed and the second file never seen. The header says how many lines each side has,
+         * so that is what is read, and a body that does not come to those counts is refused.</p>
          *
          * <h2>Why the missing-newline marker is looked for twice</h2>
          *
@@ -178,50 +159,82 @@ public final class PatchParse {
          * is picked up after the loop as well as inside it.</p>
          */
         private PatchedHunk body(int oldStart, int newStart, int oldCount, int newCount) {
-            List<String> before = new ArrayList<>();
-            List<String> after  = new ArrayList<>();
-            Ending       ending = new Ending();
-
-            while (at < lines.length && (before.size() < oldCount || after.size() < newCount)) {
-                String line = lines[at];
-                if (line.startsWith(NO_NEWLINE_MARKER)) {
-                    ending.describesTheLineAbove();
-                    at++;
-                    continue;
-                }
-                if (line.isEmpty()) {
-                    // Several tools drop the trailing space from an empty context line.
-                    before.add("");
-                    after.add("");
-                    ending.follows(' ');
-                    at++;
-                    continue;
-                }
-                char   marker = line.charAt(0);
-                String text   = line.substring(1);
-                if (marker == ' ') {
-                    before.add(text);
-                    after.add(text);
-                } else if (marker == '-') {
-                    before.add(text);
-                } else if (marker == '+') {
-                    after.add(text);
-                } else {
-                    throw malformed(oldStart, "line " + (at + 1) + " of the patch begins \"" + marker
-                                    + "\", which is not how a line of a hunk begins");
-                }
-                ending.follows(marker);
+            HunkBody body = new HunkBody(oldStart);
+            while (at < lines.length && body.isShortOf(oldCount, newCount)) {
+                body.take(lines[at], at + 1);
                 at++;
             }
             while (at < lines.length && lines[at].startsWith(NO_NEWLINE_MARKER)) {
-                ending.describesTheLineAbove();
+                body.ending.describesTheLineAbove();
                 at++;
             }
+            body.requireCounts(oldCount, newCount);
+            return body.toHunk(newStart);
+        }
+    }
+
+    /** The two sides of one hunk, filled in as its body is read line by line. */
+    private static final class HunkBody {
+
+        private final int          oldStart;
+        private final List<String> before = new ArrayList<>();
+        private final List<String> after  = new ArrayList<>();
+        private final Ending       ending = new Ending();
+
+        HunkBody(int oldStart) {
+            this.oldStart = oldStart;
+        }
+
+        /** Whether either side still has fewer lines than the hunk's header says it has. */
+        boolean isShortOf(int oldCount, int newCount) {
+            return before.size() < oldCount || after.size() < newCount;
+        }
+
+        /**
+         * Adds one line of the body to the side or sides its marker names.
+         *
+         * @param line       the line as the patch writes it
+         * @param lineNumber where it is in the patch, counted from one, for a refusal to name
+         */
+        void take(String line, int lineNumber) {
+            if (line.startsWith(NO_NEWLINE_MARKER)) {
+                ending.describesTheLineAbove();
+                return;
+            }
+            if (line.isEmpty()) {
+                // Several tools drop the trailing space from an empty context line.
+                before.add("");
+                after.add("");
+                ending.follows(' ');
+                return;
+            }
+            char   marker = line.charAt(0);
+            String text   = line.substring(1);
+            switch (marker) {
+                case ' ' -> {
+                    before.add(text);
+                    after.add(text);
+                }
+                case '-' -> before.add(text);
+                case '+' -> after.add(text);
+                default -> throw malformed(oldStart, "line " + lineNumber + " of the patch begins \""
+                                                     + marker + "\", which is not how a line of a"
+                                                     + " hunk begins");
+            }
+            ending.follows(marker);
+        }
+
+        /** Refuses a body that does not come to the counts its header states. */
+        void requireCounts(int oldCount, int newCount) {
             if (before.size() != oldCount || after.size() != newCount) {
                 throw malformed(oldStart, "its header describes " + oldCount + " lines before the"
                                 + " change and " + newCount + " after, and its body writes out "
                                 + before.size() + " and " + after.size());
             }
+        }
+
+        /** The hunk the body has described. */
+        PatchedHunk toHunk(int newStart) {
             return new PatchedHunk(oldStart, newStart, before, after,
                                    ending.beforeEndsWithoutNewline, ending.afterEndsWithoutNewline);
         }
@@ -266,8 +279,8 @@ public final class PatchParse {
     /**
      * The lines of a patch without the empty one a trailing newline leaves behind.
      *
-     * <p>Splitting keeps it, and an empty line inside a hunk is a context line, so the artifact was
-     * read as a blank line the file is expected to hold.</p>
+     * <p>Splitting keeps it, and an empty line inside a hunk is a context line, so left in place the
+     * artifact would read as a blank line the file is expected to hold.</p>
      */
     private static String[] withoutTrailingBlank(String[] lines) {
         if (lines.length > 0 && lines[lines.length - 1].isEmpty()) {
@@ -282,6 +295,54 @@ public final class PatchParse {
     private record Subject(String path, PatchKind kind) {
     }
 
+    /**
+     * One side of a header pair.
+     *
+     * @param path the path as written, whitespace removed
+     */
+    private record Side(String path) {
+
+        /** Whether this side is {@code /dev/null} or blank rather than a file. */
+        boolean isNothing() {
+            return path.isEmpty() || NOTHING.equals(path);
+        }
+
+        /** Whether this side carries the prefix; a side that names no file has no say. */
+        boolean carries(String prefix) {
+            return isNothing() || path.startsWith(prefix);
+        }
+
+        /** This side with the prefix taken off, when it names a file. */
+        Side without(String prefix) {
+            return isNothing() ? this : new Side(path.substring(prefix.length()));
+        }
+    }
+
+    /**
+     * The file a header pair names, and what is happening to it.
+     *
+     * @param oldSide the {@code ---} side as written
+     * @param newSide the {@code +++} side as written
+     * @return the subject, or {@code null} when neither side names a file
+     */
+    private static Subject subjectOf(Side oldSide, Side newSide) {
+        if (oldSide.isNothing() && newSide.isNothing()) {
+            return null;
+        }
+        boolean prefixed = gitPrefixed(oldSide, newSide);
+        Side    before   = prefixed ? oldSide.without(OLD_SIDE_PREFIX) : oldSide;
+        Side    after    = prefixed ? newSide.without(NEW_SIDE_PREFIX) : newSide;
+        if (oldSide.isNothing()) {
+            return new Subject(after.path(), PatchKind.CREATE);
+        }
+        if (newSide.isNothing()) {
+            return new Subject(before.path(), PatchKind.DELETE);
+        }
+        // The new side names where the content ends up, which is the file to write. A rename is
+        // not handled as one: the patch is applied to the name it writes to.
+        return new Subject(after.path(), PatchKind.MODIFY);
+    }
+
     /** A header path as written, with the whitespace around it removed. */
     private static String named(String path) {
         return path == null ? "" : path.trim();
@@ -294,17 +355,11 @@ public final class PatchParse {
      *
      * <p>git writes {@code a/} on the old side of a pair and {@code b/} on the new one, so a pair
      * that carries the prefixes carries one of each. Taking two characters off anything that began
-     * {@code a/} or {@code b/} resolved a patch against a project with a real top-level directory
-     * named {@code a} -- which {@code git diff --no-prefix} and every non-git differ write on both
-     * sides -- to a file one directory above the one the patch names.</p>
-     *
-     * @param noBefore whether the old side is {@code /dev/null} rather than a file, in which case
-     *                 it carries no prefix and has no say
-     * @param noAfter  the same for the new side
+     * {@code a/} or {@code b/} would resolve a patch against a project with a real top-level
+     * directory named {@code a} -- which {@code git diff --no-prefix} and every non-git differ write
+     * on both sides -- to a file one directory above the one the patch names.</p>
      */
-    private static boolean gitPrefixed(String before, boolean noBefore,
-                                       String after, boolean noAfter) {
-        return (noBefore || before.startsWith(OLD_SIDE_PREFIX))
-               && (noAfter || after.startsWith(NEW_SIDE_PREFIX));
+    private static boolean gitPrefixed(Side before, Side after) {
+        return before.carries(OLD_SIDE_PREFIX) && after.carries(NEW_SIDE_PREFIX);
     }
 }

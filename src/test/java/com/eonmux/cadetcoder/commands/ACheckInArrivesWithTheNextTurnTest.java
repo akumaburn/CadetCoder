@@ -1,5 +1,12 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.git.RepositoryContext;
+import com.eonmux.cadetcoder.jobs.BackgroundNotices;
+import com.eonmux.cadetcoder.jobs.JobRegistry;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.testing.TestClock;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.context.ContextEngine;
 import com.eonmux.cadetcoder.test.StubbedProvider;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
@@ -7,12 +14,10 @@ import com.eonmux.cadetcoder.timers.AgentTimer;
 import com.eonmux.cadetcoder.timers.TimerRegistry;
 
 import org.junit.After;
-import org.junit.Before;
 import org.junit.Test;
 import org.mockito.Mockito;
 
 import java.time.Duration;
-import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -39,14 +44,12 @@ public class ACheckInArrivesWithTheNextTurnTest {
 
     private static final Duration EVERY_MINUTE = Duration.ofMinutes(1);
 
-    @Before
-    public void clearTimers() {
-        TimerRegistry.clearAll();
-    }
+    /** The timers the agent loop's prompt is told about. */
+    private final TestClock     clock  = TestClock.standing();
+    private final TimerRegistry timers = new TimerRegistry(clock);
 
     @After
-    public void leaveNothingRunning() {
-        TimerRegistry.clearAll();
+    public void restoreTheInteractiveFlag() {
         System.clearProperty("cadet.interactive");
     }
 
@@ -76,13 +79,13 @@ public class ACheckInArrivesWithTheNextTurnTest {
      */
     @Test
     public void theAgentLoopsPromptCarriesAFiringAtItsEnd() throws Exception {
-        TimerRegistry.create("check whether the build finished", EVERY_MINUTE,
-                             AgentTimer.UNLIMITED, Instant.now().minusSeconds(120));
+        timers.create("check whether the build finished", EVERY_MINUTE,
+                      AgentTimer.UNLIMITED, clock.instant().minusSeconds(120));
 
-        AgentState          state   = new AgentState("add a retry", 0, System::currentTimeMillis);
+        AgentState          state   = new AgentState("add a retry", 0, ManualTicker.standing());
         Map<String, Object> context = new HashMap<>();
 
-        String prompt = AgentPrompts.user(state, context, noProjectContext());
+        String prompt = AgentPrompts.user(state, context, surroundings());
 
         assertThat(prompt).contains("check whether the build finished");
         assertThat(prompt.indexOf("[timer]"))
@@ -92,10 +95,10 @@ public class ACheckInArrivesWithTheNextTurnTest {
 
     @Test
     public void theAgentLoopsPromptIsUntouchedWhenNothingIsDue() throws Exception {
-        AgentState          state   = new AgentState("add a retry", 0, System::currentTimeMillis);
+        AgentState          state   = new AgentState("add a retry", 0, ManualTicker.standing());
         Map<String, Object> context = new HashMap<>();
 
-        assertThat(AgentPrompts.user(state, context, noProjectContext()))
+        assertThat(AgentPrompts.user(state, context, surroundings()))
                 .doesNotContain("[timer]");
     }
 
@@ -103,16 +106,19 @@ public class ACheckInArrivesWithTheNextTurnTest {
      * The chat/iterative loop, end to end: a real run, a real executor, a stubbed provider.
      *
      * <p>The one delivery point the unit tests above cannot reach. {@code turnPrompt} can be correct
-     * while the executor never hands it a firing at all, and that deletion -- removing
-     * {@code TimerNotice.dueNow()} from the request the executor builds -- would leave every other
-     * test in this project passing while the loop the user actually talks to never checks in.</p>
+     * while the executor never hands it a firing at all, and that deletion -- removing the notices
+     * due now from the request the executor builds -- would leave every other test in this project
+     * passing while the loop the user actually talks to never checks in.</p>
      */
     @Test
     public void theChatLoopsRequestCarriesAFiringAtItsEnd() {
-        TimerRegistry.create("check whether the workers have finished", EVERY_MINUTE,
-                             AgentTimer.UNLIMITED, Instant.now().minusSeconds(120));
+        StubbedProvider provider = StubbedProvider.answering("Looked at it.");
+        TestServices    services = TestServices.answeredBy(provider);
+        services.background().timers().create("check whether the workers have finished",
+                                               EVERY_MINUTE, AgentTimer.UNLIMITED,
+                                               services.clock().instant().minusSeconds(120));
 
-        String sent = whatOneChatTurnSends();
+        String sent = whatOneChatTurnSends(provider, services);
 
         assertThat(sent).contains("Look at the widget")
                         .contains("check whether the workers have finished");
@@ -123,7 +129,10 @@ public class ACheckInArrivesWithTheNextTurnTest {
 
     @Test
     public void theChatLoopsRequestIsUntouchedWhenNothingIsDue() {
-        assertThat(whatOneChatTurnSends()).doesNotContain("[timer]");
+        StubbedProvider provider = StubbedProvider.answering("Looked at it.");
+
+        assertThat(whatOneChatTurnSends(provider, TestServices.answeredBy(provider)))
+                .doesNotContain("[timer]");
     }
 
     /**
@@ -132,8 +141,11 @@ public class ACheckInArrivesWithTheNextTurnTest {
      * <p>The command is a stub with one prompt and a step that finishes, so the run is exactly one
      * request long: what is being read is what the executor built, not what a command did with the
      * answer.</p>
+     *
+     * @param provider who answers the run's requests
+     * @param services the services the run is built over, answered by {@code provider}
      */
-    private static String whatOneChatTurnSends() {
+    private static String whatOneChatTurnSends(StubbedProvider provider, TestServices services) {
         System.setProperty("cadet.interactive", "false");
         String[]         args    = {"look"};
         IterativeCommand command = Mockito.mock(IterativeCommand.class);
@@ -143,8 +155,8 @@ public class ACheckInArrivesWithTheNextTurnTest {
                .thenReturn(IterativeCommand.StepResult.success("looked", new HashMap<>()));
 
         TestOutputCapture quiet = new TestOutputCapture();
-        try (StubbedProvider provider = StubbedProvider.answering("Looked at it.")) {
-            int exitCode = new IterativeExecutor().execute(command, args);
+        try {
+            int exitCode = new IterativeExecutor(services.conversation()).execute(command, args);
 
             quiet.restore();
             assertThat(exitCode).isEqualTo(0);
@@ -165,8 +177,11 @@ public class ACheckInArrivesWithTheNextTurnTest {
     @Test
     public void afiringSurvivesAturnThatNeverReachedTheModel() {
         System.setProperty("cadet.interactive", "false");
-        TimerRegistry.create("check whether the workers have finished", EVERY_MINUTE,
-                             AgentTimer.UNLIMITED, Instant.now().minusSeconds(120));
+        StubbedProvider provider = StubbedProvider.failing("the provider is unreachable");
+        TestServices    services = TestServices.answeredBy(provider);
+        services.background().timers().create("check whether the workers have finished",
+                                               EVERY_MINUTE, AgentTimer.UNLIMITED,
+                                               services.clock().instant().minusSeconds(120));
 
         String[]         args    = {"look"};
         IterativeCommand command = Mockito.mock(IterativeCommand.class);
@@ -174,8 +189,8 @@ public class ACheckInArrivesWithTheNextTurnTest {
         Mockito.when(command.getInitialPrompt(args)).thenReturn("Look at the widget");
 
         TestOutputCapture quiet = new TestOutputCapture();
-        try (StubbedProvider provider = StubbedProvider.failing("the provider is unreachable")) {
-            new IterativeExecutor().execute(command, args);
+        try {
+            new IterativeExecutor(services.conversation()).execute(command, args);
             quiet.restore();
             assertThat(provider.lastAsked())
                     .as("the run has to have tried to reach the provider")
@@ -184,13 +199,24 @@ public class ACheckInArrivesWithTheNextTurnTest {
             quiet.restore();
         }
 
-        assertThat(TimerRegistry.takeDue(Instant.now()))
+        assertThat(services.background().timers().takeDue())
                 .as("the reminder is still owed, because nothing ever read it")
                 .singleElement()
                 .satisfies(firing -> {
                     assertThat(firing.instruction()).isEqualTo("check whether the workers have finished");
                     assertThat(firing.nonce()).isEqualTo(1);
                 });
+    }
+
+    /** What the agent loop's prompt is built beside: no project context, and this test's timers. */
+    private AgentPrompts.Surroundings surroundings() throws Exception {
+        return new AgentPrompts.Surroundings(noProjectContext(), repository(),
+                                             new BackgroundNotices(timers, new JobRegistry(ManualTicker.standing())));
+    }
+
+    /** Where the work stands in the repository, as the shipped settings describe it. */
+    private static RepositoryContext repository() {
+        return new RepositoryContext(new Configuration().getGit());
     }
 
     /**

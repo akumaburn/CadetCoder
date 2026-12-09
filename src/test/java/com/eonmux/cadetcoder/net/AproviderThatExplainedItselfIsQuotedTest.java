@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.net;
 
-import com.eonmux.cadetcoder.ai.PromptData;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.testing.TestClock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -60,9 +61,8 @@ class AproviderThatExplainedItselfIsQuotedTest {
     }
 
     private static LlamaServerBackend backendAnswering(String body) {
-        return new LlamaServerBackend("local-x", "http://127.0.0.1:8080") {
-            { this.httpClient = answering(body); }
-        };
+        return new LlamaServerBackend("local-x", "http://127.0.0.1:8080",
+                                      new BackendLink(answering(body), TestClock.standing()));
     }
 
     @Test

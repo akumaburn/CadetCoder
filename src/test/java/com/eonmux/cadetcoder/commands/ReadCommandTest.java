@@ -1,5 +1,7 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.security.SecurityValidator;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import org.junit.After;
 import org.junit.Before;
@@ -7,6 +9,7 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import com.eonmux.cadetcoder.test.ProjectFolder;
+import com.eonmux.cadetcoder.util.ProjectTreeWalk;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -41,7 +44,7 @@ public class ReadCommandTest {
 
     @Before
     public void setUp() {
-        readCommand         = new ReadCommand();
+        readCommand         = newReadCommand();
         outputCapture       = new TestOutputCapture();
         originalUserDir     = System.getProperty("user.dir");
         originalInteractive = System.getProperty("cadet.interactive");
@@ -175,6 +178,7 @@ public class ReadCommandTest {
 
         System.setProperty("user.dir", root.toString());
         System.setProperty("cadet.interactive", "false");
+        readCommand = newReadCommand();
 
         // Request by bare filename so the resolver search finds two matches.
         int result = readCommand.execute(new String[] {"shared.conf"});
@@ -195,6 +199,7 @@ public class ReadCommandTest {
         Files.writeString(sub.resolve("config.properties"), "value=NESTED");
 
         System.setProperty("user.dir", root.toString());
+        readCommand = newReadCommand();
 
         // Provide the exact relative path to the root file.
         int result = readCommand.execute(new String[] {"config.properties"});
@@ -204,5 +209,13 @@ public class ReadCommandTest {
         assertThat(outputCapture.getAllOutput()).doesNotContain("value=NESTED");
         // No fallback search message should appear for an existing exact path.
         assertThat(outputCapture.getAllOutput()).doesNotContain("was not found; reading");
+    }
+
+    /** A read command whose rules take the project to be the current {@code user.dir}. */
+    private static ReadCommand newReadCommand() {
+        Configuration configuration = new Configuration();
+        return new ReadCommand(new SecurityValidator(configuration.getSecurity()),
+                               new ProjectTreeWalk(configuration.getIndexing()),
+                               new ReadBeforeEdit());
     }
 }

@@ -1,23 +1,24 @@
 package com.eonmux.cadetcoder.logging;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.LoggingConfig;
+
+import com.eonmux.cadetcoder.testing.Await;
 
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
-import org.mockito.MockedStatic;
 import org.mockito.junit.MockitoJUnitRunner;
 
-import java.io.File;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 /**
@@ -32,22 +33,20 @@ import static org.mockito.Mockito.when;
 @RunWith (MockitoJUnitRunner.Silent.class)
 public class TheConfiguredLevelDecidesWhatIsRecordedTest {
 
-    @Mock private ConfigManager               mockConfigManager;
     @Mock private Configuration               mockConfiguration;
-    @Mock private Configuration.LoggingConfig mockLoggingConfig;
+    @Mock private LoggingConfig mockLoggingConfig;
 
-    private Path                        logDir;
-    private MockedStatic<ConfigManager> configManagerMock;
+    @Rule
+    public TemporaryFolder folder = new TemporaryFolder();
+
+    private Path          logDir;
+    private Configuration previousConfiguration;
 
     @Before
     public void setUp() throws Exception {
-        logDir = Paths.get(System.getProperty("java.io.tmpdir"), "cadet-log-level-test");
-        deleteTree(logDir);
-        Files.createDirectories(logDir);
+        logDir = folder.getRoot().toPath();
 
-        configManagerMock = mockStatic(ConfigManager.class);
-        configManagerMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-        when(mockConfigManager.getConfig()).thenReturn(mockConfiguration);
+        previousConfiguration = AdoptedConfiguration.replaceWith(mockConfiguration);
         when(mockConfiguration.getLogging()).thenReturn(mockLoggingConfig);
         when(mockConfiguration.getBaseDir()).thenReturn(logDir.toString());
         when(mockLoggingConfig.getLogFile()).thenReturn("cadet.log");
@@ -57,26 +56,20 @@ public class TheConfiguredLevelDecidesWhatIsRecordedTest {
 
     @After
     public void tearDown() throws Exception {
-        if (configManagerMock != null) {
-            configManagerMock.close();
-        }
+        AdoptedConfiguration.restore(previousConfiguration);
         CadetLogger.reopenLogFile();
 
         java.lang.reflect.Field cache = CadetLogger.class.getDeclaredField("loggerCache");
         cache.setAccessible(true);
         ((java.util.Map<?, ?>) cache.get(null)).clear();
-
-        deleteTree(logDir);
     }
 
-    private static void deleteTree(Path root) throws Exception {
-        if (!Files.exists(root)) {
-            return;
-        }
-        Files.walk(root).sorted((a, b) -> -a.compareTo(b)).map(Path::toFile).forEach(File::delete);
-    }
-
-    /** Logs one line at each level and returns what the file says once the queue has settled. */
+    /**
+     * Logs one line at each level and returns what the file says once the last of them is in it.
+     *
+     * <p>One writer drains the lines in the order they were logged, so once the error line -- the
+     * last, and recorded at every level -- is in the file, any line that was going to be is too.</p>
+     */
     private String logAtEveryLevelWith(String configuredLevel) throws Exception {
         when(mockLoggingConfig.getLevel()).thenReturn(configuredLevel);
         CadetLogger.reopenLogFile();
@@ -88,17 +81,17 @@ public class TheConfiguredLevelDecidesWhatIsRecordedTest {
         logger.warnToFile("a-warn-line");
         logger.errorToFile("an-error-line");
 
-        Path   file     = logDir.resolve("cadet.log");
-        long   deadline = System.currentTimeMillis() + 10_000;
-        String written  = "";
-        while (System.currentTimeMillis() < deadline) {
-            Thread.sleep(50);
-            written = Files.exists(file) ? Files.readString(file) : "";
-            if (written.contains("an-error-line")) {
-                return written;
-            }
+        Path file = logDir.resolve("cadet.log");
+        Await.until("the error line to reach " + file, () -> readOrEmpty(file).contains("an-error-line"));
+        return Files.readString(file);
+    }
+
+    private static String readOrEmpty(Path file) {
+        try {
+            return Files.exists(file) ? Files.readString(file) : "";
+        } catch (IOException e) {
+            return "";
         }
-        return written;
     }
 
     @Test

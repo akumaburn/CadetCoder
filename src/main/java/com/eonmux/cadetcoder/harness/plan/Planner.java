@@ -9,7 +9,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Predicate;
 
 /**
  * Planning inside the model, which is the only place an agent is allowed to make mistakes for free.
@@ -50,18 +49,18 @@ public final class Planner {
     /** {@link #bfs(WorldModel, Object, List)} under budgets of the caller's choosing. */
     public static SearchResult bfs(WorldModel model, Object start, List<Object> offered,
                                    SearchLimits limits) {
-        return bfs(model, start, offered, null, limits);
+        return bfs(new SearchProblem(model, start, offered, null), limits);
     }
 
     /**
-     * {@link #bfs(WorldModel, Object, List)} towards something other than the model's own goal.
+     * The shortest plan for a problem that may name its own goal.
      *
-     * @param goal what counts as arriving, or {@code null} to use the model's {@code is_goal}
+     * @param problem what to search
+     * @param limits  what stops the search
+     * @return what the search found, and why it stopped
      */
-    public static SearchResult bfs(WorldModel model, Object start, List<Object> offered,
-                                   Predicate<Object> goal, SearchLimits limits) {
-        WorldModel planning = model.fresh();
-        return BreadthFirst.search(planning, start, offered, arrival(planning, goal), limits);
+    public static SearchResult bfs(SearchProblem problem, SearchLimits limits) {
+        return new BreadthFirst(problem.onFreshModel(), limits).search();
     }
 
     /**
@@ -80,22 +79,23 @@ public final class Planner {
     /** {@link #search(WorldModel, Object, List)} under budgets of the caller's choosing. */
     public static SearchResult search(WorldModel model, Object start, List<Object> offered,
                                       SearchLimits limits) {
-        return search(model, start, offered, null, limits);
+        return search(new SearchProblem(model, start, offered, null), limits);
     }
 
     /**
-     * {@link #search(WorldModel, Object, List)} towards something other than the model's own goal.
+     * The best plan for a problem that may name its own goal: guided when the model offers a
+     * heuristic, breadth first when it does not.
      *
-     * @param goal what counts as arriving, or {@code null} to use the model's {@code is_goal}
+     * @param problem what to search
+     * @param limits  what stops the search
+     * @return what the search found, and why it stopped
      */
-    public static SearchResult search(WorldModel model, Object start, List<Object> offered,
-                                      Predicate<Object> goal, SearchLimits limits) {
-        WorldModel        planning = model.fresh();
-        Predicate<Object> arrival  = arrival(planning, goal);
-        if (planning.heuristic(start) == null) {
-            return BreadthFirst.search(planning, start, offered, arrival, limits);
+    public static SearchResult search(SearchProblem problem, SearchLimits limits) {
+        SearchProblem planning = problem.onFreshModel();
+        if (planning.model().heuristic(planning.start()) == null) {
+            return new BreadthFirst(planning, limits).search();
         }
-        return BestFirst.search(planning, start, offered, arrival, limits);
+        return new BestFirst(planning, limits).search();
     }
 
     /**
@@ -113,26 +113,30 @@ public final class Planner {
         Object              state   = start;
         Integer             goalAt  = null;
         for (int index = 0; index < actions.size(); index++) {
-            Object  action = actions.get(index);
-            Object  next;
-            Object  prediction;
-            boolean goal;
+            SimulatedStep step;
             try {
-                next       = running.step(state, action);
-                prediction = running.predict(next);
-                goal       = running.isGoal(next);
+                step = simulatedStep(running, state, actions.get(index), index);
             } catch (ModelException failure) {
                 return new Simulation(start, steps, goalAt, failure.getMessage(), index);
             }
             Set<String> after = running.coverage().hit();
-            steps.add(new SimulatedStep(index, action, next, prediction, added(before, after), goal));
+            steps.add(step.reaching(added(before, after)));
             before = after;
-            state  = next;
-            if (goal && goalAt == null) {
+            state  = step.state();
+            if (step.goal() && goalAt == null) {
                 goalAt = index;
             }
         }
         return new Simulation(start, steps, goalAt, null, null);
+    }
+
+    /** One action run through the model, before anyone has said which rules it reached. */
+    private static SimulatedStep simulatedStep(WorldModel running, Object state, Object action,
+                                               int index) {
+        Object  next       = running.step(state, action);
+        Object  prediction = running.predict(next);
+        boolean goal       = running.isGoal(next);
+        return new SimulatedStep(index, action, next, prediction, List.of(), goal);
     }
 
     /**
@@ -158,10 +162,6 @@ public final class Planner {
             }
         }
         return new PlanAudit(steps, arms);
-    }
-
-    private static Predicate<Object> arrival(WorldModel model, Predicate<Object> goal) {
-        return goal == null ? model::isGoal : goal;
     }
 
     /**

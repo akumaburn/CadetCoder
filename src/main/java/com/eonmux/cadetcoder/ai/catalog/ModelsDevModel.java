@@ -3,6 +3,7 @@ package com.eonmux.cadetcoder.ai.catalog;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -11,7 +12,7 @@ import java.util.List;
  * with new models.dev attributes.
  */
 @JsonIgnoreProperties (ignoreUnknown = true)
-public class ModelsDevModel {
+public final class ModelsDevModel {
 
     private String id;
     private String name;
@@ -43,7 +44,7 @@ public class ModelsDevModel {
     private Modalities modalities;
 
     @JsonIgnoreProperties (ignoreUnknown = true)
-    public static class Cost {
+    public static final class Cost {
         private double input;
         private double output;
 
@@ -64,7 +65,7 @@ public class ModelsDevModel {
     }
 
     @JsonIgnoreProperties (ignoreUnknown = true)
-    public static class Limit {
+    public static final class Limit {
         private long context;
         private long input;
         private long output;
@@ -78,13 +79,15 @@ public class ModelsDevModel {
     }
 
     @JsonIgnoreProperties (ignoreUnknown = true)
-    public static class Modalities {
+    public static final class Modalities {
         private List<String> input;
         private List<String> output;
 
-        public List<String> getInput()  { return input; }
+        /** @return the input modalities, unmodifiable; empty when the catalog names none */
+        public List<String> getInput()  { return input == null ? List.of() : Collections.unmodifiableList(input); }
         public void          setInput(List<String> input) { this.input = input; }
-        public List<String> getOutput() { return output; }
+        /** @return the output modalities, unmodifiable; empty when the catalog names none */
+        public List<String> getOutput() { return output == null ? List.of() : Collections.unmodifiableList(output); }
         public void          setOutput(List<String> output) { this.output = output; }
     }
 

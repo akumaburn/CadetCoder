@@ -2,24 +2,15 @@ package com.eonmux.cadetcoder.patch;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Putting the hunks of a patch into a text.
  *
- * <h2>Why the line number in a hunk header is a hint</h2>
+ * <h2>Where a hunk goes</h2>
  *
- * <p>A patch is written against one version of a file and applied to another. Any edit above a hunk
- * moves every line below it, so the numbers in the header are often already wrong when the patch
- * arrives. What locates a hunk is the run of lines it expects to find. The header says where to
- * look first, and the search widens outwards from there, which is what {@code git apply} does.</p>
- *
- * <h2>Why the search is bounded and any distance travelled is reported</h2>
- *
- * <p>A hint is only worth following while it is still a hint. A run of lines found thousands of
- * lines from where the patch says it is is not the run the patch meant, it is a coincidence in a
- * file the patch was not written against, and applying a hunk there silently rewrites a part of the
- * file nobody was talking about. So the search gives up past {@link #FURTHEST_A_HUNK_MAY_HAVE_MOVED}
- * lines, and a hunk that did have to move says how far, the way {@code git apply} does.</p>
+ * <p>{@link HunkSearch} finds each hunk by the lines it expects, starting from the line its header
+ * names. A hunk that did have to move says how far, the way {@code git apply} does.</p>
  *
  * <h2>Why nothing is applied in part</h2>
  *
@@ -31,20 +22,13 @@ import java.util.List;
  *
  * <p>A patch is read with its line endings taken off, because a diff written on Windows and a diff
  * written anywhere else describe the same change. The file being patched is the one whose endings
- * have to survive it: comparing its lines with the carriage returns still on them matched no hunk
- * at all, and rewriting it with bare newlines would show up as every line changed in the next
+ * have to survive it: comparing its lines with the carriage returns still on them would match no
+ * hunk at all, and rewriting it with bare newlines would show up as every line changed in the next
  * diff.</p>
+ *
+ * <p>Stateless and thread-safe.</p>
  */
 public final class PatchApply {
-
-    /**
-     * How far either side of its stated line a hunk's lines may be looked for.
-     *
-     * <p>Generous enough for a file that has been added to and rearranged since the patch was
-     * written, and short of the distance at which a match is a coincidence rather than the run of
-     * lines the patch meant.</p>
-     */
-    private static final int FURTHEST_A_HUNK_MAY_HAVE_MOVED = 1000;
 
     /** The two line endings a text file is written with. */
     private static final String LF   = "\n";
@@ -74,8 +58,12 @@ public final class PatchApply {
             return new Result(true, text, null, false, offsets);
         }
 
-        static Result refused(String reason, boolean alreadyApplied) {
-            return new Result(false, null, reason, alreadyApplied, List.of());
+        static Result refused(String reason) {
+            return new Result(false, null, reason, false, List.of());
+        }
+
+        static Result alreadyApplied(String reason) {
+            return new Result(false, null, reason, true, List.of());
         }
     }
 
@@ -92,36 +80,19 @@ public final class PatchApply {
             return Result.changed(original, List.of());
         }
 
-        List<String> lines           = linesOf(original);
-        boolean      endsWithNewline = original.isEmpty() || original.endsWith(LF);
-
+        List<String> lines = linesOf(original);
         // Every hunk is located in the ORIGINAL lines, and the replacements are collected as spans
         // to cut out. Searching the text as it grows would move later hunks by the length of
         // earlier ones, and a hunk written against the original would then be looked for in the
         // wrong place.
-        List<Placement> placements = new ArrayList<>();
-        List<String>    offsets    = new ArrayList<>();
+        Placements placements = new Placements(new HunkSearch(lines));
         for (int i = 0; i < hunks.size(); i++) {
-            PatchedHunk hunk     = hunks.get(i);
-            int         position = i + 1;
-            int         hoped    = hopedFor(hunk, lines.size());
-            int         at       = locate(lines, hunk, hoped);
-            if (at < 0) {
-                return Result.refused(whyNot(position, hunk, lines), fits(lines, hunk.after()));
+            Optional<Result> refusal = placements.place(i + 1, hunks.get(i));
+            if (refusal.isPresent()) {
+                return refusal.get();
             }
-            String clash = clashWith(placements, at, position);
-            if (clash != null) {
-                return Result.refused(clash, false);
-            }
-            if (at != hoped) {
-                offsets.add("Hunk " + position + " applied at line " + (at + 1) + " (offset "
-                            + (at - hoped) + " lines).");
-            }
-            placements.add(new Placement(position, at, hunk));
         }
-
-        return Result.changed(rebuilt(lines, placements, endsWithNewline, endingOf(original)),
-                              offsets);
+        return Result.changed(rebuilt(lines, placements.all(), original), placements.offsets());
     }
 
     /**
@@ -138,121 +109,84 @@ public final class PatchApply {
         }
     }
 
-    /**
-     * The line a hunk says to look at, counted from zero.
-     *
-     * <h2>Why a hunk that removes nothing counts differently</h2>
-     *
-     * <p>The old side of a hunk header names the first line the hunk replaces, so a hunk that
-     * replaces lines begins at {@code oldStart - 1} counted from zero. A hunk that replaces nothing
-     * -- {@code @@ -N,0 +M,k @@} -- has no such line: N is the line the new lines go AFTER, so the
-     * index to insert at is N itself. Counting it back by one put every insertion one line early,
-     * and because an empty run of expected lines matches at any index, nothing noticed: the lines
-     * landed in the wrong place and the patch reported success.</p>
-     */
-    private static int hopedFor(PatchedHunk hunk, int size) {
-        int line = hunk.before().isEmpty() ? hunk.oldStart() : hunk.oldStart() - 1;
-        return Math.min(Math.max(0, line), size);
-    }
+    /** The hunks placed so far, in patch order, and the moves any of them had to make. */
+    private static final class Placements {
 
-    /**
-     * Where a hunk's expected lines sit in the text.
-     *
-     * <p>The header's line is tried first, then lines either side of it, widening outwards. That
-     * finds the nearest fit rather than the first one from the top, which matters when a file
-     * repeats a short run of lines.</p>
-     *
-     * @return the index of the first expected line, or {@code -1} when it is nowhere near
-     */
-    private static int locate(List<String> lines, PatchedHunk hunk, int hoped) {
-        if (matchesAt(lines, hunk.before(), hoped)) {
-            return hoped;
+        private final HunkSearch      search;
+        private final List<Placement> placed  = new ArrayList<>();
+        private final List<String>    offsets = new ArrayList<>();
+
+        Placements(HunkSearch search) {
+            this.search = search;
         }
-        int furthest = Math.min(lines.size(), FURTHEST_A_HUNK_MAY_HAVE_MOVED);
-        for (int away = 1; away <= furthest; away++) {
-            if (matchesAt(lines, hunk.before(), hoped - away)) {
-                return hoped - away;
+
+        /**
+         * Finds where one hunk goes and records it there.
+         *
+         * @param position which hunk of the patch it is, counted from one
+         * @param hunk     the hunk
+         * @return why the patch cannot be applied, or empty when the hunk was placed
+         */
+        Optional<Result> place(int position, PatchedHunk hunk) {
+            int hoped = search.hopedFor(hunk);
+            int at    = search.locate(hunk, hoped);
+            if (at < 0) {
+                String reason = search.whyNot(position, hunk);
+                return Optional.of(search.contains(hunk.after()) ? Result.alreadyApplied(reason)
+                                                                 : Result.refused(reason));
             }
-            if (matchesAt(lines, hunk.before(), hoped + away)) {
-                return hoped + away;
+            String clash = clashWith(at, position);
+            if (clash != null) {
+                return Optional.of(Result.refused(clash));
             }
-        }
-        return -1;
-    }
-
-    /**
-     * Why a hunk cannot go where it was found, given the hunks placed before it.
-     *
-     * <h2>Why two hunks may not share a line</h2>
-     *
-     * <p>Each hunk is located on its own, and the new text is then built by walking the placements
-     * once from the top of the file. Two hunks whose spans overlap, or that resolve in the opposite
-     * order to the one the patch states, send that walk backwards: lines between them are written
-     * twice or dropped altogether, and the file comes back changed in ways no hunk described while
-     * the result reports that the patch applied. Checking only the placement before this one is
-     * enough, because every earlier one has already been checked against its own predecessor.</p>
-     *
-     * @return the reason, or {@code null} when the hunk may go there
-     */
-    private static String clashWith(List<Placement> placed, int at, int position) {
-        if (placed.isEmpty()) {
-            return null;
-        }
-        Placement last = placed.get(placed.size() - 1);
-        if (at >= last.end()) {
-            return null;
-        }
-        if (at < last.at()) {
-            return "Hunk " + position + " was found at line " + (at + 1) + ", above hunk "
-                   + last.position() + " at line " + (last.at() + 1) + ". The hunks of a patch have"
-                   + " to run down the file in the order the patch states them.";
-        }
-        return "Hunk " + position + " was found at line " + (at + 1) + ", inside the lines hunk "
-               + last.position() + " replaces (lines " + (last.at() + 1) + " to " + last.end()
-               + "). Two hunks cannot change the same lines.";
-    }
-
-    /** Whether the expected lines sit at exactly this index. */
-    private static boolean matchesAt(List<String> lines, List<String> expected, int at) {
-        if (at < 0 || at + expected.size() > lines.size()) {
-            return false;
-        }
-        for (int i = 0; i < expected.size(); i++) {
-            if (!lines.get(at + i).equals(expected.get(i))) {
-                return false;
+            if (at != hoped) {
+                offsets.add("Hunk " + position + " applied at line " + (at + 1) + " (offset "
+                            + (at - hoped) + " lines).");
             }
+            placed.add(new Placement(position, at, hunk));
+            return Optional.empty();
         }
-        return true;
-    }
 
-    /** Whether a run of lines appears anywhere in the text. */
-    private static boolean fits(List<String> lines, List<String> wanted) {
-        if (wanted.isEmpty()) {
-            return false;
-        }
-        for (int at = 0; at + wanted.size() <= lines.size(); at++) {
-            if (matchesAt(lines, wanted, at)) {
-                return true;
+        /**
+         * Why a hunk cannot go where it was found, given the hunks placed before it.
+         *
+         * <h2>Why two hunks may not share a line</h2>
+         *
+         * <p>Each hunk is located on its own, and the new text is then built by walking the
+         * placements once from the top of the file. Two hunks whose spans overlap, or that resolve
+         * in the opposite order to the one the patch states, would send that walk backwards: lines
+         * between them written twice or dropped altogether, and the file changed in ways no hunk
+         * described while the result reported that the patch applied. Checking only the placement
+         * before this one is enough, because every earlier one has already been checked against its
+         * own predecessor.</p>
+         *
+         * @return the reason, or {@code null} when the hunk may go there
+         */
+        private String clashWith(int at, int position) {
+            if (placed.isEmpty()) {
+                return null;
             }
+            Placement last = placed.get(placed.size() - 1);
+            if (at >= last.end()) {
+                return null;
+            }
+            if (at < last.at()) {
+                return "Hunk " + position + " was found at line " + (at + 1) + ", above hunk "
+                       + last.position() + " at line " + (last.at() + 1) + ". The hunks of a patch"
+                       + " have to run down the file in the order the patch states them.";
+            }
+            return "Hunk " + position + " was found at line " + (at + 1) + ", inside the lines hunk "
+                   + last.position() + " replaces (lines " + (last.at() + 1) + " to " + last.end()
+                   + "). Two hunks cannot change the same lines.";
         }
-        return false;
-    }
 
-    /** Why a hunk could not be placed, in a sentence that names it and what it wanted. */
-    private static String whyNot(int position, PatchedHunk hunk, List<String> lines) {
-        if (fits(lines, hunk.after())) {
-            return "Hunk " + position + " is already applied: the file already reads as the patch"
-                   + " intends.";
+        List<Placement> all() {
+            return List.copyOf(placed);
         }
-        if (fits(lines, hunk.before())) {
-            return "Hunk " + position + " expects line " + hunk.oldStart() + ", and the lines it"
-                   + " expects are more than " + FURTHEST_A_HUNK_MAY_HAVE_MOVED + " lines away from"
-                   + " there. That is not the same run of lines; the patch was written against a"
-                   + " different file.";
+
+        List<String> offsets() {
+            return List.copyOf(offsets);
         }
-        String wanted = hunk.before().isEmpty() ? "" : hunk.before().get(0);
-        return "Hunk " + position + " does not fit. It expects line " + hunk.oldStart()
-               + " to begin \"" + wanted + "\", and no run of those lines is in the file.";
     }
 
     /**
@@ -262,15 +196,19 @@ public final class PatchApply {
      *
      * <p>Whether the last line has a newline after it is part of what the file is, and the only
      * hunk that can change it is one whose replacement reaches the end. Re-imposing the original's
-     * ending on the result left a patch that adds or removes the final newline applying cleanly and
-     * changing nothing. A hunk whose patch carried no {@code \ No newline at end of file} marker
-     * says nothing about the ending, so the file keeps its own.</p>
+     * ending on the result would leave a patch that adds or removes the final newline applying
+     * cleanly and changing nothing. A hunk whose patch carried no {@code \ No newline at end of
+     * file} marker says nothing about the ending, so the file keeps its own.</p>
+     *
+     * @param lines      the original text's lines
+     * @param placements where each hunk goes, top of the file first
+     * @param original   the original text, whose line ending and final newline are kept
      */
-    private static String rebuilt(List<String> lines, List<Placement> placements,
-                                  boolean endsWithNewline, String ending) {
-        StringBuilder built     = new StringBuilder();
-        int           at        = 0;
-        boolean       newlineAtEnd = endsWithNewline;
+    private static String rebuilt(List<String> lines, List<Placement> placements, String original) {
+        String        ending       = endingOf(original);
+        StringBuilder built        = new StringBuilder();
+        int           at           = 0;
+        boolean       newlineAtEnd = original.isEmpty() || original.endsWith(LF);
 
         for (Placement placement : placements) {
             for (; at < placement.at(); at++) {
@@ -321,8 +259,8 @@ public final class PatchApply {
      * leaves behind.
      *
      * <p>The carriage return of a CRLF file comes off here because a hunk read out of a patch never
-     * has one: leaving it on made every line of such a file differ from the line the patch expected,
-     * so no hunk ever matched and every patch was refused as not fitting.</p>
+     * has one: left on, every line of such a file would differ from the line the patch expected, so
+     * no hunk would ever match and every patch would be refused as not fitting.</p>
      */
     private static List<String> linesOf(String text) {
         if (text.isEmpty()) {

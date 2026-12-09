@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import org.junit.After;
 import org.junit.Before;
@@ -19,6 +20,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class AnOptionIsNeverAtaskForAworkerTest {
 
+    private final TestServices services = TestServices.create();
+
     private TestOutputCapture outputCapture;
 
     @Before
@@ -34,7 +37,7 @@ public class AnOptionIsNeverAtaskForAworkerTest {
 
     @Test
     public void askingForHelpIsAnsweredWithTheUsageRatherThanAnAgent() {
-        int exitCode = new WorkersCommand().execute(new String[] {"--help"});
+        int exitCode = services.command(WorkersCommand.class).execute(new String[] {"--help"});
 
         assertThat(exitCode).isEqualTo(0);
         String output = outputCapture.getAllOutput();
@@ -44,13 +47,14 @@ public class AnOptionIsNeverAtaskForAworkerTest {
 
     @Test
     public void shortHelpIsAnsweredTheSameWay() {
-        assertThat(new WorkersCommand().execute(new String[] {"-h"})).isEqualTo(0);
+        assertThat(services.command(WorkersCommand.class).execute(new String[] {"-h"})).isEqualTo(0);
         assertThat(outputCapture.getAllOutput()).doesNotContain("Each worker reports below");
     }
 
     @Test
     public void anUnknownOptionIsReportedAndNothingIsStarted() {
-        int exitCode = new WorkersCommand().execute(new String[] {"--brief", "the net package", "review retries"});
+        int exitCode = services.command(WorkersCommand.class)
+                .execute(new String[] {"--brief", "the net package", "review retries"});
 
         assertThat(exitCode).isEqualTo(1);
         String output = outputCapture.getAllOutput();
@@ -62,7 +66,7 @@ public class AnOptionIsNeverAtaskForAworkerTest {
 
     @Test
     public void anOptionLeftWithoutItsValueIsReportedRatherThanRunAsAtask() {
-        int exitCode = new WorkersCommand().execute(new String[] {"review retries", "-b"});
+        int exitCode = services.command(WorkersCommand.class).execute(new String[] {"review retries", "-b"});
 
         assertThat(exitCode).isEqualTo(1);
         assertThat(outputCapture.getAllOutput()).contains("-b");

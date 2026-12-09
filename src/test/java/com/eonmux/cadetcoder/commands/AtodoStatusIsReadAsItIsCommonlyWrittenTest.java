@@ -1,6 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.commands.TodoReadCommand.TodoItem.Status;
+import com.eonmux.cadetcoder.session.TodoItem.Status;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;

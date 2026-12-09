@@ -28,29 +28,37 @@ public final class ResumeTranscript {
         if (transcript == null || transcript.isEmpty()) {
             return List.of();
         }
+        List<String> kept    = latestWithinAllowance(transcript);
+        int          dropped = transcript.size() - kept.size();
+        if (dropped > 0) {
+            kept.add(0, "System: " + dropped + (dropped == 1 ? " earlier entry of this run is"
+                                                             : " earlier entries of this run are")
+                        + " not kept.");
+        }
+        return List.copyOf(kept);
+    }
+
+    /**
+     * The newest entries that fit in {@link #MAX_CHARS}, oldest first.
+     *
+     * <p>An entry larger than the whole allowance, met before anything else was kept, is kept by its
+     * end, because its end is what it ended with.</p>
+     */
+    private static List<String> latestWithinAllowance(List<String> transcript) {
         List<String> kept = new ArrayList<>();
         int          size = 0;
-        int          from = transcript.size();
-        while (from > 0) {
-            String entry = transcript.get(from - 1);
+        for (int from = transcript.size() - 1; from >= 0; from--) {
+            String entry = transcript.get(from);
             String text  = entry == null ? "" : entry;
             if (size + text.length() > MAX_CHARS) {
                 if (kept.isEmpty()) {
-                    // One entry larger than the whole allowance: its end is what it ended with.
-                    kept.add(0, text.substring(text.length() - MAX_CHARS));
-                    from--;
+                    kept.add(text.substring(text.length() - MAX_CHARS));
                 }
                 break;
             }
             kept.add(0, text);
             size += text.length();
-            from--;
         }
-        if (from > 0) {
-            kept.add(0, "System: " + from + (from == 1 ? " earlier entry of this run is"
-                                                        : " earlier entries of this run are")
-                        + " not kept.");
-        }
-        return List.copyOf(kept);
+        return kept;
     }
 }

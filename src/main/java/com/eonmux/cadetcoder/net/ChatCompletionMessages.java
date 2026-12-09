@@ -1,12 +1,11 @@
 package com.eonmux.cadetcoder.net;
 
-import com.eonmux.cadetcoder.ai.PromptData;
-import com.eonmux.cadetcoder.ai.PromptImage;
-import com.eonmux.cadetcoder.ai.SharedOpening;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.ai.request.PromptImage;
 
 import java.util.ArrayList;
-import java.util.List;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 
@@ -21,25 +20,25 @@ import java.util.function.Function;
  * GGUF it loaded.</p>
  *
  * <p>A chat template belongs to a wire that sends one string and no roles, and there is no such
- * wire here -- all three of these backends post a {@code messages} array. This class rendered
- * {@code ai.chatTemplate} into a single {@code user} message anyway, and that setting defaults to
- * {@code chatml}, so by default every request went out as one message reading
- * {@code <|im_start|>system ... <|im_end|><|im_start|>user ... }. The model was handed its own
- * control tokens as literal text, the system prompt arrived with the user's role, and the server
- * then templated the whole thing a second time.</p>
+ * wire here -- all three of these backends post a {@code messages} array. Rendering
+ * {@code ai.chatTemplate}, which defaults to {@code chatml}, into a single {@code user} message
+ * would send every request as one message reading
+ * {@code <|im_start|>system ... <|im_end|><|im_start|>user ... }. The model would be handed its own
+ * control tokens as literal text, the system prompt would arrive with the user's role, and the
+ * server would then template the whole thing a second time.</p>
  *
- * <p>It also broke the one request that could not hide it. Collapsed to a single message, an
- * attached image made that message's content a parts array -- so the first message's content was
- * an array, and a provider that joins message contents as strings answered
- * {@code sequence item 0: expected str instance, list found} and refused the request.</p>
+ * <p>It would also break the one request that cannot hide it. Collapsed to a single message, an
+ * attached image makes that message's content a parts array -- so the first message's content is
+ * an array, and a provider that joins message contents as strings answers
+ * {@code sequence item 0: expected str instance, list found} and refuses the request.</p>
  *
  * <h2>Why both backends build it here</h2>
  *
  * <p>Two classes post to {@code /v1/chat/completions}: {@link OpenAICompatibleBackend}, which every
  * connector-configured provider goes through, and {@link OpenAIBackend}, which the legacy
- * {@code APIClient} uses when no connector is configured. They had a message shape each, and the
- * second one built its JSON by hand, so it could not carry an image at all and its escaping was its
- * own. One implementation means an addition to the protocol reaches both.</p>
+ * {@code APIClient} uses when no connector is configured. A message shape each lets them drift --
+ * one built by hand cannot carry an image and escapes in its own way. One implementation means an
+ * addition to the protocol reaches both.</p>
  *
  * <h2>The shape an image takes</h2>
  *
@@ -53,12 +52,12 @@ import java.util.function.Function;
  *
  * <p>Because they do on the other three wires, and a cache breakpoint means something. The text
  * part is where this protocol's breakpoint lives, and a breakpoint marks everything ahead of it, so
- * with the text first every image sat outside the cached prefix and was paid for again on every
- * turn of a run -- images being the most expensive thing a request carries. {@code AnthropicBackend}
- * and {@code AmazonBedrockBackend} order the blocks this way deliberately and say so; this one said
- * the opposite, so the same conversation was laid out two different ways depending on which
- * provider answered it. Anthropic's and Google's own guidance is also that a model reads a picture
- * better when the question about it follows.</p>
+ * with the text first every image would sit outside the cached prefix and be paid for again on
+ * every turn of a run -- images being the most expensive thing a request carries.
+ * {@code AnthropicBackend} and {@code AmazonBedrockBackend} order the blocks this way deliberately,
+ * and the opposite order here would lay the same conversation out two different ways depending on
+ * which provider answers it. Anthropic's and Google's own guidance is also that a model reads a
+ * picture better when the question about it follows.</p>
  *
  * <p>The optional {@code detail} field is left out. Omitting it means {@code auto}, which is what
  * would be asked for anyway, and these bodies also go to a long tail of OpenAI-compatible servers
@@ -79,38 +78,18 @@ final class ChatCompletionMessages {
     private ChatCompletionMessages() {
     }
 
-    /**
-     * The messages to send.
-     *
-     * @param promptData       the request
-     * @param cacheBreakpoints whether the text carries an ephemeral cache breakpoint
-     * @return the {@code messages} array
-     */
-    static List<Map<String, Object>> of(PromptData promptData, boolean cacheBreakpoints) {
-        return of(promptData, cacheBreakpoints ? InlineCacheMarker.CACHE_CONTROL : InlineCacheMarker.NONE);
-    }
 
     /**
      * The messages to send.
      *
      * @param promptData the request
      * @param marker     how the request marks its cacheable prefixes
+     * @param opening    where the system prompt's shared opening ends, asked only when it is marked
      * @return the {@code messages} array
      */
-    static List<Map<String, Object>> of(PromptData promptData, InlineCacheMarker marker) {
-        return build(promptData, marker, PromptImage::dataUrl);
-    }
-
-    /**
-     * The same messages, with each image's bytes replaced by a note.
-     *
-     * @param promptData       the request
-     * @param cacheBreakpoints whether the text carries an ephemeral cache breakpoint
-     * @return the {@code messages} array, safe to write to a log
-     */
-    static List<Map<String, Object>> elided(PromptData promptData, boolean cacheBreakpoints) {
-        return elided(promptData,
-                      cacheBreakpoints ? InlineCacheMarker.CACHE_CONTROL : InlineCacheMarker.NONE);
+    static List<Map<String, Object>> of(PromptData promptData, InlineCacheMarker marker,
+                                        SystemPromptOpening opening) {
+        return build(promptData, marker, opening, PromptImage::dataUrl);
     }
 
     /**
@@ -118,38 +97,47 @@ final class ChatCompletionMessages {
      *
      * @param promptData the request
      * @param marker     how the request marks its cacheable prefixes
+     * @param opening    where the system prompt's shared opening ends, asked only when it is marked
      * @return the {@code messages} array, safe to write to a log
      */
-    static List<Map<String, Object>> elided(PromptData promptData, InlineCacheMarker marker) {
-        return build(promptData, marker, image -> "data:" + image.mediaType() + ";base64," + ELIDED);
+    static List<Map<String, Object>> elided(PromptData promptData, InlineCacheMarker marker,
+                                            SystemPromptOpening opening) {
+        return build(promptData, marker, opening,
+                     image -> "data:" + image.mediaType() + ";base64," + ELIDED);
     }
 
     /**
      * @param promptData the request
      * @param marker     how the request marks its cacheable prefixes
+     * @param opening    where the system prompt's shared opening ends
      * @param urlOf      how an image renders as a URL
      * @return the {@code messages} array
      */
     private static List<Map<String, Object>> build(PromptData promptData, InlineCacheMarker marker,
+                                                   SystemPromptOpening opening,
                                                    Function<PromptImage, String> urlOf) {
-        boolean everyPart = marker == InlineCacheMarker.CACHE_CONTROL;
         List<Map<String, Object>> messages = new ArrayList<>();
-        List<PromptImage>         images   = promptData.getImages();
         String system = promptData.getSystemPrompt();
         if (system != null && !system.isEmpty()) {
-            messages.add(marker == InlineCacheMarker.NONE ? message("system", system, false)
-                                                          : markedSystem(system, marker));
+            messages.add(marker == InlineCacheMarker.NONE ? plainMessage("system", system)
+                                                          : markedSystem(system, marker, opening));
         }
-        messages.add(userMessage(promptData.getUserPrompt(), images, everyPart, urlOf));
+        messages.add(userMessage(promptData, marker, urlOf));
         return messages;
     }
 
-    /** The user message, which is the only one an image can be attached to. */
-    private static Map<String, Object> userMessage(String content, List<PromptImage> images,
-                                                   boolean cacheBreakpoint,
+    /**
+     * The user message, which is the only one an image can be attached to. Its text carries a
+     * breakpoint only under {@code cache_control}, which marks every part; an OpenAI breakpoint
+     * marks the shared opening alone.
+     */
+    private static Map<String, Object> userMessage(PromptData promptData, InlineCacheMarker marker,
                                                    Function<PromptImage, String> urlOf) {
+        boolean           everyPart = marker == InlineCacheMarker.CACHE_CONTROL;
+        String            content   = promptData.getUserPrompt();
+        List<PromptImage> images    = promptData.getImages();
         if (images == null || images.isEmpty()) {
-            return message("user", content, cacheBreakpoint);
+            return everyPart ? markedMessage("user", content) : plainMessage("user", content);
         }
         List<Map<String, Object>> parts = new ArrayList<>();
         for (PromptImage image : images) {
@@ -163,7 +151,7 @@ final class ChatCompletionMessages {
         // these endpoints rejects a content part whose text is the empty string, so the request
         // that carried only a picture was the one request that could never be sent.
         if (content != null && !content.isEmpty()) {
-            parts.add(textPart(content, cacheBreakpoint));
+            parts.add(everyPart ? ephemeral(textPart(content)) : textPart(content));
         }
         Map<String, Object> msg = new LinkedHashMap<>();
         msg.put("role", "user");
@@ -179,21 +167,22 @@ final class ChatCompletionMessages {
      * are marked. With an OpenAI breakpoint only the opening is, and a prompt without the opening
      * stays a plain string, because the provider marks the end of the latest message itself.</p>
      */
-    private static Map<String, Object> markedSystem(String system, InlineCacheMarker marker) {
-        List<String> pieces = SharedOpening.split(system);
+    private static Map<String, Object> markedSystem(String system, InlineCacheMarker marker,
+                                                    SystemPromptOpening opening) {
+        List<String> pieces = opening.split(system);
         if (marker == InlineCacheMarker.OPENING_BREAKPOINT && pieces.size() == 1) {
-            return message("system", system, false);
+            return plainMessage("system", system);
         }
         List<Map<String, Object>> parts = new ArrayList<>();
         for (int i = 0; i < pieces.size(); i++) {
             if (marker == InlineCacheMarker.CACHE_CONTROL) {
-                parts.add(textPart(pieces.get(i), true));
+                parts.add(ephemeral(textPart(pieces.get(i))));
             } else if (i == 0) {
-                Map<String, Object> opening = textPart(pieces.get(i), false);
-                opening.put("prompt_cache_breakpoint", Map.of("mode", "explicit"));
-                parts.add(opening);
+                Map<String, Object> openingPart = textPart(pieces.get(i));
+                openingPart.put("prompt_cache_breakpoint", Map.of("mode", "explicit"));
+                parts.add(openingPart);
             } else {
-                parts.add(textPart(pieces.get(i), false));
+                parts.add(textPart(pieces.get(i)));
             }
         }
         Map<String, Object> msg = new LinkedHashMap<>();
@@ -202,26 +191,33 @@ final class ChatCompletionMessages {
         return msg;
     }
 
-    /** One message, with content as a plain string or as a marked parts array. */
-    private static Map<String, Object> message(String role, String content, boolean cacheBreakpoint) {
+    /** One message, with its content as a plain string. */
+    private static Map<String, Object> plainMessage(String role, String content) {
         Map<String, Object> msg = new LinkedHashMap<>();
         msg.put("role", role);
-        if (!cacheBreakpoint) {
-            msg.put("content", content == null ? "" : content);
-            return msg;
-        }
-        msg.put("content", List.of(textPart(content, true)));
+        msg.put("content", content == null ? "" : content);
         return msg;
     }
 
-    /** A text part, optionally carrying an ephemeral cache breakpoint. */
-    private static Map<String, Object> textPart(String content, boolean cacheBreakpoint) {
+    /** One message, with its content as a single text part carrying an ephemeral breakpoint. */
+    private static Map<String, Object> markedMessage(String role, String content) {
+        Map<String, Object> msg = new LinkedHashMap<>();
+        msg.put("role", role);
+        msg.put("content", List.of(ephemeral(textPart(content))));
+        return msg;
+    }
+
+    /** A text part. */
+    private static Map<String, Object> textPart(String content) {
         Map<String, Object> part = new LinkedHashMap<>();
         part.put("type", "text");
         part.put("text", content == null ? "" : content);
-        if (cacheBreakpoint) {
-            part.put("cache_control", Map.of("type", "ephemeral"));
-        }
+        return part;
+    }
+
+    /** The same part, carrying an ephemeral cache breakpoint. */
+    private static Map<String, Object> ephemeral(Map<String, Object> part) {
+        part.put("cache_control", Map.of("type", "ephemeral"));
         return part;
     }
 }

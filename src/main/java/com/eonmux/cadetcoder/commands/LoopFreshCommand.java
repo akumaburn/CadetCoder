@@ -1,6 +1,10 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.jobs.BackgroundWork;
+import com.eonmux.cadetcoder.session.SessionStore;
 import picocli.CommandLine.Command;
+
+import java.util.function.Supplier;
 
 /**
  * The same loop, with each pass told nothing about what the last one said.
@@ -15,10 +19,23 @@ import picocli.CommandLine.Command;
  *
  * <p>The project is still shared, because the project is where the work is. What is withheld is the
  * previous pass's account of itself.</p>
+ *
+ * <p>Not thread-safe, like {@link LoopCommand}.</p>
  */
 @Command (name = "loopfresh",
         description = "Work at one goal over and over, each pass told nothing of the last")
-public class LoopFreshCommand extends LoopCommand {
+public final class LoopFreshCommand extends LoopCommand {
+
+    /**
+     * @param chats      makes the conversation each pass runs in, dispatching through the registry
+     *                   that holds this command
+     * @param sessions   the run's session, which an interrupted loop saves where it stopped into
+     * @param background the session's jobs and timers, which that point records
+     */
+    public LoopFreshCommand(Supplier<ChatCommand> chats, Supplier<SessionStore> sessions,
+                            BackgroundWork background) {
+        super(chats, sessions, background);
+    }
 
     @Override
     boolean carriesTheLastResult() {

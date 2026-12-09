@@ -31,13 +31,14 @@ class AdifferenceIsSaidInTheFormEverythingElseReadsTest {
 
     @Test
     void identicalTextsDifferByNothing() {
-        assertThat(UnifiedDiff.between("a.txt", "one\ntwo\n", "b.txt", "one\ntwo\n", 3)).isEmpty();
+        assertThat(UnifiedDiff.between(side("a.txt", "one\ntwo\n"),
+                                       side("b.txt", "one\ntwo\n"), 3)).isEmpty();
     }
 
     @Test
     void achangedLineIsShownAsARemovalAndAnAddition() {
-        String diff = UnifiedDiff.between("a.txt", "one\ntwo\nthree\n",
-                                          "b.txt", "one\nTWO\nthree\n", 3);
+        String diff = UnifiedDiff.between(side("a.txt", "one\ntwo\nthree\n"),
+                                          side("b.txt", "one\nTWO\nthree\n"), 3);
 
         assertThat(diff).contains("--- a.txt");
         assertThat(diff).contains("+++ b.txt");
@@ -49,16 +50,18 @@ class AdifferenceIsSaidInTheFormEverythingElseReadsTest {
 
     @Test
     void thehunkHeaderSaysWhereTheChangeIs() {
-        String diff = UnifiedDiff.between("a.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n",
-                                          "b.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\nTEN\n", 2);
+        String diff = UnifiedDiff.between(side("a.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n"),
+                                          side("b.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\nTEN\n"), 2);
 
         assertThat(diff).contains("@@ -8,3 +8,3 @@");
     }
 
     @Test
     void thecontextAskedForIsTheContextGiven() {
-        String wide   = UnifiedDiff.between("a.txt", "1\n2\n3\n4\n5\n", "b.txt", "1\n2\nX\n4\n5\n", 2);
-        String narrow = UnifiedDiff.between("a.txt", "1\n2\n3\n4\n5\n", "b.txt", "1\n2\nX\n4\n5\n", 0);
+        String wide   = UnifiedDiff.between(side("a.txt", "1\n2\n3\n4\n5\n"),
+                                            side("b.txt", "1\n2\nX\n4\n5\n"), 2);
+        String narrow = UnifiedDiff.between(side("a.txt", "1\n2\n3\n4\n5\n"),
+                                            side("b.txt", "1\n2\nX\n4\n5\n"), 0);
 
         assertThat(wide).contains(" 1");
         assertThat(narrow).doesNotContain("\n 1");
@@ -68,7 +71,7 @@ class AdifferenceIsSaidInTheFormEverythingElseReadsTest {
 
     @Test
     void anAddedFileIsAllAdditions() {
-        String diff = UnifiedDiff.between("a.txt", "", "b.txt", "one\ntwo\n", 3);
+        String diff = UnifiedDiff.between(side("a.txt", ""), side("b.txt", "one\ntwo\n"), 3);
 
         assertThat(diff).contains("+one");
         assertThat(diff).contains("+two");
@@ -77,7 +80,7 @@ class AdifferenceIsSaidInTheFormEverythingElseReadsTest {
 
     @Test
     void anEmptiedFileIsAllRemovals() {
-        String diff = UnifiedDiff.between("a.txt", "one\ntwo\n", "b.txt", "", 3);
+        String diff = UnifiedDiff.between(side("a.txt", "one\ntwo\n"), side("b.txt", ""), 3);
 
         assertThat(diff).contains("-one");
         assertThat(diff).contains("-two");
@@ -86,15 +89,16 @@ class AdifferenceIsSaidInTheFormEverythingElseReadsTest {
 
     @Test
     void amissingFinalNewlineIsMarkedTheWayGitMarksIt() {
-        String diff = UnifiedDiff.between("a.txt", "one\ntwo", "b.txt", "one\nTWO", 3);
+        String diff = UnifiedDiff.between(side("a.txt", "one\ntwo"), side("b.txt", "one\nTWO"), 3);
 
         assertThat(diff).contains("\\ No newline at end of file");
     }
 
     @Test
     void anullTextIsReadAsAnEmptyOne() {
-        assertThat(UnifiedDiff.between("a.txt", null, "b.txt", null, 3)).isEmpty();
-        assertThat(UnifiedDiff.between("a.txt", null, "b.txt", "one\n", 3)).contains("+one");
+        assertThat(UnifiedDiff.between(side("a.txt", null), side("b.txt", null), 3)).isEmpty();
+        assertThat(UnifiedDiff.between(side("a.txt", null),
+                                       side("b.txt", "one\n"), 3)).contains("+one");
     }
 
     @Test
@@ -120,19 +124,23 @@ class AdifferenceIsSaidInTheFormEverythingElseReadsTest {
         // Carriage returns are part of the line, so a file converted between line endings shows
         // every line as changed. That is the truth about the bytes, and saying otherwise would make
         // the output unusable as a patch.
-        String diff = UnifiedDiff.between("a.txt", "one\r\n", "b.txt", "one\n", 3);
+        String diff = UnifiedDiff.between(side("a.txt", "one\r\n"), side("b.txt", "one\n"), 3);
 
         assertThat(diff).isNotEmpty();
     }
 
     @Test
     void theheaderLinesEndTheWayTheHunksDo() {
-        String diff = UnifiedDiff.between("a.txt", "one\ntwo\nthree\n",
-                                          "b.txt", "one\nTWO\nthree\n", 3);
+        String diff = UnifiedDiff.between(side("a.txt", "one\ntwo\nthree\n"),
+                                          side("b.txt", "one\nTWO\nthree\n"), 3);
 
         assertThat(diff)
                 .as("JGit writes the body with bare newlines whatever the platform separator is")
                 .startsWith("--- a.txt\n+++ b.txt\n@@");
         assertThat(diff).doesNotContain("\r");
+    }
+
+    private static UnifiedDiff.Side side(String name, String text) {
+        return new UnifiedDiff.Side(name, text);
     }
 }

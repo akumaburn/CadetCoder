@@ -1,94 +1,89 @@
 package com.eonmux.cadetcoder.prompts;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.logging.CadetLogger;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * A template engine for managing and customizing AI prompts.
  * Allows users to override default prompts with custom templates.
+ *
+ * <p>The user's prompt directory is created, and the shipped templates copied into it as examples,
+ * the first time the engine is used rather than when it is built: a run that never reads a prompt
+ * leaves the base directory as it found it.</p>
+ *
+ * <p>Thread-safe: one instance serves every worker thread, the template cache is concurrent, the
+ * directory is prepared once under this object's monitor, and the rest of its state is fixed at
+ * construction.</p>
  */
-public class PromptTemplateEngine {
+public final class PromptTemplateEngine {
     private static final CadetLogger logger               = CadetLogger.getLogger(PromptTemplateEngine.class);
     private static final Pattern     VARIABLE_PATTERN     = Pattern.compile("\\{\\{\\s*(\\w+)\\s*\\}\\}");
-    private static final String      DEFAULT_PROMPT_DIR   = "/prompts/default/";
     private static final String      USER_PROMPT_DIR_NAME = "prompts";
 
     /**
-     * The prompt templates that ship with the tool.
-     *
-     * <p>One list, used both to seed the {@code .example} files and to answer {@code prompt list}.
-     * They were two separate hardcoded arrays, so a template added to one was invisible in the
-     * other -- discoverable on disk but absent from the listing, or the reverse.</p>
-     */
-    private static final String[] DEFAULT_PROMPT_NAMES = {
-            "system", "chat", "edit", "analyze", "explain",
-            "suggest", "refactor", "agent", "webfetch", "websearch", "ubermode"
-    };
-
-    private static PromptTemplateEngine instance;
-    /**
      * Loaded templates, keyed by prompt name.
      *
-     * <p>Concurrent because this is a process-wide singleton read on every LLM completion, from
-     * every worker thread, and cleared from the shell thread by {@code prompt reload}. As a plain
-     * {@code HashMap} read with {@code containsKey} followed by {@code get}, a racing write could
-     * make the pair disagree: the key was present and the value came back null, which
-     * {@code substituteVariables} passes straight through, so that request went to the provider
-     * with no system prompt at all -- no operating principles, and a broken cacheable prefix.</p>
+     * <p>Concurrent because one engine is read on every LLM completion, from every worker thread,
+     * and cleared from the shell thread by {@code prompt reload}. As a plain {@code HashMap} read
+     * with {@code containsKey} followed by {@code get}, a racing write could make the pair
+     * disagree: the key present and the value null, which {@code substituteVariables} passes
+     * straight through, so that request would go to the provider with no system prompt at all --
+     * no operating principles, and a broken cacheable prefix.</p>
      */
-    private final  Map<String, String>  promptCache  = new java.util.concurrent.ConcurrentHashMap<>();
-    private final  Path                 userPromptDir;
-    private final  ObjectMapper         objectMapper = new ObjectMapper();
+    private final Map<String, String> promptCache  = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Path                userPromptDir;
+    private final ObjectMapper        objectMapper = new ObjectMapper();
 
-    private PromptTemplateEngine() {
-        // Initialize user prompt directory
-        Path promptDir;
-        try {
-            String baseDir = ConfigManager.getInstance().getConfig().getBaseDir();
-            promptDir = Paths.get(baseDir).resolve(USER_PROMPT_DIR_NAME);
-        } catch (Exception e) {
-            // If config is not available (e.g., during testing), use temp directory
-            promptDir = Paths.get(System.getProperty("java.io.tmpdir")).resolve("cadet-prompts");
-        }
-        this.userPromptDir = promptDir;
+    /** Whether the user's prompt directory has been prepared; guarded by this object's monitor. */
+    private boolean prepared;
 
-        try {
-            if (!Files.exists(userPromptDir)) {
-                Files.createDirectories(userPromptDir);
+    /**
+     * An engine over the user's prompts under a base directory; nothing is read or written yet.
+     *
+     * @param baseDir the configured base directory, which holds the user's {@code prompts}
+     */
+    public PromptTemplateEngine(Path baseDir) {
+        this.userPromptDir = Objects.requireNonNull(baseDir, "baseDir").resolve(USER_PROMPT_DIR_NAME);
+    }
+
+    /**
+     * The user's prompt directory, created with the shipped templates beside it as examples the
+     * first time anything asks.
+     */
+    private synchronized Path userPrompts() {
+        if (!prepared) {
+            prepared = true;
+            try {
+                if (!Files.exists(userPromptDir)) {
+                    Files.createDirectories(userPromptDir);
+                }
+                copyDefaultPromptsToUserDir();
+            } catch (IOException e) {
+                logger.error("Failed to create prompt directory", e);
             }
-            initializeUserPromptDirectory();
-        } catch (IOException e) {
-            logger.error("Failed to create prompt directory", e);
         }
+        return userPromptDir;
     }
 
-    private void initializeUserPromptDirectory() {
-        try {
-            // Copy default prompts to user directory as examples
-            copyDefaultPromptsToUserDir();
-        } catch (Exception e) {
-            logger.warn("Failed to copy default prompts: " + e.getMessage());
-        }
-    }
-
+    /** Writes each shipped template beside the user's overrides as an {@code .example} file. */
     private void copyDefaultPromptsToUserDir() {
-        for (String promptName : DEFAULT_PROMPT_NAMES) {
+        for (String promptName : ShippedPrompts.NAMES) {
             String promptFile = promptName + ".json";
             try {
                 Path userFile = userPromptDir.resolve(promptFile + ".example");
                 if (!Files.exists(userFile)) {
-                    String content = loadDefaultPrompt(promptFile);
+                    String content = ShippedPrompts.document(promptFile);
                     if (content != null) {
                         Files.writeString(userFile, content, StandardCharsets.UTF_8);
                         logger.info("Created example prompt file: " + userFile);
@@ -98,24 +93,6 @@ public class PromptTemplateEngine {
                 logger.warn("Failed to copy default prompt: " + promptFile + " - " + e.getMessage());
             }
         }
-    }
-
-    private String loadDefaultPrompt(String filename) {
-        try (InputStream is = getClass().getResourceAsStream(DEFAULT_PROMPT_DIR + filename)) {
-            if (is != null) {
-                return new String(is.readAllBytes(), StandardCharsets.UTF_8);
-            }
-        } catch (IOException e) {
-            logger.error("Failed to load default prompt: " + filename, e);
-        }
-        return null;
-    }
-
-    public static synchronized PromptTemplateEngine getInstance() {
-        if (instance == null) {
-            instance = new PromptTemplateEngine();
-        }
-        return instance;
     }
 
     /**
@@ -139,41 +116,42 @@ public class PromptTemplateEngine {
             return cached;
         }
 
-        String  template     = null;
-        boolean isUserPrompt = false;
-
-        // Try to load user override first
-        Path userPromptFile = userPromptDir.resolve(promptName + ".json");
-        if (Files.exists(userPromptFile)) {
-            try {
-                String jsonContent = Files.readString(userPromptFile, StandardCharsets.UTF_8);
-                template     = parsePromptJson(jsonContent, true);
-                isUserPrompt = true;
-                logger.info("Loaded user prompt override: " + promptName);
-            } catch (IOException e) {
-                logger.error("Failed to load user prompt: " + promptName, e);
-            }
-        }
-
-        // Fall back to default if no user override
+        String template = userOverride(promptName);
         if (template == null) {
-            String jsonContent = loadDefaultPrompt(promptName + ".json");
-            if (jsonContent != null) {
-                template = parsePromptJson(jsonContent, false);
-            }
+            template = shippedTemplate(promptName);
         }
 
         // putIfAbsent rather than computeIfAbsent: loading reads files, and doing that inside the
         // map's mapping function holds a bin lock across I/O. Two threads racing here both load the
         // same immutable template, which costs one redundant read and nothing else.
-        if (template != null) {
-            promptCache.putIfAbsent(cacheKey, template);
-        } else {
+        if (template == null) {
             logger.warn("No prompt template found for: " + promptName);
-            template = "No template found for prompt: " + promptName;
+            return "No template found for prompt: " + promptName;
         }
-
+        promptCache.putIfAbsent(cacheKey, template);
         return template;
+    }
+
+    /** The user's own template for a prompt, or {@code null} when there is none to be read. */
+    private String userOverride(String promptName) {
+        Path userPromptFile = userPrompts().resolve(promptName + ".json");
+        if (!Files.exists(userPromptFile)) {
+            return null;
+        }
+        try {
+            String template = parseUserPrompt(Files.readString(userPromptFile, StandardCharsets.UTF_8));
+            logger.info("Loaded user prompt override: " + promptName);
+            return template;
+        } catch (IOException e) {
+            logger.error("Failed to load user prompt: " + promptName, e);
+            return null;
+        }
+    }
+
+    /** The template that ships with the tool, or {@code null} when it ships none by that name. */
+    private String shippedTemplate(String promptName) {
+        String jsonContent = ShippedPrompts.document(promptName + ".json");
+        return jsonContent == null ? null : parseShippedPrompt(jsonContent);
     }
 
     private String substituteVariables(String template, Map<String, String> variables) {
@@ -181,8 +159,8 @@ public class PromptTemplateEngine {
             return template;
         }
 
-        StringBuffer result  = new StringBuffer();
-        Matcher      matcher = VARIABLE_PATTERN.matcher(template);
+        StringBuilder result  = new StringBuilder();
+        Matcher       matcher = VARIABLE_PATTERN.matcher(template);
 
         while (matcher.find()) {
             String varName     = matcher.group(1);
@@ -194,56 +172,27 @@ public class PromptTemplateEngine {
         return result.toString();
     }
 
-    private String parsePromptJson(String jsonContent, boolean isUserPrompt) {
-        try {
-            ObjectNode promptNode = objectMapper.readValue(jsonContent, ObjectNode.class);
-
-            // Check for content_path first (new format)
-            if (promptNode.has("content_path")) {
-                String contentPath = promptNode.get("content_path").asText();
-                return loadPromptContentFromPath(contentPath, isUserPrompt);
-            }
-            // Extract the prompt content (legacy format)
-            else if (promptNode.has("content")) {
-                return promptNode.get("content").asText();
-            } else if (promptNode.has("template")) {
-                return promptNode.get("template").asText();
-            } else {
-                logger.warn("Prompt JSON missing 'content', 'content_path', or 'template' field");
-                return jsonContent; // Fallback to raw content
-            }
-        } catch (Exception e) {
-            logger.error("Failed to parse prompt JSON", e);
-            return jsonContent; // Fallback to raw content
-        }
+    /** The template in a prompt document the user wrote; a content path is looked for beside it first. */
+    private String parseUserPrompt(String jsonContent) {
+        return PromptDocument.templateIn(jsonContent, this::userOrShippedContent);
     }
 
-    private String loadPromptContentFromPath(String contentPath, boolean isUserPrompt) {
-        if (isUserPrompt) {
-            // For user prompts, try to load from user directory first
-            Path userContentFile = userPromptDir.resolve(contentPath);
-            if (Files.exists(userContentFile)) {
-                try {
-                    return Files.readString(userContentFile, StandardCharsets.UTF_8);
-                } catch (IOException e) {
-                    logger.error("Failed to load user prompt content from: " + userContentFile, e);
-                }
-            }
-        }
+    /** The template in a prompt document that ships with the tool. */
+    private String parseShippedPrompt(String jsonContent) {
+        return PromptDocument.templateIn(jsonContent, ShippedPrompts::content);
+    }
 
-        // Try to load from resources (default location)
-        String resourcePath = DEFAULT_PROMPT_DIR + contentPath;
-        try (InputStream is = getClass().getResourceAsStream(resourcePath)) {
-            if (is != null) {
-                return new String(is.readAllBytes(), StandardCharsets.UTF_8);
-            } else {
-                logger.error("Failed to find prompt content file at: " + resourcePath);
-                return "Failed to load prompt content from: " + contentPath;
+    /** Content a user's prompt names: from the user's directory when it is there, else shipped. */
+    private String userOrShippedContent(String contentPath) {
+        Path userContentFile = userPrompts().resolve(contentPath);
+        if (Files.exists(userContentFile)) {
+            try {
+                return Files.readString(userContentFile, StandardCharsets.UTF_8);
+            } catch (IOException e) {
+                logger.error("Failed to load user prompt content from: " + userContentFile, e);
             }
-        } catch (IOException e) {
-            logger.error("Failed to load prompt content from path: " + contentPath, e);
-            return "Error loading prompt content: " + e.getMessage();
         }
+        return ShippedPrompts.content(contentPath);
     }
 
     /**
@@ -272,15 +221,13 @@ public class PromptTemplateEngine {
     public Map<String, String> listAvailablePrompts() {
         Map<String, String> prompts = new HashMap<>();
 
-        // List default prompts
-        for (String prompt : DEFAULT_PROMPT_NAMES) {
+        for (String prompt : ShippedPrompts.NAMES) {
             prompts.put(prompt, "default");
         }
 
-        // Check for user overrides
         // Closed: Files.list keeps the directory handle open until the stream is, and this is
         // called whenever prompts are listed.
-        try (java.util.stream.Stream<java.nio.file.Path> entries = Files.list(userPromptDir)) {
+        try (java.util.stream.Stream<java.nio.file.Path> entries = Files.list(userPrompts())) {
             entries.filter(path -> path.toString().endsWith(".json"))
                    .forEach(path -> {
                        String filename   = path.getFileName().toString();
@@ -300,6 +247,7 @@ public class PromptTemplateEngine {
      * @param promptName The name of the prompt
      * @param content    The prompt content
      * @param metadata   Optional metadata about the prompt
+     * @throws IOException if the prompt file cannot be written
      */
     public void saveCustomPrompt(String promptName, String content, Map<String, String> metadata) throws IOException {
         ObjectNode promptNode = objectMapper.createObjectNode();
@@ -314,10 +262,9 @@ public class PromptTemplateEngine {
         }
 
         String json       = objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(promptNode);
-        Path   promptFile = userPromptDir.resolve(promptName + ".json");
+        Path   promptFile = userPrompts().resolve(promptName + ".json");
         Files.writeString(promptFile, json, StandardCharsets.UTF_8);
 
-        // Clear cache for this prompt
         promptCache.remove("prompt:" + promptName);
 
         logger.info("Saved custom prompt: " + promptName);
@@ -334,7 +281,7 @@ public class PromptTemplateEngine {
      * @throws IOException if the override file exists but cannot be deleted
      */
     public boolean deleteCustomPrompt(String promptName) throws IOException {
-        Path promptFile = userPromptDir.resolve(promptName + ".json");
+        Path promptFile = userPrompts().resolve(promptName + ".json");
         if (!Files.exists(promptFile)) {
             return false;
         }
@@ -353,6 +300,6 @@ public class PromptTemplateEngine {
      * @return true if a user override exists for the prompt
      */
     public boolean hasUserOverride(String promptName) {
-        return Files.exists(userPromptDir.resolve(promptName + ".json"));
+        return Files.exists(userPrompts().resolve(promptName + ".json"));
     }
 }

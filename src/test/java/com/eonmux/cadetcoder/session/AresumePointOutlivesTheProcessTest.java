@@ -1,9 +1,11 @@
 package com.eonmux.cadetcoder.session;
 
-import com.eonmux.cadetcoder.ai.PromptData;
+import com.eonmux.cadetcoder.ai.request.PromptData;
 import com.eonmux.cadetcoder.commands.ResumeCommand;
 import com.eonmux.cadetcoder.test.StubbedProvider;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestClock;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.timers.AgentTimer;
 import com.eonmux.cadetcoder.timers.TimerRegistry;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -13,6 +15,7 @@ import org.junit.Before;
 import org.junit.Test;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -30,27 +33,34 @@ public class AresumePointOutlivesTheProcessTest {
     private static final ResumePoint.Chat TIDYING =
             new ResumePoint.Chat("tidy the notes", List.of("System: read the notes"), 1);
 
+    /** When the runs these points describe were interrupted. */
+    private static final Instant INTERRUPTED = Instant.parse("2026-03-01T09:30:00Z");
+
+    private final TestClock clock = TestClock.at(INTERRUPTED);
+
     private TestOutputCapture output;
+    private StubbedProvider   resumed;
+    private TestServices      services;
+    private TimerRegistry     timers;
 
     @Before
     public void setUp() {
-        SessionManager.getInstance().clearResumePoint();
-        TimerRegistry.clearAll();
-        output = new TestOutputCapture();
+        resumed  = StubbedProvider.answering("SUCCESS: tidy");
+        services = TestServices.answeredBy(resumed);
+        timers   = services.background().timers();
+        output   = new TestOutputCapture();
         output.startCapture();
     }
 
     @After
     public void tearDown() {
         output.stopCapture();
-        TimerRegistry.clearAll();
-        SessionManager.getInstance().clearResumePoint();
     }
 
     /** A point saved by a CadetCoder process that has since exited. */
     private static ResumePoint fromAnEarlierProcess() {
         return new ResumePoint(ResumePoint.CHAT, System.getProperty("user.dir"),
-                               System.currentTimeMillis(), "a process that has exited",
+                               INTERRUPTED.toEpochMilli(), "a process that has exited",
                                List.of("tidy the notes"), TIDYING, null, null, List.of(),
                                List.of(new ResumePoint.Job("j4", "npm run dev", "the dev server")),
                                List.of(new ResumePoint.Timer("check the build", 300, 2)));
@@ -69,6 +79,20 @@ public class AresumePointOutlivesTheProcessTest {
     }
 
     @Test
+    public void aPointIsStampedWithTheMomentItsRunWasInterrupted() {
+        ResumePoint.Agent agent   = new ResumePoint.Agent(null, List.of(), null, 0);
+        ResumePoint.Loop  loop    = new ResumePoint.Loop(1, 2, 3, null, null);
+        List<String>      tidy    = List.of("tidy the notes");
+
+        assertThat(List.of(ResumePoint.chat(tidy, TIDYING, clock),
+                           ResumePoint.agent(tidy, agent, clock),
+                           ResumePoint.loop(ResumePoint.LOOP, tidy, loop, clock),
+                           ResumePoint.workers(tidy, List.of(), clock)))
+                .extracting(ResumePoint::interruptedAt)
+                .containsOnly(INTERRUPTED.toEpochMilli());
+    }
+
+    @Test
     public void aSessionWrittenBeforeResumePointsExistedHasNone() throws Exception {
         SessionState read = new ObjectMapper().readValue("{\"sessionId\":\"x\"}", SessionState.class);
 
@@ -77,18 +101,16 @@ public class AresumePointOutlivesTheProcessTest {
 
     @Test
     public void afterARestartTheTimersAreSetAgainAndTheJobsAreReportedStopped() {
-        SessionManager.getInstance().setResumePoint(fromAnEarlierProcess());
+        services.session().setResumePoint(fromAnEarlierProcess());
 
-        try (StubbedProvider resumed = StubbedProvider.answering("SUCCESS: tidy")) {
-            new ResumeCommand().execute(new String[0]);
+        services.command(ResumeCommand.class).execute(new String[0]);
 
-            String first = resumed.asked().stream().map(PromptData::getUserPrompt)
-                                  .findFirst().orElseThrow();
-            assertThat(first).contains("npm run dev")
-                             .contains("stopped when CadetCoder exited")
-                             .contains("check the build");
-        }
-        assertThat(TimerRegistry.active()).singleElement().satisfies(timer -> {
+        String first = resumed.asked().stream().map(PromptData::getUserPrompt)
+                              .findFirst().orElseThrow();
+        assertThat(first).contains("npm run dev")
+                         .contains("stopped when CadetCoder exited")
+                         .contains("check the build");
+        assertThat(timers.active()).singleElement().satisfies(timer -> {
             assertThat(timer.instruction()).isEqualTo("check the build");
             assertThat(timer.interval()).isEqualTo(Duration.ofSeconds(300));
             assertThat(timer.limit()).isEqualTo(2);
@@ -97,50 +119,42 @@ public class AresumePointOutlivesTheProcessTest {
 
     @Test
     public void inTheSameProcessTheTimersAreStillSetAndAreNotSetTwice() {
-        TimerRegistry.create("check the build", Duration.ofMinutes(5), 2);
-        SessionManager.getInstance().setResumePoint(
-                ResumePoint.chat(List.of("tidy the notes"), TIDYING)
+        timers.create("check the build", Duration.ofMinutes(5), 2);
+        services.session().setResumePoint(
+                ResumePoint.chat(List.of("tidy the notes"), TIDYING, clock)
                            .withTimers(List.of(new ResumePoint.Timer("check the build", 300, 2))));
 
-        try (StubbedProvider ignored = StubbedProvider.answering("SUCCESS: tidy")) {
-            new ResumeCommand().execute(new String[0]);
-        }
+        services.command(ResumeCommand.class).execute(new String[0]);
 
-        assertThat(TimerRegistry.active()).hasSize(1);
+        assertThat(timers.active()).hasSize(1);
     }
 
     @Test
     public void aSaveRecordsTheTimersAsTheyStandNow() {
-        SessionManager.getInstance().setResumePoint(
-                ResumePoint.chat(List.of("tidy the notes"), TIDYING));
-        TimerRegistry.create("check the build", Duration.ofMinutes(5), AgentTimer.UNLIMITED);
+        services.session().setResumePoint(
+                ResumePoint.chat(List.of("tidy the notes"), TIDYING, clock));
+        timers.create("check the build", Duration.ofMinutes(5), AgentTimer.UNLIMITED);
 
-        SessionManager.getInstance().saveSession();
+        services.session().saveSession();
 
-        assertThat(SessionManager.getInstance().getResumePoint().orElseThrow().timers())
+        assertThat(services.session().getResumePoint().orElseThrow().timers())
                 .containsExactly(new ResumePoint.Timer("check the build", 300, 0));
     }
 
     @Test
     public void aSessionOpenedAgainHasItsTimersSetAgainOnResume() {
-        SessionManager sessions = SessionManager.getInstance();
-        sessions.setResumePoint(ResumePoint.chat(List.of("tidy the notes"), TIDYING));
-        TimerRegistry.create("check the build", Duration.ofMinutes(5), AgentTimer.UNLIMITED);
+        SessionStore sessions = services.session();
+        sessions.setResumePoint(ResumePoint.chat(List.of("tidy the notes"), TIDYING, clock));
+        timers.create("check the build", Duration.ofMinutes(5), AgentTimer.UNLIMITED);
         String left = sessions.getCurrentSessionId();
 
-        try {
-            sessions.startNewSession();
-            assertThat(sessions.getResumePoint()).as("a new session has nothing to resume")
-                                                 .isEmpty();
-            assertThat(sessions.loadSessionById(left)).isTrue();
+        sessions.startNewSession();
+        assertThat(sessions.getResumePoint()).as("a new session has nothing to resume").isEmpty();
+        assertThat(sessions.loadSessionById(left)).isTrue();
 
-            assertThat(TimerRegistry.active()).as("leaving a session stops its timers").isEmpty();
-            assertThat(sessions.getResumePoint().orElseThrow().timersAreSet())
-                    .as("so its resume point has to set them again")
-                    .isFalse();
-        } finally {
-            // A fresh session, so no later test runs inside the one this test opened again.
-            sessions.startNewSession();
-        }
+        assertThat(timers.active()).as("leaving a session stops its timers").isEmpty();
+        assertThat(sessions.getResumePoint().orElseThrow().timersAreSet())
+                .as("so its resume point has to set them again")
+                .isFalse();
     }
 }

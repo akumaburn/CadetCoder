@@ -1,9 +1,10 @@
 package com.eonmux.cadetcoder.ai;
 
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.ai.request.PromptImage;
 import com.eonmux.cadetcoder.net.ImageMediaTypes;
 import com.eonmux.cadetcoder.net.LLMBackend;
 import com.eonmux.cadetcoder.test.PinnedCatalog;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -42,6 +43,12 @@ public class ApictureIsNotSentWhereItCannotBeReadTest {
 
     private PromptData withPicture;
 
+    /** Where the turn leaves what it brought for the request that carries it. */
+    private final PromptAttachments attachments = new PromptAttachments();
+
+    /** Fits each request, over a catalogue that knows none of the models these tests name. */
+    private ImageChannel channel;
+
     /** A wire that takes the four formats three of the four APIs document. */
     private static final LLMBackend TAKES_IMAGES = new Stub(ImageMediaTypes.PNG_JPEG_GIF_WEBP);
 
@@ -60,19 +67,12 @@ public class ApictureIsNotSentWhereItCannotBeReadTest {
         Files.write(file, png);
         withPicture = new PromptData("sys", "what is this")
                 .withImages(List.of(PromptImage.of(file)));
-        ImageChannel.resetForTesting();
-        PromptAttachments.clear();
-    }
-
-    @AfterEach
-    void clearWhatWasAttached() {
-        ImageChannel.resetForTesting();
-        PromptAttachments.clear();
+        channel = new ImageChannel(PinnedCatalog.of(folder.resolve("knows-nothing"), Map.of()));
     }
 
     @Test
     void apictureSurvivesAwireThatCanCarryItAndAmodelNobodyHasHeardOf() {
-        PromptData fitted = ImageChannel.fit(withPicture, TAKES_IMAGES, "acme", "acme-private-1");
+        PromptData fitted = channel.fit(withPicture, TAKES_IMAGES, "acme", "acme-private-1");
 
         assertThat(fitted).isSameAs(withPicture);
         assertThat(fitted.hasImages()).isTrue();
@@ -80,7 +80,7 @@ public class ApictureIsNotSentWhereItCannotBeReadTest {
 
     @Test
     void awireWithNowhereToPutApictureLosesItAndKeepsTheQuestion() {
-        PromptData fitted = ImageChannel.fit(withPicture, TEXT_ONLY, "local", "llama-3");
+        PromptData fitted = channel.fit(withPicture, TEXT_ONLY, "local", "llama-3");
 
         assertThat(fitted.hasImages()).isFalse();
         assertThat(fitted.getUserPrompt()).isEqualTo("what is this");
@@ -91,30 +91,29 @@ public class ApictureIsNotSentWhereItCannotBeReadTest {
     void atextOnlyRequestIsHandedBackUntouched() {
         PromptData text = new PromptData("sys", "hello");
 
-        assertThat(ImageChannel.fit(text, TEXT_ONLY, "local", "llama-3")).isSameAs(text);
-        assertThat(ImageChannel.fit(null, TEXT_ONLY, "local", "llama-3")).isNull();
+        assertThat(channel.fit(text, TEXT_ONLY, "local", "llama-3")).isSameAs(text);
+        assertThat(channel.fit(null, TEXT_ONLY, "local", "llama-3")).isNull();
     }
 
     @Test
     void amodelThatDoesNotReadPicturesLosesItEvenOnAwireThatCouldCarryIt() {
         // Support is per model, not per provider: the same OpenAI account serves models that read
         // a picture and models that answer 400 for one.
-        try (PinnedCatalog catalog = PinnedCatalog.of(Map.of("openai", provider(
-                model("gpt-3.5-turbo", false), model("gpt-4o", true))))) {
-            PromptData fitted = ImageChannel.fit(withPicture, TAKES_IMAGES, "openai",
-                                                 "gpt-3.5-turbo");
+        ImageChannel openAi = new ImageChannel(PinnedCatalog.of(folder.resolve("knows-openai"),
+                Map.of("openai", provider(model("gpt-3.5-turbo", false), model("gpt-4o", true)))));
 
-            assertThat(fitted.hasImages()).isFalse();
-            assertThat(fitted.getUserPrompt()).isEqualTo("what is this");
-            assertThat(ImageChannel.modelReadsImages("openai", "gpt-3.5-turbo")).isFalse();
-            assertThat(ImageChannel.modelReadsImages("openai", "gpt-4o")).isTrue();
-        }
+        PromptData fitted = openAi.fit(withPicture, TAKES_IMAGES, "openai", "gpt-3.5-turbo");
+
+        assertThat(fitted.hasImages()).isFalse();
+        assertThat(fitted.getUserPrompt()).isEqualTo("what is this");
+        assertThat(openAi.modelReadsImages("openai", "gpt-3.5-turbo")).isFalse();
+        assertThat(openAi.modelReadsImages("openai", "gpt-4o")).isTrue();
     }
 
     @Test
     void amodelTheCatalogueDoesNotKnowIsAllowedToTry() {
-        assertThat(ImageChannel.modelReadsImages("acme", "not-in-the-catalogue")).isTrue();
-        assertThat(ImageChannel.modelReadsImages(null, null)).isTrue();
+        assertThat(channel.modelReadsImages("acme", "not-in-the-catalogue")).isTrue();
+        assertThat(channel.modelReadsImages(null, null)).isTrue();
     }
 
     // --------------------------------------------------- a format this wire does not document
@@ -133,7 +132,7 @@ public class ApictureIsNotSentWhereItCannotBeReadTest {
         PromptData withAgif = new PromptData("sys", "what is this")
                 .withImages(List.of(gifNamed("loop.gif")));
 
-        PromptData fitted = ImageChannel.fit(withAgif, NO_GIF, "google", "gemini-3-pro");
+        PromptData fitted = channel.fit(withAgif, NO_GIF, "google", "gemini-3-pro");
 
         assertThat(fitted.hasImages()).isFalse();
         assertThat(fitted.getUserPrompt()).isEqualTo("what is this");
@@ -145,7 +144,7 @@ public class ApictureIsNotSentWhereItCannotBeReadTest {
         PromptData both = new PromptData("sys", "what is this")
                 .withImages(List.of(withPicture.getImages().get(0), gifNamed("loop.gif")));
 
-        PromptData fitted = ImageChannel.fit(both, NO_GIF, "google", "gemini-3-pro");
+        PromptData fitted = channel.fit(both, NO_GIF, "google", "gemini-3-pro");
 
         assertThat(fitted.getImages()).hasSize(1);
         assertThat(fitted.getImages().get(0).mediaType()).isEqualTo("image/png");
@@ -156,7 +155,7 @@ public class ApictureIsNotSentWhereItCannotBeReadTest {
         PromptData withAgif = new PromptData("sys", "what is this")
                 .withImages(List.of(gifNamed("loop.gif")));
 
-        assertThat(ImageChannel.fit(withAgif, TAKES_IMAGES, "acme", "acme-private-1"))
+        assertThat(channel.fit(withAgif, TAKES_IMAGES, "acme", "acme-private-1"))
                 .isSameAs(withAgif);
     }
 
@@ -178,24 +177,24 @@ public class ApictureIsNotSentWhereItCannotBeReadTest {
     void whatTheTurnBroughtIsHeldUntilArequestCarriesIt() throws IOException {
         List<PromptImage> pictures = withPicture.getImages();
 
-        PromptAttachments.attach(pictures);
-        assertThat(PromptAttachments.pending()).isEqualTo(pictures);
+        attachments.attach(pictures);
+        assertThat(attachments.pending()).isEqualTo(pictures);
 
         // Read without being spent: a request that failed has shown the model nothing, and the
         // retry has to carry the picture too.
-        assertThat(PromptAttachments.pending()).isEqualTo(pictures);
+        assertThat(attachments.pending()).isEqualTo(pictures);
 
-        PromptAttachments.delivered();
-        assertThat(PromptAttachments.pending()).isEmpty();
+        attachments.delivered();
+        assertThat(attachments.pending()).isEmpty();
     }
 
     @Test
     void aturnThatBroughtNothingHoldsNothing() {
-        PromptAttachments.attach(null);
-        assertThat(PromptAttachments.pending()).isEmpty();
+        attachments.attach(null);
+        assertThat(attachments.pending()).isEmpty();
 
-        PromptAttachments.attach(List.of());
-        assertThat(PromptAttachments.pending()).isEmpty();
+        attachments.attach(List.of());
+        assertThat(attachments.pending()).isEmpty();
     }
 
     /** A backend that does nothing but name the formats it takes. */

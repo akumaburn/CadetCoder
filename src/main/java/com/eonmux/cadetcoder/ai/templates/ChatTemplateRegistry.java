@@ -2,25 +2,33 @@ package com.eonmux.cadetcoder.ai.templates;
 
 import com.eonmux.cadetcoder.logging.CadetLogger;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Registry for chat templates.
- * Manages available templates and provides access by name.
+ * The chat templates this tool can format a prompt in, by name.
+ *
+ * <p>Immutable once constructed, and so thread-safe: prompts are rendered from several worker
+ * threads at once, and every template is registered before the constructor returns.</p>
  */
-public class ChatTemplateRegistry {
-    private static final CadetLogger          logger = CadetLogger.getLogger(ChatTemplateRegistry.class);
-    private static       ChatTemplateRegistry instance;
+public final class ChatTemplateRegistry {
+    private static final CadetLogger logger = CadetLogger.getLogger(ChatTemplateRegistry.class);
 
-    private final Map<String, ChatTemplate> templates = new HashMap<>();
-    private       ChatTemplate              defaultTemplate;
+    private final Map<String, ChatTemplate> templates = new ConcurrentHashMap<>();
+    private final ChatTemplate              defaultTemplate;
 
-    private ChatTemplateRegistry() {
-        initializeTemplates();
+    /** Registers every built-in template, with ChatML as the default. */
+    public ChatTemplateRegistry() {
+        registerBuiltInTemplates();
+        defaultTemplate = templates.get("chatml");
+        logger.info("Initialized chat template registry with " + templates.size() + " templates");
     }
 
-    private void initializeTemplates() {
-        // Register all built-in templates
+    private void registerBuiltInTemplates() {
         registerTemplate(new PlainTemplate());
         registerTemplate(new ChatMLTemplate());
         registerTemplate(new AlpacaTemplate());
@@ -30,32 +38,13 @@ public class ChatTemplateRegistry {
         registerTemplate(new DeepseekTemplate());
         registerTemplate(new TekkenTemplate());
         registerTemplate(new IntelNeuralChatTemplate());
-
-        // Register additional variant templates
         registerTemplate(new AlpacaSystemTemplate());
         registerTemplate(new AdvancedChatMLTemplate());
-
-        // Set default template
-        defaultTemplate = templates.get("chatml");
-
-        logger.info("Initialized chat template registry with " + templates.size() + " templates");
     }
 
-    /**
-     * Register a new template.
-     *
-     * @param template The template to register
-     */
-    public void registerTemplate(ChatTemplate template) {
+    private void registerTemplate(ChatTemplate template) {
         templates.put(template.getName().toLowerCase(), template);
         logger.debug("Registered chat template: " + template.getName());
-    }
-
-    public static synchronized ChatTemplateRegistry getInstance() {
-        if (instance == null) {
-            instance = new ChatTemplateRegistry();
-        }
-        return instance;
     }
 
     /**
@@ -65,19 +54,6 @@ public class ChatTemplateRegistry {
      */
     public ChatTemplate getDefaultTemplate() {
         return defaultTemplate;
-    }
-
-    /**
-     * Set the default template.
-     *
-     * @param name The name of the template to use as default
-     */
-    public void setDefaultTemplate(String name) {
-        ChatTemplate template = getTemplate(name);
-        if (template != null) {
-            defaultTemplate = template;
-            logger.info("Set default template to: " + name);
-        }
     }
 
     /**
@@ -138,54 +114,23 @@ public class ChatTemplateRegistry {
     }
 
     /**
-     * Alpaca System variant that places the system prompt differently.
+     * Alpaca with the system prompt as plain text ahead of the exchange rather than as the
+     * instruction.
      */
-    private static class AlpacaSystemTemplate extends AbstractChatTemplate {
-        public AlpacaSystemTemplate() {
+    private static final class AlpacaSystemTemplate extends AbstractChatTemplate {
+        AlpacaSystemTemplate() {
             super("alpaca-system", "Alpaca format with system prompt in content");
         }
 
         @Override
         public String formatConversation(String systemPrompt, List<Message> messages) {
-            StringBuilder prompt = buildConversation();
-
-            // Just prepend system prompt
+            StringBuilder prompt = new StringBuilder();
             if (systemPrompt != null && !systemPrompt.isEmpty()) {
                 appendLine(prompt, systemPrompt);
                 appendLine(prompt, "");
             }
-
-            // Then format as regular conversation
-            boolean first = true;
-            for (Message message : messages) {
-                if ("user".equals(message.getRole())) {
-                    if (first) {
-                        appendLine(prompt, "### Input:");
-                        first = false;
-                    }
-                    appendLine(prompt, message.getContent());
-                } else if ("assistant".equals(message.getRole())) {
-                    appendLine(prompt, "");
-                    appendLine(prompt, "### Response:");
-                    appendLine(prompt, message.getContent());
-                }
-            }
-
-            if (!hasAssistantMessage(messages)) {
-                appendLine(prompt, "");
-                appendLine(prompt, "### Response:");
-            }
-
+            AlpacaTemplate.appendExchange(prompt, messages);
             return prompt.toString();
-        }
-
-        private boolean hasAssistantMessage(List<Message> messages) {
-            return messages.stream().anyMatch(m -> "assistant".equals(m.getRole()));
-        }
-
-        @Override
-        protected void formatMessage(StringBuilder dialogue, Message message) {
-            // Handled in formatConversation
         }
     }
 }

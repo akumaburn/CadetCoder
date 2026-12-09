@@ -1,18 +1,14 @@
 package com.eonmux.cadetcoder.security;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.SecurityConfig;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import org.mockito.MockedStatic;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * The program a command line really runs is the program that is screened.
@@ -39,21 +35,12 @@ public class AcommandBehindArunnerIsStillScreenedTest {
     @Rule
     public TemporaryFolder tempFolder = new TemporaryFolder();
 
-    private ConfigManager                mockConfigManager;
-    private Configuration                mockConfig;
-    private Configuration.SecurityConfig mockSecurityConfig;
+    private SecurityConfig security;
     private String                       originalWorkingDir;
 
     @Before
     public void setUp() {
-        mockConfigManager  = mock(ConfigManager.class);
-        mockConfig         = mock(Configuration.class);
-        mockSecurityConfig = mock(Configuration.SecurityConfig.class);
-
-        when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-        when(mockConfig.getSecurity()).thenReturn(mockSecurityConfig);
-        when(mockSecurityConfig.isAllowOutsideProject()).thenReturn(false);
-        when(mockSecurityConfig.isSandboxMode()).thenReturn(false);
+        security = new Configuration().getSecurity();
 
         originalWorkingDir = System.getProperty("user.dir");
         System.setProperty("user.dir", tempFolder.getRoot().getAbsolutePath());
@@ -69,10 +56,7 @@ public class AcommandBehindArunnerIsStillScreenedTest {
 
     /** Screens one line with the validator the rest of the tool uses. */
     private SecurityValidator.CommandScreening screen(String command) {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            return new SecurityValidator().screenCommand(command);
-        }
+        return new SecurityValidator(security).screenCommand(command);
     }
 
     @Test

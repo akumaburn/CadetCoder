@@ -1,19 +1,14 @@
 package com.eonmux.cadetcoder.harness.belief;
 
-import com.eonmux.cadetcoder.harness.Json;
-
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.UnaryOperator;
-import java.util.stream.Collectors;
 
 /**
  * What the agent believes, kept apart from what it used to believe.
@@ -48,29 +43,24 @@ public final class BeliefStore {
 
     private static final String ID_PREFIX = "B";
 
-    private final Path                path;
+    private final BeliefLog           log;
     private final Map<String, Belief> beliefs = new LinkedHashMap<>();
+    /** When each event happened, which is the moment it is written to the log. */
+    private final Clock               clock;
 
     private int issued;
 
     /**
      * Opens a belief store, replaying anything already written there.
      *
-     * @param path the log; its directory is created if it does not exist
+     * @param path  the log; its directory is created if it does not exist
+     * @param clock when each event happened, which is the moment it is written to the log
      * @throws BeliefStoreException if the log cannot be read or does not replay
      */
-    public BeliefStore(Path path) {
-        this.path = path;
-        try {
-            Path parent = path.toAbsolutePath().getParent();
-            if (parent != null) {
-                Files.createDirectories(parent);
-            }
-        } catch (IOException e) {
-            throw new BeliefStoreException("cannot create the directory for the belief log at "
-                                           + path, e);
-        }
-        load();
+    public BeliefStore(Path path, Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock");
+        this.log   = new BeliefLog(path);
+        log.replay(this::apply);
     }
 
     /**
@@ -83,7 +73,7 @@ public final class BeliefStore {
      * @return the claim as it was recorded
      */
     public Belief claim(String text, int ledgerLength, List<Integer> evidence, List<String> tags) {
-        return claim(text, ledgerLength, evidence, tags, null);
+        return claim(new Claim(text, evidence, tags), ledgerLength, null);
     }
 
     /**
@@ -93,19 +83,18 @@ public final class BeliefStore {
      * and then failed on the link would leave two live claims about the same thing, which is the
      * state this whole store exists to prevent.</p>
      *
-     * @param supersedes the claim this one retires, or {@code null} when it retires nothing
+     * @param claim        what is claimed
+     * @param ledgerLength how long the ledger is now
+     * @param supersedes   the claim this one retires, or {@code null} when it retires nothing
      * @return the claim as it was recorded
      * @throws IllegalArgumentException if there is no such claim, or it is not one still being held
      */
-    public Belief claim(String text, int ledgerLength, List<Integer> evidence, List<String> tags,
-                        String supersedes) {
-        String said = stated(text);
+    public Belief claim(Claim claim, int ledgerLength, String supersedes) {
         if (supersedes != null) {
             replaceable(supersedes);
         }
         String id = nextId();
-        emit(BeliefEvent.added(id, said, BeliefStatus.ACTIVE, ledgerLength, evidence, tags,
-                               supersedes));
+        emit(BeliefEvent.claimed(id, claim, ledgerLength, supersedes));
         if (supersedes != null) {
             emit(BeliefEvent.superseded(supersedes, id));
         }
@@ -121,9 +110,9 @@ public final class BeliefStore {
      * @return the question as it was recorded
      */
     public Belief question(String text, int ledgerLength, List<String> tags) {
-        String said = stated(text);
+        String said = Claim.stated(text);
         String id   = nextId();
-        emit(BeliefEvent.added(id, said, BeliefStatus.OPEN, ledgerLength, List.of(), tags, null));
+        emit(BeliefEvent.asked(id, said, ledgerLength, tags));
         return beliefs.get(id);
     }
 
@@ -211,12 +200,12 @@ public final class BeliefStore {
                 found.add(belief);
             }
         }
-        return found;
+        return List.copyOf(found);
     }
 
     /** Where the log is written. */
     public Path path() {
-        return path;
+        return log.path();
     }
 
     /**
@@ -226,36 +215,7 @@ public final class BeliefStore {
      * @return the rendered view
      */
     public String render() {
-        List<Belief> active   = byStatus(BeliefStatus.ACTIVE);
-        List<Belief> open     = byStatus(BeliefStatus.OPEN);
-        List<Belief> answered = byStatus(BeliefStatus.RESOLVED);
-        List<Belief> dead     = byStatus(BeliefStatus.REFUTED, BeliefStatus.SUPERSEDED);
-        List<String> lines    = new ArrayList<>();
-        lines.add("# Beliefs");
-        lines.add("");
-        lines.add("## Active (" + active.size() + ")");
-        for (Belief belief : active) {
-            lines.add("- " + belief.id() + ": " + belief.text() + evidenceOf(belief) + tagsOf(belief));
-        }
-        lines.add("");
-        lines.add("## Open questions (" + open.size() + ")");
-        for (Belief belief : open) {
-            lines.add("- " + belief.id() + ": " + belief.text() + tagsOf(belief));
-        }
-        if (!answered.isEmpty()) {
-            lines.add("");
-            lines.add("## Answered questions (" + answered.size() + ")");
-            for (Belief belief : mostRecent(answered, ANSWERS_SHOWN)) {
-                lines.add("- " + belief.id() + ": " + belief.text() + " -> " + belief.answer());
-            }
-        }
-        lines.add("");
-        lines.add("## Graveyard (" + dead.size() + "; most recent "
-                  + Math.min(GRAVEYARD_SHOWN, dead.size()) + ")");
-        for (Belief belief : mostRecent(dead, GRAVEYARD_SHOWN)) {
-            lines.add("- " + epitaph(belief));
-        }
-        return String.join(System.lineSeparator(), lines);
+        return BeliefView.render(this);
     }
 
     /** Every belief as a value the harness can keep. */
@@ -267,42 +227,11 @@ public final class BeliefStore {
         return value;
     }
 
-    private static String evidenceOf(Belief belief) {
-        List<Integer> indices = belief.evidence();
-        if (indices.isEmpty()) {
-            return " [NO EVIDENCE]";
-        }
-        String shown = indices.subList(0, Math.min(EVIDENCE_SHOWN, indices.size())).stream()
-                              .map(String::valueOf).collect(Collectors.joining(","));
-        return " [ev: " + shown + (indices.size() > EVIDENCE_SHOWN ? "..." : "") + "]";
-    }
-
-    private static String tagsOf(Belief belief) {
-        return belief.tags().isEmpty() ? "" : " #" + String.join(" #", belief.tags());
-    }
-
-    private static String epitaph(Belief belief) {
-        if (belief.status() == BeliefStatus.REFUTED) {
-            return belief.id() + " REFUTED by ledger " + belief.refutedBy() + ": " + belief.text()
-                   + " -- " + belief.reason();
-        }
-        return belief.id() + " superseded by " + belief.supersededBy() + ": " + belief.text();
-    }
-
-    private static List<Belief> mostRecent(List<Belief> beliefs, int count) {
-        return beliefs.subList(Math.max(0, beliefs.size() - count), beliefs.size());
-    }
-
     private Belief emit(BeliefEvent event) {
-        try {
-            Files.writeString(path, Json.canonical(event.toValue()) + System.lineSeparator(),
-                              StandardCharsets.UTF_8,
-                              StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-        } catch (IOException e) {
-            throw new BeliefStoreException("cannot append to the belief log at " + path, e);
-        }
-        apply(event);
-        return beliefs.get(event.id());
+        BeliefEvent written = event.writtenAt(clock.millis());
+        log.append(written);
+        apply(written);
+        return beliefs.get(written.id());
     }
 
     private void apply(BeliefEvent event) {
@@ -346,13 +275,6 @@ public final class BeliefStore {
         }
     }
 
-    private static String stated(String text) {
-        if (text == null || text.isBlank()) {
-            throw new IllegalArgumentException("a belief has to say something");
-        }
-        return text.strip();
-    }
-
     /**
      * The next unused name.
      *
@@ -367,38 +289,5 @@ public final class BeliefStore {
             id = ID_PREFIX + issued;
         } while (beliefs.containsKey(id));
         return id;
-    }
-
-    private void load() {
-        if (!Files.exists(path)) {
-            return;
-        }
-        List<String> lines;
-        try {
-            lines = Files.readAllLines(path, StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            throw new BeliefStoreException("cannot read the belief log at " + path, e);
-        }
-        for (int i = 0; i < lines.size(); i++) {
-            int number = i + 1;
-            try {
-                apply(read(lines.get(i)));
-            } catch (IllegalArgumentException e) {
-                throw new BeliefStoreException("belief log line " + number + " cannot be applied: "
-                                               + e.getMessage(), e);
-            }
-        }
-    }
-
-    @SuppressWarnings ("unchecked")
-    private BeliefEvent read(String line) {
-        if (line.isBlank()) {
-            throw new IllegalArgumentException("the line is blank; the log is torn");
-        }
-        Object value = Json.parse(line);
-        if (!(value instanceof Map)) {
-            throw new IllegalArgumentException("the line is not a record");
-        }
-        return BeliefEvent.fromValue((Map<String, Object>) value);
     }
 }

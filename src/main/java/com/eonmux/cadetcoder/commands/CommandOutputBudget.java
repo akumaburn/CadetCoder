@@ -1,5 +1,7 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.logging.DebugLogger;
+
 /**
  * How much of a command's output is fed back to the model.
  *
@@ -47,20 +49,22 @@ public final class CommandOutputBudget {
      */
     public static int limit() {
         String override = System.getProperty(PROPERTY);
-        if (override != null && !override.isBlank()) {
-            try {
-                int configured = Integer.parseInt(override.trim());
-                if (configured == 0) {
-                    return Integer.MAX_VALUE;
-                }
-                if (configured > 0) {
-                    return configured;
-                }
-            } catch (NumberFormatException e) {
-                // An unparseable override falls back to the default rather than failing the run.
-            }
+        if (override == null || override.isBlank()) {
+            return DEFAULT_LIMIT;
         }
-        return DEFAULT_LIMIT;
+        int configured;
+        try {
+            configured = Integer.parseInt(override.trim());
+        } catch (NumberFormatException e) {
+            // An unparseable override falls back to the default rather than failing the run.
+            DebugLogger.getInstance().warn("Command output budget",
+                    "Ignoring " + PROPERTY + "='" + override + "', which is not a whole number", e);
+            return DEFAULT_LIMIT;
+        }
+        if (configured == 0) {
+            return Integer.MAX_VALUE;
+        }
+        return configured > 0 ? configured : DEFAULT_LIMIT;
     }
 
     /**

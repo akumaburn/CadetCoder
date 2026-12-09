@@ -1,12 +1,13 @@
 package com.eonmux.cadetcoder.commands;
 
 import com.eonmux.cadetcoder.ai.UberMode;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.ai.parsing.AIAction;
+import com.eonmux.cadetcoder.config.AiConfig;
+import com.eonmux.cadetcoder.test.ModelStandIn;
 import com.eonmux.cadetcoder.test.StubbedProvider;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
 
-import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -34,22 +35,30 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class AClaimOfCompletionIsCheckedTest {
 
+    /** Who answers the run; a test that puts anything to the model names the stub that answers. */
+    private final ModelStandIn model    = new ModelStandIn(
+            StubbedProvider.failing("this test puts nothing to the model"));
+    private final TestServices services = TestServices.answeredBy(model);
+
     private static final String[] NO_ARGS = new String[0];
 
-    private final ChatCommand log = new ChatCommand();
-
-    private boolean wasOn;
+    private final ChatCommand log = chat();
 
     @Before
-    public void rememberTheSetting() {
-        Configuration.AiConfig ai = ConfigManager.getInstance().getConfig().getAi();
-        wasOn = ai.isUberMode();
-        ai.setUberMode(true);
+    public void turnUberModeOn() {
+        ai().setUberMode(true);
     }
 
-    @After
-    public void restoreTheSetting() {
-        ConfigManager.getInstance().getConfig().getAi().setUberMode(wasOn);
+    private AiConfig ai() {
+        return services.settings().getAi();
+    }
+
+    /**
+     * What the challenge makes of {@code claim}, under these settings and the session's jobs, none
+     * of which a run here leaves going.
+     */
+    private IterativeCommand.StepResult questioning(ChatContext context, String claim) {
+        return CompletionChallenge.questioning(context, claim, ai(), services.background().jobs());
     }
 
     private static ChatContext runAsking(String request) {
@@ -60,18 +69,16 @@ public class AClaimOfCompletionIsCheckedTest {
 
     @Test
     public void nothingIsQuestionedWhileTheModeIsOff() {
-        ConfigManager.getInstance().getConfig().getAi().setUberMode(false);
+        ai().setUberMode(false);
 
-        assertThat(CompletionChallenge.questioning(runAsking("add a retry"),
-                                                   "SUCCESS: done")).isNull();
+        assertThat(questioning(runAsking("add a retry"), "SUCCESS: done")).isNull();
     }
 
     @Test
     public void aclaimBecomesAnotherTurnRatherThanTheEndOfTheRun() {
         ChatContext context = runAsking("add a retry to the uploader");
 
-        IterativeCommand.StepResult questioned =
-                CompletionChallenge.questioning(context, "SUCCESS: added the retry");
+        IterativeCommand.StepResult questioned = questioning(context, "SUCCESS: added the retry");
 
         assertThat(questioned).isNotNull();
         assertThat(questioned.isComplete()).isFalse();
@@ -88,7 +95,7 @@ public class AClaimOfCompletionIsCheckedTest {
     @Test
     public void thequestionIsAddressedToTheModel() {
         IterativeCommand.StepResult questioned =
-                CompletionChallenge.questioning(runAsking("add a retry"), "SUCCESS: done");
+                questioning(runAsking("add a retry"), "SUCCESS: done");
 
         assertThat(questioned.getAudience()).isEqualTo(IterativeCommand.StepResult.Audience.MODEL);
     }
@@ -99,9 +106,7 @@ public class AClaimOfCompletionIsCheckedTest {
      */
     @Test
     public void thequestionRestatesBothWaysOutOfIt() {
-        String prompt = CompletionChallenge
-                .questioning(runAsking("add a retry"), "SUCCESS: done")
-                .getNextPrompt();
+        String prompt = questioning(runAsking("add a retry"), "SUCCESS: done").getNextPrompt();
 
         assertThat(prompt).contains("ACTION_START");
         assertThat(prompt).contains("SUCCESS:");
@@ -118,10 +123,10 @@ public class AClaimOfCompletionIsCheckedTest {
         ChatContext context = runAsking("add a retry");
 
         for (int question = 1; question <= UberMode.questionCount(); question++) {
-            assertThat(CompletionChallenge.questioning(context, "SUCCESS: done")).isNotNull();
+            assertThat(questioning(context, "SUCCESS: done")).isNotNull();
             assertThat(context.getUberChecksPassed()).isEqualTo(question);
         }
-        assertThat(CompletionChallenge.questioning(context, "SUCCESS: really done")).isNull();
+        assertThat(questioning(context, "SUCCESS: really done")).isNull();
     }
 
     /**
@@ -139,25 +144,25 @@ public class AClaimOfCompletionIsCheckedTest {
         // Twenty rounds of "claim, get questioned, do one more thing" -- five times what the old
         // budget allowed for a whole run.
         for (int round = 0; round < 20; round++) {
-            assertThat(CompletionChallenge.questioning(context, "SUCCESS: done")).isNotNull();
+            assertThat(questioning(context, "SUCCESS: done")).isNotNull();
             CompletionChallenge.workWasDone(context);
             assertThat(context.getUberChecksPassed()).isZero();
         }
-        assertThat(CompletionChallenge.questioning(context, "SUCCESS: done")).isNotNull();
+        assertThat(questioning(context, "SUCCESS: done")).isNotNull();
     }
 
     /** A fresh context is built on every step, so a count held only in a field would never grow. */
     @Test
     public void thecountSurvivesTheStepBoundary() {
         ChatContext first = runAsking("add a retry");
-        CompletionChallenge.questioning(first, "SUCCESS: done");
+        questioning(first, "SUCCESS: done");
 
         ChatContext rebuilt = ChatContext.fromMap(first.toMap(), log);
         assertThat(rebuilt.getUberChecksPassed()).isEqualTo(1);
 
-        assertThat(CompletionChallenge.questioning(rebuilt, "SUCCESS: done again")).isNotNull();
+        assertThat(questioning(rebuilt, "SUCCESS: done again")).isNotNull();
         ChatContext again = ChatContext.fromMap(rebuilt.toMap(), log);
-        assertThat(CompletionChallenge.questioning(again, "SUCCESS: really done")).isNull();
+        assertThat(questioning(again, "SUCCESS: really done")).isNull();
     }
 
     /** The second question asks about what was changed, which is where left-behind work lives. */
@@ -165,8 +170,8 @@ public class AClaimOfCompletionIsCheckedTest {
     public void thesecondQuestionIsADifferentQuestion() {
         ChatContext context = runAsking("add a retry");
 
-        String first  = CompletionChallenge.questioning(context, "SUCCESS: done").getNextPrompt();
-        String second = CompletionChallenge.questioning(context, "SUCCESS: done").getNextPrompt();
+        String first  = questioning(context, "SUCCESS: done").getNextPrompt();
+        String second = questioning(context, "SUCCESS: done").getNextPrompt();
 
         assertThat(second).isNotEqualTo(first);
     }
@@ -183,7 +188,7 @@ public class AClaimOfCompletionIsCheckedTest {
     public void arunThatDidTheWorkAndThenAnsweredIsStillAsked() {
         Map<String, Object> context = aRunAt("next_step", "add a retry to the uploader");
 
-        IterativeCommand.StepResult result = new ChatCommand()
+        IterativeCommand.StepResult result = chat()
                 .executeStep(NO_ARGS, context, "All of the requested work is now finished.");
 
         assertThat(result.isComplete())
@@ -197,7 +202,7 @@ public class AClaimOfCompletionIsCheckedTest {
     public void arunThatAnsweredAfterBeingCorrectedIsStillAsked() {
         Map<String, Object> context = aRunAt("format_retry", "add a retry to the uploader");
 
-        IterativeCommand.StepResult result = new ChatCommand()
+        IterativeCommand.StepResult result = chat()
                 .executeStep(NO_ARGS, context, "SUCCESS: added the retry");
 
         assertThat(result.isComplete()).isFalse();
@@ -217,8 +222,9 @@ public class AClaimOfCompletionIsCheckedTest {
 
         TestOutputCapture quiet = new TestOutputCapture();
         IterativeCommand.StepResult result;
-        try (StubbedProvider provider = StubbedProvider.answering("SUCCESS: nothing to do")) {
-            result = new ChatCommand().executeStep(NO_ARGS, context, null);
+        model.answerWith(StubbedProvider.answering("SUCCESS: nothing to do"));
+        try {
+            result = chat().executeStep(NO_ARGS, context, null);
         } finally {
             quiet.restore();
             System.clearProperty("cadet.interactive");
@@ -262,10 +268,10 @@ public class AClaimOfCompletionIsCheckedTest {
             Map<String, Object> context = aRunAt("execute_single_action", "add a retry");
             context.put("uberChecksPassed", 1);
             context.put("currentAction",
-                        new ChatCommand.AIAction("todoread", new String[0], "see what is left"));
+                        new AIAction("todoread", new String[0], "see what is left"));
 
             IterativeCommand.StepResult acted =
-                    new ChatCommand().executeStep(NO_ARGS, context, null);
+                    chat().executeStep(NO_ARGS, context, null);
 
             assertThat(acted.getContext().get("uberChecksPassed"))
                     .as("the run did something, so the questions start again")
@@ -299,29 +305,31 @@ public class AClaimOfCompletionIsCheckedTest {
         System.setProperty("cadet.interactive", "false");
         TestOutputCapture quiet = new TestOutputCapture();
         try {
-            IterativeCommand.StepResult questioned;
-            try (StubbedProvider opening = StubbedProvider.answering("SUCCESS: nothing to do")) {
-                questioned = new ChatCommand()
-                        .executeStep(NO_ARGS, aRunAt("analyze_request", "add a retry"), null);
-            }
+            model.answerWith(StubbedProvider.answering("SUCCESS: nothing to do"));
+            IterativeCommand.StepResult questioned = chat()
+                    .executeStep(NO_ARGS, aRunAt("analyze_request", "add a retry"), null);
             assertThat(questioned.getNextPrompt()).contains("SUCCESS: nothing to do");
 
-            try (StubbedProvider shouldNotBeAsked = StubbedProvider.answering("(never read)")) {
-                IterativeCommand.StepResult answered = new ChatCommand().executeStep(
-                        NO_ARGS, questioned.getContext(),
-                        "SUCCESS: I went back through it and every part is done.");
+            StubbedProvider shouldNotBeAsked =
+                    model.answerWith(StubbedProvider.answering("(never read)"));
+            IterativeCommand.StepResult answered = chat().executeStep(
+                    NO_ARGS, questioned.getContext(),
+                    "SUCCESS: I went back through it and every part is done.");
 
-                assertThat(shouldNotBeAsked.asked())
-                        .as("the reply to the question is what continues the run, not a reason to "
-                            + "put the original request to the model all over again")
-                        .isEmpty();
-                assertThat(answered.getContext().get("uberChecksPassed"))
-                        .as("the answer was read, and questioned in its turn")
-                        .isEqualTo(2);
-            }
+            assertThat(shouldNotBeAsked.asked())
+                    .as("the reply to the question is what continues the run, not a reason to "
+                        + "put the original request to the model all over again")
+                    .isEmpty();
+            assertThat(answered.getContext().get("uberChecksPassed"))
+                    .as("the answer was read, and questioned in its turn")
+                    .isEqualTo(2);
         } finally {
             quiet.restore();
             System.clearProperty("cadet.interactive");
         }
+    }
+
+    private ChatCommand chat() {
+        return new ChatCommand(services.registry(), services.conversation(), services.actionRules());
     }
 }

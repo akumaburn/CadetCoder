@@ -1,25 +1,47 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.ExitCode;
-import com.eonmux.cadetcoder.util.TextFiles;
-import com.eonmux.cadetcoder.CommandRegistry;
-import com.eonmux.cadetcoder.OutputFormatter;
-import com.eonmux.cadetcoder.ai.AIManager;
-import com.eonmux.cadetcoder.ai.PromptData;
+import com.eonmux.cadetcoder.ai.CompletionService;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.context.FilePathResolver.ResolvedPath;
+import com.eonmux.cadetcoder.net.LLMException;
 import com.eonmux.cadetcoder.prompts.TemplatePromptBuilder;
-import com.eonmux.cadetcoder.util.FilePathResolver;
-import com.eonmux.cadetcoder.util.FilePathResolver.ResolvedPath;
 import com.eonmux.cadetcoder.ui.InteractivePrompts;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
+import com.eonmux.cadetcoder.util.ExitCode;
+import com.eonmux.cadetcoder.util.TextFiles;
 import picocli.CommandLine.Command;
 
-import java.nio.file.*;
+import java.io.IOException;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Paths;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 
+/**
+ * Asks the model to explain what a file does.
+ *
+ * <p>Interactively the explanation is a dialogue that can find the file and answer follow-up
+ * questions; with nobody to answer, it is a single explanation. Not thread-safe: the registry runs
+ * one invocation of a command instance at a time.</p>
+ */
 @Command (name = "explain", description = "Explain code functionality and components")
-public class ExplainCommand implements IterativeCommand, CommandRegistry.InterruptibleCommand {
+public final class ExplainCommand implements IterativeCommand, CommandRegistry.InterruptibleCommand {
+
+    private static final String EMPTY_FILE = "The file is empty - nothing to explain.";
+
+    private static final String EXPLANATION_COMPLETE = "Explanation complete";
 
     private CommandRegistry.InterruptionContext interruptionContext;
+
+    /** The conversation the dialogue holds, and the rules the file is put to. */
+    private final TaskSettings settings;
+
+    /** @param settings the conversation the dialogue holds, and the rules the file is put to */
+    public ExplainCommand(TaskSettings settings) {
+        this.settings = Objects.requireNonNull(settings, "settings");
+    }
 
     @Override
     public void setInterruptionContext(CommandRegistry.InterruptionContext context) {
@@ -31,13 +53,11 @@ public class ExplainCommand implements IterativeCommand, CommandRegistry.Interru
         // answer mid-action prompts and nesting an IterativeExecutor would spin up a second
         // LLM loop. Run a deterministic single-shot explanation instead. The iterative,
         // back-and-forth dialogue is reserved for interactive/CLI use.
-        boolean isInteractive = InteractivePrompts.isOn();
-        if (!isInteractive) {
+        if (!InteractivePrompts.isOn()) {
             return executeSingleShot(args);
         }
 
-        // Use iterative executor for better multi-step handling
-        IterativeExecutor executor = new IterativeExecutor();
+        IterativeExecutor executor = new IterativeExecutor(settings.conversation());
         return executor.execute(this, args);
     }
 
@@ -64,8 +84,21 @@ public class ExplainCommand implements IterativeCommand, CommandRegistry.Interru
             return ExitCode.INTERRUPTED;
         }
 
-        String       filepath = args[0];
-        ResolvedPath resolved = FilePathResolver.resolve(filepath, Paths.get("."), false);
+        Optional<String> readable = readablePath(args[0]);
+        if (readable.isEmpty()) {
+            return 1;
+        }
+        return explainOnce(readable.get());
+    }
+
+    /**
+     * Resolves the path a single-shot run was given and checks it may be read, printing why not
+     * when it cannot be.
+     *
+     * @return the resolved path, or empty when it is missing, ambiguous or denied
+     */
+    private Optional<String> readablePath(String filepath) {
+        ResolvedPath resolved = settings.resolver().resolve(filepath, Paths.get("."));
 
         if (!resolved.exists()) {
             // Either no match or an ambiguous set of alternatives: with no human to
@@ -74,23 +107,26 @@ public class ExplainCommand implements IterativeCommand, CommandRegistry.Interru
                     ? resolved.getErrorMessage()
                     : "File not found: " + filepath;
             OutputFormatter.printError(message);
-            return 1;
+            return Optional.empty();
         }
 
         String resolvedPath = resolved.getPath().toString();
 
         // Enforce the security policy before reading: never ship arbitrary
         // (traversal/outside-project/credential) file contents to the LLM.
-        if (!new com.eonmux.cadetcoder.security.SecurityValidator().isFileAccessAllowed(resolvedPath)) {
+        if (!settings.safeguards().rules().isFileAccessAllowed(resolvedPath)) {
             OutputFormatter.printError("Access denied: " + resolvedPath);
-            return 1;
+            return Optional.empty();
         }
+        return Optional.of(resolvedPath);
+    }
 
+    private int explainOnce(String resolvedPath) {
         try {
             String fileContent = TextFiles.readText(Paths.get(resolvedPath));
 
             if (fileContent.trim().isEmpty()) {
-                OutputFormatter.printSuccess("The file is empty - nothing to explain.");
+                OutputFormatter.printSuccess(EMPTY_FILE);
                 return 0;
             }
 
@@ -99,7 +135,7 @@ public class ExplainCommand implements IterativeCommand, CommandRegistry.Interru
             OutputFormatter.printSuccess("AI Explanation:");
             OutputFormatter.printCodeBlock(response);
             return 0;
-        } catch (Exception e) {
+        } catch (IOException | LLMException | IllegalStateException e) {
             OutputFormatter.printError("Error explaining file: " + e.getMessage());
             return 1;
         }
@@ -111,14 +147,14 @@ public class ExplainCommand implements IterativeCommand, CommandRegistry.Interru
      * iterative paths stay in lockstep.
      */
     private String requestExplanation(String fileContent, String filePath) {
-        String prompt = TemplatePromptBuilder.explain()
+        String prompt = TemplatePromptBuilder.explain(settings.model().prompts())
                                              .with("code_content", fileContent)
                                              .with("explanation_request",
                                                      "Please explain this " + filePath + " file")
                                              .build();
 
         PromptData promptData = new PromptData("", prompt);
-        return AIManager.getInstance().complete(promptData, new HashMap<>());
+        return settings.model().completions().complete(promptData, new HashMap<>());
     }
 
 
@@ -138,238 +174,148 @@ public class ExplainCommand implements IterativeCommand, CommandRegistry.Interru
 
         switch (step) {
             case "initial":
-                // First step: check if file path is provided or needs to be searched
-                if (args.length < 1) {
-                    context.put("step", "search_file");
-                    return new StepResult(false,
-                            "No file path provided",
-                            context,
-                            "What file would you like me to explain? Please provide the file name or pattern to search for.");
-                }
-
-                String filepath = args[0];
-                ResolvedPath resolved = FilePathResolver.resolve(filepath, Paths.get("."), false);
-
-                if (!resolved.exists()) {
-                    // File doesn't exist, need to search for it
-                    context.put("searchPattern", filepath);
-                    context.put("alternatives", resolved.getAlternatives());
-                    context.put("step", "search_file");
-
-                    if (!resolved.hasAlternatives()) {
-                        return new StepResult(false, "File not found: " + filepath, context,
-                                "The file '" +
-                                filepath +
-                                "' was not found. Should I search for files matching this pattern?");
-                    }
-
-                    StringBuilder alternatives = new StringBuilder("File not found: " + filepath + "\n");
-                    alternatives.append("Did you mean one of these?\n");
-                    java.util.List<Path> alts = resolved.getAlternatives();
-                    for (int i = 0; i < Math.min(5, alts.size()); i++) {
-                        alternatives.append(i + 1).append(". ").append(alts.get(i)).append("\n");
-                    }
-                    context.put("matchingFiles", alts);
-                    context.put("step", "select_file");
-                    return new StepResult(false, alternatives.toString(), context,
-                            "Which file would you like me to explain? Please specify the number or full path.");
-                }
-
-                // File exists, proceed to read it
-                context.put("filepath", resolved.getPath().toString());
-                context.put("step", "read_file");
-                return executeStep(args, context, null);
-
+                return start(args, context);
             case "search_file":
-                // Handle file search based on LLM response
-                if (llmResponse != null &&
-                    (llmResponse.toLowerCase().contains("yes") || llmResponse.toLowerCase().contains("search"))) {
-                    String pattern = (String) context.get("searchPattern");
-                    if ((pattern == null || pattern.isBlank()) && llmResponse != null && !llmResponse.isBlank()) {
-                        pattern = llmResponse.trim();
-                    }
-                    if (pattern == null || pattern.isBlank()) {
-                        return StepResult.failure("No search pattern provided", context);
-                    }
-                    try {
-                        // Use the shared FilePathResolver to search for files (parity with AnalyzeCommand)
-                        ResolvedPath searchResult = FilePathResolver.resolve(pattern, Paths.get("."), false);
-
-                        if (searchResult.exists()) {
-                            // Resolver collapsed a single match to an exact path; use it directly.
-                            context.put("filepath", searchResult.getPath().toString());
-                            context.put("step", "read_file");
-                            return executeStep(args, context, null);
-                        }
-
-                        if (!searchResult.hasAlternatives()) {
-                            return StepResult.failure("No files found matching: " + pattern, context);
-                        }
-
-                        java.util.List<Path> matchingFiles = searchResult.getAlternatives();
-                        if (matchingFiles.size() == 1) {
-                            // Found exactly one file, use it
-                            context.put("filepath", matchingFiles.get(0).toString());
-                            context.put("step", "read_file");
-                            return executeStep(args, context, null);
-                        }
-
-                        // Multiple files found, ask which one
-                        StringBuilder fileList = new StringBuilder("Found multiple files:\n");
-                        for (int i = 0; i < matchingFiles.size(); i++) {
-                            fileList.append(i + 1).append(". ").append(matchingFiles.get(i)).append("\n");
-                        }
-                        context.put("matchingFiles", matchingFiles);
-                        context.put("step", "select_file");
-                        return new StepResult(false, fileList.toString(), context,
-                                "Which file would you like me to explain? Please specify the number or full path.");
-                    } catch (Exception e) {
-                        return StepResult.failure("Error searching for files: " + e.getMessage(), context);
-                    }
-                } else {
-                    return StepResult.failure("Explanation cancelled", context);
-                }
-
+                return fileSearch(args, context).searchFile(llmResponse);
             case "select_file":
-                // Handle file selection from list
-                if (llmResponse != null) {
-                    var    matchingFiles = (java.util.List<Path>) context.get("matchingFiles");
-                    String selected      = llmResponse.trim();
-
-                    try {
-                        // Check if it's a number
-                        int index = Integer.parseInt(selected) - 1;
-                        if (index >= 0 && index < matchingFiles.size()) {
-                            context.put("filepath", matchingFiles.get(index).toString());
-                            context.put("step", "read_file");
-                            return executeStep(args, context, null);
-                        }
-                    } catch (NumberFormatException e) {
-                        // Not a number, check if it's a path
-                        for (Path path : matchingFiles) {
-                            if (path.toString().equals(selected) || path.toString().endsWith(selected)) {
-                                context.put("filepath", path.toString());
-                                context.put("step", "read_file");
-                                return executeStep(args, context, null);
-                            }
-                        }
-                    }
-
-                    return new StepResult(false, "Invalid selection: " + selected, context,
-                            "Please select a valid file number or provide the full path.");
-                }
-
-                // No selection provided yet; re-prompt the user instead of failing
-                StringBuilder pendingList = new StringBuilder("Found multiple files:\n");
-                var pendingFiles = (java.util.List<Path>) context.get("matchingFiles");
-                if (pendingFiles != null) {
-                    for (int i = 0; i < pendingFiles.size(); i++) {
-                        pendingList.append(i + 1).append(". ").append(pendingFiles.get(i)).append("\n");
-                    }
-                }
-                return new StepResult(false, pendingList.toString(), context,
-                        "Please select a valid file number or provide the full path.");
-
+                return fileSearch(args, context).selectFile(llmResponse);
             case "read_file":
-                // Read and explain the file
-                String filepathToRead = (String) context.get("filepath");
-                // Enforce the security policy before reading: never ship arbitrary
-                // (traversal/outside-project/credential) file contents to the LLM.
-                if (!new com.eonmux.cadetcoder.security.SecurityValidator().isFileAccessAllowed(filepathToRead)) {
-                    return StepResult.failure("Access denied: " + filepathToRead, context);
-                }
-                try {
-                    String fileContent = TextFiles.readText(Paths.get(filepathToRead));
-
-                    // Check if file is empty
-                    if (fileContent.trim().isEmpty()) {
-                        return StepResult.success("The file is empty - nothing to explain.", context);
-                    }
-
-                    context.put("fileContent", fileContent);
-                    context.put("step", "generate_explanation");
-                    return executeStep(args, context, null);
-
-                } catch (Exception e) {
-                    return StepResult.failure("Error reading file: " + e.getMessage(), context);
-                }
-
+                return readFile(args, context);
             case "generate_explanation":
-                try {
-                    String fileContent = (String) context.get("fileContent");
-                    String filePath    = (String) context.get("filepath");
-
-                    String response = requestExplanation(fileContent, filePath);
-
-                    OutputFormatter.printSuccess("AI Explanation:");
-                    OutputFormatter.printCodeBlock(response);
-
-                    context.put("explanation", response);
-
-                    // In non-interactive mode, skip follow-up questions
-                    boolean isInteractive = InteractivePrompts.isOn();
-                    if (!isInteractive) {
-                        return StepResult.success("Explanation complete", context);
-                    }
-
-                    context.put("step", "follow_up");
-                    return new StepResult(false, "", context,
-                            "Would you like me to explain any specific part in more detail?");
-
-                } catch (Exception e) {
-                    return StepResult.failure("Error generating explanation: " + e.getMessage(), context);
-                }
-
+                return generateExplanation(context);
             case "follow_up":
-                // Handle follow-up questions
-                if (llmResponse != null && !llmResponse.trim().isEmpty() &&
-                    !llmResponse.toLowerCase().contains("no") &&
-                    !llmResponse.toLowerCase().contains("done")) {
-
-                    String fileContent         = (String) context.get("fileContent");
-                    String previousExplanation = (String) context.get("explanation");
-
-                    try {
-                        // Build follow-up prompt
-                        String followUpPrompt = "Previous explanation:\n" + previousExplanation +
-                                                "\n\nFollow-up question: " + llmResponse +
-                                                "\n\nPlease provide a detailed explanation for this specific question about the code:\n" +
-                                                fileContent;
-
-                        PromptData promptData = new PromptData("", followUpPrompt);
-                        String     response   = AIManager.getInstance().complete(promptData, new HashMap<>());
-
-                        OutputFormatter.printSuccess("Follow-up Explanation:");
-                        OutputFormatter.printCodeBlock(response);
-
-                        return new StepResult(false, "", context,
-                                "Do you have any other questions about this code?");
-
-                    } catch (Exception e) {
-                        return StepResult.failure(
-                                "Error generating follow-up explanation: " + e.getMessage(),
-                                context);
-                    }
-                }
-
-                return StepResult.success("Explanation complete", context);
+                return followUp(context, llmResponse);
+            default:
+                return StepResult.failure("Unknown step: " + step, context);
         }
-
-        return StepResult.failure("Unknown step: " + step, context);
     }
 
     @Override
     public String getInitialPrompt(String[] args) {
-        // If no file path provided, we need to ask the LLM
         if (args.length < 1) {
             return "The user wants to explain a file but didn't specify which one. What file should be explained?";
         }
-        return null; // No initial prompt needed if file path is provided
+        return null;
     }
 
     @Override
     public boolean supportsIterativeExecution(String[] args) {
-        // Always support iterative execution for better error handling
         return true;
+    }
+
+    /** The first step: reads the path given, or opens the dialogue that finds one. */
+    private StepResult start(String[] args, Map<String, Object> context) {
+        if (args.length < 1) {
+            context.put("step", "search_file");
+            return StepResult.continuing("No file path provided",
+                    context,
+                    "What file would you like me to explain? Please provide the file name or pattern to search for.");
+        }
+
+        String       filepath = args[0];
+        ResolvedPath resolved = settings.resolver().resolve(filepath, Paths.get("."));
+        if (!resolved.exists()) {
+            return fileSearch(args, context).reportMissing(filepath, resolved);
+        }
+        return proceedToRead(args, context, resolved.getPath().toString());
+    }
+
+    private ExplainFileSearch fileSearch(String[] args, Map<String, Object> context) {
+        return new ExplainFileSearch(context, filepath -> proceedToRead(args, context, filepath),
+                                     settings.resolver());
+    }
+
+    private StepResult proceedToRead(String[] args, Map<String, Object> context, String filepath) {
+        context.put("filepath", filepath);
+        context.put("step", "read_file");
+        return executeStep(args, context, null);
+    }
+
+    private StepResult readFile(String[] args, Map<String, Object> context) {
+        String filepathToRead = (String) context.get("filepath");
+        // Enforce the security policy before reading: never ship arbitrary
+        // (traversal/outside-project/credential) file contents to the LLM.
+        if (!settings.safeguards().rules().isFileAccessAllowed(filepathToRead)) {
+            return StepResult.failure("Access denied: " + filepathToRead, context);
+        }
+        String fileContent;
+        try {
+            fileContent = TextFiles.readText(Paths.get(filepathToRead));
+        } catch (IOException | InvalidPathException e) {
+            return StepResult.failure("Error reading file: " + e.getMessage(), context);
+        }
+
+        if (fileContent.trim().isEmpty()) {
+            return StepResult.success(EMPTY_FILE, context);
+        }
+        context.put("fileContent", fileContent);
+        context.put("step", "generate_explanation");
+        return executeStep(args, context, null);
+    }
+
+    private StepResult generateExplanation(Map<String, Object> context) {
+        String fileContent = (String) context.get("fileContent");
+        String filePath    = (String) context.get("filepath");
+
+        String response;
+        try {
+            response = requestExplanation(fileContent, filePath);
+        } catch (LLMException | IllegalStateException e) {
+            return StepResult.failure("Error generating explanation: " + e.getMessage(), context);
+        }
+
+        OutputFormatter.printSuccess("AI Explanation:");
+        OutputFormatter.printCodeBlock(response);
+
+        context.put("explanation", response);
+
+        // In non-interactive mode, skip follow-up questions
+        if (!InteractivePrompts.isOn()) {
+            return StepResult.success(EXPLANATION_COMPLETE, context);
+        }
+
+        context.put("step", "follow_up");
+        return StepResult.continuing("", context,
+                "Would you like me to explain any specific part in more detail?");
+    }
+
+    private StepResult followUp(Map<String, Object> context, String llmResponse) {
+        if (!asksFollowUp(llmResponse)) {
+            return StepResult.success(EXPLANATION_COMPLETE, context);
+        }
+
+        String response;
+        try {
+            response = settings.model().completions()
+                               .complete(new PromptData("", followUpPrompt(context, llmResponse)),
+                                         new HashMap<>());
+        } catch (LLMException | IllegalStateException e) {
+            return StepResult.failure(
+                    "Error generating follow-up explanation: " + e.getMessage(),
+                    context);
+        }
+
+        OutputFormatter.printSuccess("Follow-up Explanation:");
+        OutputFormatter.printCodeBlock(response);
+
+        return StepResult.continuing("", context,
+                "Do you have any other questions about this code?");
+    }
+
+    /** The follow-up question, with the explanation it follows and the code it is about. */
+    private static String followUpPrompt(Map<String, Object> context, String question) {
+        String fileContent         = (String) context.get("fileContent");
+        String previousExplanation = (String) context.get("explanation");
+        return "Previous explanation:\n" + previousExplanation +
+               "\n\nFollow-up question: " + question +
+               "\n\nPlease provide a detailed explanation for this specific question about the code:\n" +
+               fileContent;
+    }
+
+    /** Whether an answer to "anything else?" is a question rather than a no or a done. */
+    private static boolean asksFollowUp(String llmResponse) {
+        return llmResponse != null && !llmResponse.trim().isEmpty() &&
+               !llmResponse.toLowerCase().contains("no") &&
+               !llmResponse.toLowerCase().contains("done");
     }
 }

@@ -26,7 +26,7 @@ public class TextSelectionModelTest {
         assertThat(m.endRow()).isEqualTo(-1);
         assertThat(m.endCol()).isEqualTo(-1);
 
-        assertThat(m.spanForRow(0, 10)).isNull();
+        assertThat(m.spanForRow(0, 10)).isEmpty();
         assertThat(m.extract(Collections.singletonList("hello world"))).isEqualTo("");
     }
 
@@ -54,8 +54,8 @@ public class TextSelectionModelTest {
         assertThat(m.endRow()).isEqualTo(2);
         assertThat(m.endCol()).isEqualTo(3);
 
-        // Zero-width selection yields a null span and empty extract.
-        assertThat(m.spanForRow(2, 10)).isNull();
+        // Zero-width selection yields no span and empty extract.
+        assertThat(m.spanForRow(2, 10)).isEmpty();
         assertThat(m.extract(Collections.singletonList("xxxxxxxxxx"))).isEqualTo("");
     }
 
@@ -78,7 +78,7 @@ public class TextSelectionModelTest {
 
         assertThat(m.isActive()).isTrue();
         assertThat(m.isEmptySelection()).isFalse();
-        assertThat(m.spanForRow(0, 11)).containsExactly(2, 5);
+        assertThat(m.spanForRow(0, 11)).contains(new TextSelectionModel.Span(2, 5));
         assertThat(m.extract(doc)).isEqualTo("llo");
     }
 
@@ -93,7 +93,7 @@ public class TextSelectionModelTest {
         assertThat(reversed.endRow()).isEqualTo(0);
         assertThat(reversed.endCol()).isEqualTo(5);
 
-        assertThat(reversed.spanForRow(0, 11)).containsExactly(2, 5);
+        assertThat(reversed.spanForRow(0, 11)).contains(new TextSelectionModel.Span(2, 5));
         assertThat(reversed.extract(doc)).isEqualTo("llo");
         assertThat(reversed.extract(doc)).isEqualTo(forward.extract(doc));
     }
@@ -110,9 +110,9 @@ public class TextSelectionModelTest {
         assertThat(m.endCol()).isEqualTo(3);
 
         // First row: [startCol, rowLength); middle row: whole line; last row: [0, endCol).
-        assertThat(m.spanForRow(0, 5)).containsExactly(2, 5);
-        assertThat(m.spanForRow(1, 5)).containsExactly(0, 5);
-        assertThat(m.spanForRow(2, 5)).containsExactly(0, 3);
+        assertThat(m.spanForRow(0, 5)).contains(new TextSelectionModel.Span(2, 5));
+        assertThat(m.spanForRow(1, 5)).contains(new TextSelectionModel.Span(0, 5));
+        assertThat(m.spanForRow(2, 5)).contains(new TextSelectionModel.Span(0, 3));
 
         assertThat(m.extract(THREE_ROWS)).isEqualTo("cde\nfghij\nklm");
     }
@@ -135,41 +135,39 @@ public class TextSelectionModelTest {
         // End column (10) is past the actual last-row length (3): must clamp, never overflow.
         TextSelectionModel m = TextSelectionModel.EMPTY.start(0, 0).extendTo(1, 10);
 
-        int[] lastRowSpan = m.spanForRow(1, 3);
-        assertThat(lastRowSpan).containsExactly(0, 3);
-        assertThat(lastRowSpan[1]).isLessThanOrEqualTo(3);
+        assertThat(m.spanForRow(1, 3)).contains(new TextSelectionModel.Span(0, 3));
     }
 
     @Test
     public void singleRowSpanClampsEndColIntoRange() {
         // Selection end col 9 against a 4-char row clamps the upper bound to 4.
         TextSelectionModel m = TextSelectionModel.EMPTY.start(0, 1).extendTo(0, 9);
-        assertThat(m.spanForRow(0, 4)).containsExactly(1, 4);
+        assertThat(m.spanForRow(0, 4)).contains(new TextSelectionModel.Span(1, 4));
     }
 
     @Test
-    public void spanForRowReturnsNullWhenStartColPastShortRow() {
-        // startCol clamps to rowLength, producing from >= to -> null.
+    public void spanForRowIsEmptyWhenStartColPastShortRow() {
+        // startCol clamps to rowLength, producing from >= to, so no span.
         TextSelectionModel m = TextSelectionModel.EMPTY.start(0, 8).extendTo(0, 9);
-        assertThat(m.spanForRow(0, 3)).isNull();
+        assertThat(m.spanForRow(0, 3)).isEmpty();
     }
 
     @Test
-    public void spanForRowReturnsNullForZeroLengthRow() {
+    public void spanForRowIsEmptyForZeroLengthRow() {
         TextSelectionModel m = TextSelectionModel.EMPTY.start(0, 0).extendTo(2, 3);
         // Middle row of length 0 has an empty span.
-        assertThat(m.spanForRow(1, 0)).isNull();
+        assertThat(m.spanForRow(1, 0)).isEmpty();
     }
 
     // ----- rows outside the selection range -----
 
     @Test
-    public void spanForRowReturnsNullOutsideRange() {
+    public void spanForRowIsEmptyOutsideRange() {
         TextSelectionModel m = TextSelectionModel.EMPTY.start(1, 0).extendTo(3, 2);
 
-        assertThat(m.spanForRow(0, 10)).isNull(); // before startRow
-        assertThat(m.spanForRow(4, 10)).isNull(); // after endRow
-        assertThat(m.spanForRow(2, 10)).isNotNull(); // inside range
+        assertThat(m.spanForRow(0, 10)).isEmpty(); // before startRow
+        assertThat(m.spanForRow(4, 10)).isEmpty(); // after endRow
+        assertThat(m.spanForRow(2, 10)).isPresent(); // inside range
     }
 
     // ----- extendTo on EMPTY behaves like start -----

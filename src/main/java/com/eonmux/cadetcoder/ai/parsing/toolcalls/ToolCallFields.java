@@ -2,6 +2,7 @@ package com.eonmux.cadetcoder.ai.parsing.toolcalls;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Reading one tool call out of a JSON object, whichever vendor's field names it uses.
@@ -33,20 +34,17 @@ final class ToolCallFields {
     /**
      * Reads a call from a JSON object of any of the documented shapes.
      *
-     * @param call   the object to read; may be {@code null}
+     * @param call   the object to read
      * @param syntax the notation it was read from, recorded on the result
-     * @return the call, or {@code null} when the object names no tool
+     * @return the call, or empty when the object names no tool
      */
-    static ToolCall readFrom(Map<String, Object> call, String syntax) {
-        if (call == null) {
-            return null;
-        }
+    static Optional<ToolCall> readFrom(Map<String, Object> call, String syntax) {
         Map<String, Object> wrapped = unwrapped(call);
         String              name    = qualifiedName(call, wrapped);
         if (name == null) {
-            return null;
+            return Optional.empty();
         }
-        return ToolCall.of(name, argumentsOf(wrapped), syntax);
+        return Optional.ofNullable(ToolCall.of(name, argumentsOf(wrapped), syntax));
     }
 
     /**
@@ -57,9 +55,9 @@ final class ToolCallFields {
      */
     private static Map<String, Object> unwrapped(Map<String, Object> call) {
         for (String key : WRAPPER_KEYS) {
-            Map<String, Object> inner = JsonText.asObject(call.get(key));
-            if (inner != null) {
-                return inner;
+            Optional<Map<String, Object>> inner = JsonText.asObject(call.get(key));
+            if (inner.isPresent()) {
+                return inner.get();
             }
         }
         return call;
@@ -114,7 +112,7 @@ final class ToolCallFields {
     private static String namespaceOf(Map<String, Object> object) {
         Object namespace = object.get("namespace");
         if (namespace instanceof Map<?, ?>) {
-            return text(JsonText.asObject(namespace).get("name"));
+            return JsonText.asObject(namespace).map(named -> text(named.get("name"))).orElse(null);
         }
         return text(namespace);
     }
@@ -127,19 +125,12 @@ final class ToolCallFields {
      */
     private static Map<String, Object> argumentsOf(Map<String, Object> wrapped) {
         for (String key : ARGUMENT_KEYS) {
-            Object value = wrapped.get(key);
-            if (value == null) {
-                continue;
-            }
-            Map<String, Object> arguments = JsonText.asObject(value);
-            if (arguments != null) {
-                return arguments;
-            }
-            if (value instanceof String written && !written.isBlank()) {
-                arguments = JsonText.objectIn(written);
-                if (arguments != null) {
-                    return arguments;
-                }
+            Object                        value     = wrapped.get(key);
+            Optional<Map<String, Object>> arguments = value instanceof String written
+                                                      ? JsonText.objectIn(written)
+                                                      : JsonText.asObject(value);
+            if (arguments.isPresent()) {
+                return arguments.get();
             }
         }
         return new LinkedHashMap<>();

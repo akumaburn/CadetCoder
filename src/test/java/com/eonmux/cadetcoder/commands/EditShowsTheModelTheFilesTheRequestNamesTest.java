@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.ai.PromptBuilder;
 import com.eonmux.cadetcoder.test.StubbedProvider;
 import org.junit.Rule;
@@ -29,7 +30,9 @@ public class EditShowsTheModelTheFilesTheRequestNamesTest {
     @Rule
     public TemporaryFolder project = new TemporaryFolder();
 
-    private final EditCommand edit = new EditCommand();
+    private final StubbedProvider model    = StubbedProvider.answering("No change is needed.");
+    private final TestServices    services = TestServices.answeredBy(model);
+    private final EditCommand     edit     = services.command(EditCommand.class);
 
     @Test
     public void aFileTheRequestNamesIsInThePromptTheModelIsSent() throws IOException {
@@ -69,7 +72,7 @@ public class EditShowsTheModelTheFilesTheRequestNamesTest {
     public void theRequestTheModelIsSentCarriesTheFilesTheRequestNames() throws IOException {
         file("CONTRIBUTING.md", "Run the tests before opening a pull request.");
         String        request = "soften the tone of CONTRIBUTING.md";
-        PromptBuilder builder = new PromptBuilder("edit", "system", "reminder");
+        PromptBuilder builder = new PromptBuilder("edit", "system", "reminder", services.prompts());
         edit.loadContextFiles(request, builder, project.getRoot().toPath());
 
         Map<String, Object> context = new HashMap<>();
@@ -78,18 +81,16 @@ public class EditShowsTheModelTheFilesTheRequestNamesTest {
         context.put("promptBuilder", builder);
         context.put("fileContent", "SOURCE TREE:\nCONTRIBUTING.md");
 
-        try (StubbedProvider model = StubbedProvider.answering("No change is needed.")) {
-            edit.executeStep(new String[] {request}, context, null);
+        edit.executeStep(new String[] {request}, context, null);
 
-            assertThat(model.lastUserPrompt())
-                    .contains(request)
-                    .contains("Run the tests before opening a pull request.")
-                    .contains("SOURCE TREE:");
-        }
+        assertThat(model.lastUserPrompt())
+                .contains(request)
+                .contains("Run the tests before opening a pull request.")
+                .contains("SOURCE TREE:");
     }
 
     private String promptFor(String request) {
-        PromptBuilder promptBuilder = new PromptBuilder("edit", "system", "reminder");
+        PromptBuilder promptBuilder = new PromptBuilder("edit", "system", "reminder", services.prompts());
         edit.loadContextFiles(request, promptBuilder, project.getRoot().toPath());
         return promptBuilder.buildUserPrompt(request);
     }

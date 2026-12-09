@@ -1,10 +1,13 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.agents.WorkerRegistry;
+import com.eonmux.cadetcoder.config.UiConfig;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.ui.ActiveThemes;
 import com.eonmux.cadetcoder.jobs.BackgroundJob;
 import com.eonmux.cadetcoder.jobs.JobRegistry;
 import com.eonmux.cadetcoder.ui.Glyphs;
 import com.eonmux.cadetcoder.ui.TextSelectionModel;
-import com.eonmux.cadetcoder.ui.TuiThemeManager;
 
 import dev.tamboui.buffer.Buffer;
 import dev.tamboui.layout.Rect;
@@ -40,25 +43,27 @@ public class AjobIsWatchedWhileItRunsTest {
     private static final int WIDTH  = 70;
     private static final int HEIGHT = 14;
 
+    private final JobRegistry          jobs       = new JobRegistry(ManualTicker.standing());
     private final ShellTranscript      transcript = new ShellTranscript(50, 500);
-    private final ShellConsoleView     console    = new ShellConsoleView();
+    private final ShellConsoleView     console    =
+            new ShellConsoleView(new BackgroundPanes(new WorkerRegistry(), jobs));
     private final ShellConsoleRenderer renderer   =
             new ShellConsoleRenderer(transcript, console, Glyphs.ASCII);
+    private final ShellPaneRenderer    panes      = new ShellPaneRenderer(console, Glyphs.ASCII);
 
     private static final ShellConsoleRenderer.View LIVE =
             new ShellConsoleRenderer.View(TextSelectionModel.EMPTY, false, 0, "");
 
     @After
     public void stopEveryJob() {
-        JobRegistry.stopAll();
-        JobRegistry.clear();
+        jobs.stopAll();
     }
 
     /** Renders one frame and returns everything drawn, one row per line. */
     private String draw() {
         Buffer buffer = Buffer.empty(new Rect(0, 0, WIDTH, HEIGHT));
         Frame  frame  = Frame.forTesting(buffer);
-        renderer.render(frame, frame.area(), TuiThemeManager.getCurrentTheme(), LIVE);
+        renderer.render(frame, frame.area(), new ActiveThemes(new UiConfig()).shellTheme(), LIVE);
         StringBuilder out = new StringBuilder();
         for (int y = 0; y < buffer.height(); y++) {
             for (int x = 0; x < buffer.width(); x++) {
@@ -71,7 +76,7 @@ public class AjobIsWatchedWhileItRunsTest {
 
     @Test
     public void ajobsOutputIsDrawnUnderAheadingThatNamesIt() throws Exception {
-        BackgroundJob job = JobRegistry.start("sh -c 'echo alpha; echo beta'", null, null);
+        BackgroundJob job = jobs.start("sh -c 'echo alpha; echo beta'", null, null);
         job.awaitEnd(Duration.ofSeconds(20));
 
         console.focusOn(BackgroundPane.job(job.id()));
@@ -88,7 +93,7 @@ public class AjobIsWatchedWhileItRunsTest {
      */
     @Test
     public void drawingAjobLeavesItsUnreadOutputUnread() throws Exception {
-        BackgroundJob job = JobRegistry.start("sh -c 'echo alpha; echo beta'", null, null);
+        BackgroundJob job = jobs.start("sh -c 'echo alpha; echo beta'", null, null);
         job.awaitEnd(Duration.ofSeconds(20));
 
         console.focusOn(BackgroundPane.job(job.id()));
@@ -103,7 +108,7 @@ public class AjobIsWatchedWhileItRunsTest {
 
     @Test
     public void ajobThatHasPrintedNothingYetSaysSoRatherThanNothing() throws Exception {
-        BackgroundJob job = JobRegistry.start("sleep 30", null, null);
+        BackgroundJob job = jobs.start("sleep 30", null, null);
 
         console.focusOn(BackgroundPane.job(job.id()));
 
@@ -131,7 +136,7 @@ public class AjobIsWatchedWhileItRunsTest {
                 new BackgroundPanes.Row(BackgroundPane.job("j1"), BackgroundPanes.Liveness.RUNNING,
                                         "j1", "running  2m14s", "./gradlew run"));
 
-        List<String> lines = renderer.overviewLines(rows, 1);
+        List<String> lines = panes.overviewLines(rows, 1);
 
         assertThat(lines.get(0)).isEqualTo("Workers");
         assertThat(lines.get(1)).contains("worker 1").contains("done").contains("parser tests");
@@ -149,7 +154,7 @@ public class AjobIsWatchedWhileItRunsTest {
                 new BackgroundPanes.Row(BackgroundPane.job("j2"), BackgroundPanes.Liveness.RUNNING,
                                         "j2", "running", "two"));
 
-        List<String> lines = renderer.overviewLines(rows, 1);
+        List<String> lines = panes.overviewLines(rows, 1);
 
         assertThat(lines.stream().filter(l -> l.startsWith(" " + Glyphs.ASCII.focusMark())))
                 .hasSize(1);
@@ -158,7 +163,7 @@ public class AjobIsWatchedWhileItRunsTest {
 
     @Test
     public void alistWithNothingOnItSaysSoAndSaysWhatStartsSomething() {
-        List<String> lines = renderer.overviewLines(List.of(), 0);
+        List<String> lines = panes.overviewLines(List.of(), 0);
 
         assertThat(lines.get(0)).isEqualTo("Nothing is running.");
         assertThat(String.join(" ", lines)).contains("job start");

@@ -1,5 +1,7 @@
 package com.eonmux.cadetcoder.ai.templates;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -34,11 +36,11 @@ public interface ChatTemplate {
      *
      * @param systemPrompt The system instruction/context
      * @param messages     The conversation messages
-     * @param tools        Optional tool/function definitions
+     * @param tools        Optional tool/function definitions; a template that cannot express
+     *                     tools ignores them
      * @return The formatted prompt ready for the model
      */
     default String formatConversationWithTools(String systemPrompt, List<Message> messages, List<Tool> tools) {
-        // Default implementation ignores tools
         return formatConversation(systemPrompt, messages);
     }
 
@@ -70,9 +72,9 @@ public interface ChatTemplate {
     }
 
     /**
-     * Represents a message in the conversation.
+     * One message in the conversation. Immutable.
      */
-    class Message {
+    final class Message {
         private final String         role;
         private final String         content;
         private final String         reasoningContent;
@@ -86,7 +88,9 @@ public interface ChatTemplate {
             this.role             = role;
             this.content          = content;
             this.reasoningContent = reasoningContent;
-            this.toolCalls        = toolCalls;
+            this.toolCalls        = toolCalls == null
+                                    ? List.of()
+                                    : Collections.unmodifiableList(new ArrayList<>(toolCalls));
         }
 
         public String getRole() {
@@ -101,18 +105,21 @@ public interface ChatTemplate {
             return reasoningContent;
         }
 
+        /**
+         * @return the calls this message made, unmodifiable; empty when it made none
+         */
         public List<ToolCall> getToolCalls() {
             return toolCalls;
         }
     }
 
     /**
-     * Represents a tool/function definition.
+     * One tool/function definition. Immutable.
      */
-    class Tool {
+    final class Tool {
         private final String name;
         private final String description;
-        private final Object parameters; // JSON schema or similar
+        private final Object parameters;
 
         public Tool(String name, String description, Object parameters) {
             this.name        = name;
@@ -144,9 +151,9 @@ public interface ChatTemplate {
     }
 
     /**
-     * Represents a tool/function call in a message.
+     * One tool/function call in a message. Immutable.
      */
-    class ToolCall {
+    final class ToolCall {
         private final String name;
         private final Object arguments;
 

@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.ai.providers;
 
+import com.eonmux.cadetcoder.testing.TestClock;
 import org.junit.Test;
 
 import java.util.Map;
@@ -24,8 +25,9 @@ public class ConnectorsHonourBaseUrlTest {
 
     @Test
     public void everyConnectorSendsWhereTheBaseUrlSays() {
-        for (ProviderConnector connector : ProviderRegistry.getInstance().all()) {
-            String endpoint = connector
+        for (ProviderConnector connector : new ProviderRegistry().all()) {
+            String endpoint = connector.inSession(() -> "a-session")
+                    .onClock(TestClock.standing())
                     .createBackend("some-model", "a-key", Map.of("baseURL", OVERRIDE))
                     .getApiEndpoint();
 
@@ -37,7 +39,8 @@ public class ConnectorsHonourBaseUrlTest {
 
     @Test
     public void bedrockStillDerivesItsEndpointFromTheRegionWhenNoBaseUrlIsGiven() {
-        assertThat(ProviderRegistry.getInstance().get("amazon-bedrock")
+        assertThat(new ProviderRegistry().get("amazon-bedrock")
+                           .onClock(TestClock.standing())
                            .createBackend("anthropic.claude-3", "a-key", Map.of("region", "eu-west-1"))
                            .getApiEndpoint())
                 .isEqualTo("https://bedrock-runtime.eu-west-1.amazonaws.com");

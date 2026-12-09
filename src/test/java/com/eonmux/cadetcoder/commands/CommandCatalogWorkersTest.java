@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
+import com.eonmux.cadetcoder.agents.WorkerPool;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -15,7 +16,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class CommandCatalogWorkersTest {
 
     private static String core() {
-        return CommandCatalog.coreCommands();
+        return CommandCatalog.coreCommands(WorkerPool.DEFAULT_CONCURRENCY);
     }
 
     @Test
@@ -81,7 +82,7 @@ public class CommandCatalogWorkersTest {
     public void everySubcommandTheCatalogAdvertisesIsOneTheCommandActuallyAccepts() {
         // The catalog is a promise. A verb named here that the command does not handle would be
         // read as a task and silently spawn workers instead of doing what was asked.
-        WorkersCommand command = new WorkersCommand();
+        WorkersCommand command = TestServices.create().command(WorkersCommand.class);
         for (String verb : new String[]{"start", "status", "wait", "stop", "list", "show"}) {
             assertThat(core()).as("catalog advertises %s", verb).contains("workers " + verb);
             assertThat(command.getUsage()).as("usage covers %s", verb).contains(verb);
@@ -90,6 +91,6 @@ public class CommandCatalogWorkersTest {
 
     @Test
     public void theCommandTheCatalogNamesIsActuallyRegistered() {
-        assertThat(new CommandRegistry().getCommands()).containsKey("workers");
+        assertThat(TestServices.create().registry().getCommands()).containsKey("workers");
     }
 }

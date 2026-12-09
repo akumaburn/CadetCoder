@@ -39,45 +39,45 @@ public class TheShellFitsTextIntoColumnsTest {
 
     @Test
     public void aLineIsCutToTheColumnsItWasGiven() {
-        assertThat(ShellWidgets.clipTo("abcdefgh", 4)).isEqualTo("abcd");
-        assertThat(ShellWidgets.clipTo("abc", 10)).isEqualTo("abc");
+        assertThat(ShellColumns.clipTo("abcdefgh", 4)).isEqualTo("abcd");
+        assertThat(ShellColumns.clipTo("abc", 10)).isEqualTo("abc");
     }
 
     @Test
     public void noColumnsMeansNothingIsDrawn() {
-        assertThat(ShellWidgets.clipTo("abcdefgh", 0)).isEmpty();
-        assertThat(ShellWidgets.clipTo("abcdefgh", -3)).isEmpty();
+        assertThat(ShellColumns.clipTo("abcdefgh", 0)).isEmpty();
+        assertThat(ShellColumns.clipTo("abcdefgh", -3)).isEmpty();
     }
 
     // ------------------------------------------------------------------ wrapping
 
     @Test
     public void aLineIsWrappedOnASpaceWhereThereIsOne() {
-        assertThat(ShellWidgets.wrapOne("alpha beta gamma", 11))
+        assertThat(ShellColumns.wrapOne("alpha beta gamma", 11))
                 .containsExactly("alpha beta ", "gamma");
     }
 
     @Test
     public void aWordWiderThanTheColumnIsBrokenRatherThanLost() {
-        assertThat(ShellWidgets.wrapOne("supercalifragilistic", 7))
+        assertThat(ShellColumns.wrapOne("supercalifragilistic", 7))
                 .containsExactly("superca", "lifragi", "listic");
     }
 
     @Test
     public void anEmptyLineIsStillALine() {
-        assertThat(ShellWidgets.wrapOne("", 10)).containsExactly("");
+        assertThat(ShellColumns.wrapOne("", 10)).containsExactly("");
     }
 
     @Test
     public void withNoColumnsThereIsNothingToWrapInto() {
-        assertThat(ShellWidgets.wrapOne("anything", 0)).isEmpty();
+        assertThat(ShellColumns.wrapOne("anything", 0)).isEmpty();
     }
 
     @Test
     public void aWideLineIsWrappedWhereItsColumnsRunOutAndNotWhereItsCharactersDo() {
         // Forty ideographs are eighty columns. Counted as characters they were one fragment, and
         // the half of it past the fortieth column was drawn over whatever was beside the console.
-        List<String> fragments = ShellWidgets.wrapOne(WIDE.repeat(40), 40);
+        List<String> fragments = ShellColumns.wrapOne(WIDE.repeat(40), 40);
 
         assertThat(fragments).hasSize(2);
         assertThat(fragments)
@@ -89,7 +89,7 @@ public class TheShellFitsTextIntoColumnsTest {
     public void aWrapNeverCutsThroughACharacter() {
         // An odd column count lands in the middle of an emoji's surrogate pair, and half a pair is
         // not a character any terminal can draw.
-        List<String> fragments = ShellWidgets.wrapOne(EMOJI.repeat(30), 11);
+        List<String> fragments = ShellColumns.wrapOne(EMOJI.repeat(30), 11);
 
         assertThat(fragments).allSatisfy(piece -> {
             assertThat(isSplit(piece)).as("<%s> is whole", piece).isFalse();
@@ -102,14 +102,14 @@ public class TheShellFitsTextIntoColumnsTest {
     public void everyFragmentTogetherIsTheOriginalLine() {
         String line = "the quick brown fox jumps over the lazy dog";
 
-        assertThat(String.join("", ShellWidgets.wrapOne(line, 13))).isEqualTo(line);
+        assertThat(String.join("", ShellColumns.wrapOne(line, 13))).isEqualTo(line);
     }
 
     // ------------------------------------------------------------------ bars
 
     @Test
     public void aBarPutsItsTwoGroupsAtOppositeEnds() {
-        assertThat(ShellWidgets.composeBar("left", "right", 20))
+        assertThat(ShellColumns.composeBar("left", "right", 20))
                 .isEqualTo("left           right")
                 .hasSize(20);
     }
@@ -118,7 +118,7 @@ public class TheShellFitsTextIntoColumnsTest {
     public void aBarTooNarrowForBothGroupsGivesTheRoomToTheRightHandGroup() {
         // The right-hand group is the position counter, and it is drawn nowhere else on the frame.
         // The left-hand group is the region's name, which the reader can see is the console.
-        assertThat(ShellWidgets.composeBar("leftmost", "rightmost", 10))
+        assertThat(ShellColumns.composeBar("leftmost", "rightmost", 10))
                 .hasSize(10)
                 .endsWith("rightmost");
     }
@@ -128,7 +128,7 @@ public class TheShellFitsTextIntoColumnsTest {
         // Ten ideographs are twenty columns, so nothing is left for the counter -- but counted as
         // characters they left three columns of padding, and the bar came out half again as wide
         // as the row, with the counter on the part that was clipped away.
-        String bar = ShellWidgets.composeBar(WIDE.repeat(10), " (3/7) ", 20);
+        String bar = ShellColumns.composeBar(WIDE.repeat(10), " (3/7) ", 20);
 
         assertThat(CharWidth.of(bar)).isEqualTo(20);
         assertThat(bar).endsWith(" (3/7) ");
@@ -136,41 +136,41 @@ public class TheShellFitsTextIntoColumnsTest {
 
     @Test
     public void aBarOfNoWidthIsEmpty() {
-        assertThat(ShellWidgets.composeBar("left", "right", 0)).isEmpty();
+        assertThat(ShellColumns.composeBar("left", "right", 0)).isEmpty();
     }
 
     @Test
     public void paddingFillsTheWidthAndNeverExceedsIt() {
-        assertThat(ShellWidgets.padRightTo("ab", 5)).isEqualTo("ab   ");
-        assertThat(ShellWidgets.padRightTo("abcdef", 3))
+        assertThat(ShellColumns.padRightTo("ab", 5)).isEqualTo("ab   ");
+        assertThat(ShellColumns.padRightTo("abcdef", 3))
                 .as("a styled run that is already too long is not made longer")
                 .isEqualTo("abcdef");
-        assertThat(ShellWidgets.padRightTo("ab", 0)).isEmpty();
+        assertThat(ShellColumns.padRightTo("ab", 0)).isEmpty();
     }
 
     @Test
     public void paddingCountsTheColumnsTheTextAlreadyFills() {
         // Three ideographs already fill six of the ten columns; padding for three left the styled
         // run three columns longer than the rectangle it was drawn into.
-        assertThat(CharWidth.of(ShellWidgets.padRightTo(WIDE.repeat(3), 10))).isEqualTo(10);
+        assertThat(CharWidth.of(ShellColumns.padRightTo(WIDE.repeat(3), 10))).isEqualTo(10);
     }
 
     // ------------------------------------------------------------------ eliding
 
     @Test
     public void aShortActivityIsLeftAlone() {
-        assertThat(ShellWidgets.elide("reading pom.xml", 40, ELLIPSIS)).isEqualTo("reading pom.xml");
+        assertThat(ShellLabels.elide("reading pom.xml", 40, ELLIPSIS)).isEqualTo("reading pom.xml");
     }
 
     @Test
     public void aNewlineIsFlattenedBeforeAnythingIsMeasured() {
-        assertThat(ShellWidgets.elide("  reading\npom.xml  ", 40, ELLIPSIS))
+        assertThat(ShellLabels.elide("  reading\npom.xml  ", 40, ELLIPSIS))
                 .isEqualTo("reading pom.xml");
     }
 
     @Test
     public void aPathIsFoldedToItsBasenameFirst() {
-        String folded = ShellWidgets.elide("reading src/main/java/com/Foo.java", 20, ELLIPSIS);
+        String folded = ShellLabels.elide("reading src/main/java/com/Foo.java", 20, ELLIPSIS);
 
         assertThat(folded).isEqualTo("reading " + ELLIPSIS + "/Foo.java");
         assertThat(folded.length()).isLessThanOrEqualTo(20);
@@ -178,7 +178,7 @@ public class TheShellFitsTextIntoColumnsTest {
 
     @Test
     public void aBasenameStillTooLongKeepsItsEnd() {
-        String elided = ShellWidgets.elide("src/main/AVeryLongFileNameIndeed.java", 12, ELLIPSIS);
+        String elided = ShellLabels.elide("src/main/AVeryLongFileNameIndeed.java", 12, ELLIPSIS);
 
         assertThat(elided).startsWith(ELLIPSIS).endsWith(".java");
         assertThat(elided.length()).isLessThanOrEqualTo(12);
@@ -186,7 +186,7 @@ public class TheShellFitsTextIntoColumnsTest {
 
     @Test
     public void aSentenceWithNoPathIsCutAtAWordWhereItCan() {
-        String elided = ShellWidgets.elide("thinking about what to do next", 20, ELLIPSIS);
+        String elided = ShellLabels.elide("thinking about what to do next", 20, ELLIPSIS);
 
         assertThat(elided).endsWith(ELLIPSIS);
         assertThat(elided.length()).isLessThanOrEqualTo(20);
@@ -194,27 +194,27 @@ public class TheShellFitsTextIntoColumnsTest {
 
     @Test
     public void thereIsNothingToSayInNoColumns() {
-        assertThat(ShellWidgets.elide("anything", 0, ELLIPSIS)).isEmpty();
-        assertThat(ShellWidgets.elide(null, 20, ELLIPSIS)).isEmpty();
-        assertThat(ShellWidgets.elide("   ", 20, ELLIPSIS)).isEmpty();
+        assertThat(ShellLabels.elide("anything", 0, ELLIPSIS)).isEmpty();
+        assertThat(ShellLabels.elide(null, 20, ELLIPSIS)).isEmpty();
+        assertThat(ShellLabels.elide("   ", 20, ELLIPSIS)).isEmpty();
     }
 
     @Test
     public void aWidthShorterThanTheEllipsisIsAnsweredWithWhatFits() {
-        assertThat(ShellWidgets.elide("something long here", 1, ELLIPSIS)).hasSize(1);
+        assertThat(ShellLabels.elide("something long here", 1, ELLIPSIS)).hasSize(1);
     }
 
     @Test
     public void aWideActivityIsCutWhereItsColumnsRunOut() {
         // Twenty ideographs are twenty characters and forty columns, so measured by characters the
         // activity looked as though it already fitted and was handed back whole.
-        assertThat(CharWidth.of(ShellWidgets.elide(WIDE.repeat(20), 20, ELLIPSIS)))
+        assertThat(CharWidth.of(ShellLabels.elide(WIDE.repeat(20), 20, ELLIPSIS)))
                 .isLessThanOrEqualTo(20);
     }
 
     @Test
     public void anElidedActivityIsNeverCutThroughACharacter() {
-        String elided = ShellWidgets.elide(EMOJI.repeat(20), 16, ELLIPSIS);
+        String elided = ShellLabels.elide(EMOJI.repeat(20), 16, ELLIPSIS);
 
         assertThat(isSplit(elided)).as("<%s> is whole", elided).isFalse();
         assertThat(CharWidth.of(elided)).isLessThanOrEqualTo(16);
@@ -224,18 +224,18 @@ public class TheShellFitsTextIntoColumnsTest {
 
     @Test
     public void aPathUnderHomeIsWrittenWithATilde() {
-        assertThat(ShellWidgets.shortPath("/home/me/work/project", "/home/me", 40))
+        assertThat(ShellLabels.shortPath("/home/me/work/project", "/home/me", 40))
                 .isEqualTo("~/work/project");
     }
 
     @Test
     public void aPathElsewhereIsLeftAsItIs() {
-        assertThat(ShellWidgets.shortPath("/opt/project", "/home/me", 40)).isEqualTo("/opt/project");
+        assertThat(ShellLabels.shortPath("/opt/project", "/home/me", 40)).isEqualTo("/opt/project");
     }
 
     @Test
     public void aPathTooLongLosesItsFrontAndKeepsItsTail() {
-        String shortened = ShellWidgets.shortPath("/a/very/deep/tree/of/directories/project",
+        String shortened = ShellLabels.shortPath("/a/very/deep/tree/of/directories/project",
                                                   "/home/me", 15);
 
         assertThat(shortened).hasSize(15).startsWith(ELLIPSIS).endsWith("project");
@@ -243,14 +243,14 @@ public class TheShellFitsTextIntoColumnsTest {
 
     @Test
     public void thereIsNoPathToShorten() {
-        assertThat(ShellWidgets.shortPath(null, "/home/me", 20)).isEmpty();
-        assertThat(ShellWidgets.shortPath("", "/home/me", 20)).isEmpty();
+        assertThat(ShellLabels.shortPath(null, "/home/me", 20)).isEmpty();
+        assertThat(ShellLabels.shortPath("", "/home/me", 20)).isEmpty();
     }
 
     @Test
     public void aMissingHomeChangesNothing() {
-        assertThat(ShellWidgets.shortPath("/opt/project", null, 40)).isEqualTo("/opt/project");
-        assertThat(ShellWidgets.shortPath("/opt/project", "", 40)).isEqualTo("/opt/project");
+        assertThat(ShellLabels.shortPath("/opt/project", null, 40)).isEqualTo("/opt/project");
+        assertThat(ShellLabels.shortPath("/opt/project", "", 40)).isEqualTo("/opt/project");
     }
 
     // ------------------------------------------------------------------ the values that may be absent
@@ -262,8 +262,8 @@ public class TheShellFitsTextIntoColumnsTest {
 
     @Test
     public void textThatWasNeverSetIsStillMeasurable() {
-        assertThat(ShellWidgets.nz(null)).isEmpty();
-        assertThat(ShellWidgets.nz("here")).isEqualTo("here");
+        assertThat(ShellColumns.nz(null)).isEmpty();
+        assertThat(ShellColumns.nz("here")).isEqualTo("here");
     }
 
     /** Whether the text ends or begins in half of a surrogate pair, which is half of a character. */

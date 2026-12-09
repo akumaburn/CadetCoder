@@ -7,21 +7,26 @@ package com.eonmux.cadetcoder.net;
  *
  * <h2>Why 401 and 403 do not say the same thing</h2>
  *
- * <p>Both were reported as "authentication failed -- check your API key". For a 401 that is the
+ * <p>Both could be reported as "authentication failed -- check your API key". For a 401 that is the
  * advice. For a 403 it is wrong in the way that costs the most time: the key authenticated, and the
  * account behind it is not permitted this particular request. A user sent to re-paste a working key
  * finds the same failure waiting, with nothing learned. Gateways that resell several vendors on one
  * subscription make this the ordinary case rather than a rare one -- picking a model above the
  * plan's tier is a 403 with a perfectly good key.</p>
  */
-public class LLMAuthException extends LLMException {
+public final class LLMAuthException extends LLMException {
 
     private static final long serialVersionUID = 1L;
 
-    public LLMAuthException(String provider, String model, String endpoint, int statusCode, String bodyExcerpt) {
+    /**
+     * @param exchange the refused exchange, carrying its 401 or 403 and an already truncated and
+     *                 redacted excerpt of the response
+     */
+    public LLMAuthException(ProviderExchange exchange) {
         super(Kind.AUTH,
-              withExcerpt(buildMessage(provider, model, statusCode), bodyExcerpt),
-              provider, model, endpoint, statusCode, bodyExcerpt, null, null);
+              withExcerpt(buildMessage(exchange.provider(), exchange.model(), exchange.statusCode()),
+                          exchange.bodyExcerpt()),
+              exchange, null);
     }
 
     /** Missing/unusable local credentials — no request was ever sent, hence no status. */
@@ -31,7 +36,7 @@ public class LLMAuthException extends LLMException {
                       + (detail != null && !detail.isBlank() ? ": " + detail : "")
                       + ". Check your API key for provider '" + providerLabel(provider)
                       + "' (run `cadet login` or `cadet config`).",
-              provider, model, endpoint, 0, null, null, null);
+              ProviderExchange.to(provider, model, endpoint), null);
     }
 
     private static String buildMessage(String provider, String model, int statusCode) {

@@ -1,40 +1,57 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
-import com.eonmux.cadetcoder.OutputFormatter;
-import com.eonmux.cadetcoder.session.SessionManager;
 import com.eonmux.cadetcoder.session.SessionState;
+import com.eonmux.cadetcoder.session.SessionStore;
+import com.eonmux.cadetcoder.ui.CommandUsage;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.ui.OutputRouter;
 import com.eonmux.cadetcoder.ui.UnifiedOutput;
 
+import java.time.Clock;
 import java.time.Instant;
-import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.Objects;
+import java.util.function.Supplier;
 
 /**
  * Shows, switches and starts sessions.
  *
  * <h2>Why this exists</h2>
  *
- * <p>Everything behind it was already built and none of it was reachable. Sessions are archived on
- * every save, kept fifty deep, pruned oldest-first, and can be reopened by identifier — but nothing
- * ever listed them, so {@code --resume &lt;id&gt;} asked for an identifier the user had no way to
- * learn, and {@code --continue} was the only door into an archive it could only ever open one file
- * of.</p>
+ * <p>Sessions are archived on every save, kept fifty deep, pruned oldest-first, and can be reopened
+ * by identifier — but without a listing, {@code --resume &lt;id&gt;} asks for an identifier the
+ * user has no way to learn, and {@code --continue} is the only door into an archive it can only
+ * ever open one file of.</p>
  *
- * <p>And there was no way to finish a session. Every run continues whatever is in
+ * <p>A session also needs a way to be finished. Every run continues whatever is in
  * {@code session.json} from the directory it was started in, which is right for a tool used mostly
  * one command at a time and means a conversation accumulates for as long as the install does. A
  * resumed run spends a quarter of its context window on that history, so with no way to draw a
  * line, that quarter eventually goes on work from weeks ago.</p>
+ *
+ * <p>Holds no state of its own, so one instance serves every thread; the sessions are kept by
+ * {@link SessionStore}.</p>
  */
 @picocli.CommandLine.Command(name = "session",
         description = "Show, list, switch or start sessions")
-public class SessionCommand implements CommandRegistry.Command {
+public final class SessionCommand implements CommandRegistry.Command {
 
-    private static final DateTimeFormatter WHEN =
-            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.systemDefault());
+    /** The run's sessions: the current one, and those saved before it. */
+    private final Supplier<SessionStore> sessions;
+
+    /** How a session's times are written, in the zone of the clock this was given. */
+    private final DateTimeFormatter when;
+
+    /**
+     * @param sessions the run's sessions: the current one, and those saved before it
+     * @param clock    the zone a session's times are written in
+     */
+    public SessionCommand(Supplier<SessionStore> sessions, Clock clock) {
+        this.sessions = Objects.requireNonNull(sessions, "sessions");
+        this.when     = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+                                         .withZone(Objects.requireNonNull(clock, "clock").getZone());
+    }
 
     @Override
     public int execute(String[] args) {
@@ -59,17 +76,17 @@ public class SessionCommand implements CommandRegistry.Command {
     }
 
     private int showStatus() {
-        SessionManager sessions = SessionManager.getInstance();
-        SessionState   state    = sessions.getSessionState();
+        SessionStore store = sessions.get();
+        SessionState state = store.getSessionState();
 
         OutputFormatter.printHeader("Current Session");
         UnifiedOutput.println("  Id           " + state.getSessionId());
         UnifiedOutput.println("  Started      " + when(state.getCreatedAt()));
         UnifiedOutput.println("  Directory    " + (state.getProject() == null ? "unknown" : state.getProject()));
-        UnifiedOutput.println("  Turns        " + sessions.getConversationHistory().size());
-        UnifiedOutput.println("  Scrollback   " + sessions.getTranscript().size() + " saved region(s)");
-        UnifiedOutput.println("  Todo items   " + sessions.getTodoList().size());
-        UnifiedOutput.println("  Resumed      " + (sessions.isResumed() ? "yes" : "no"));
+        UnifiedOutput.println("  Turns        " + store.getConversationHistory().size());
+        UnifiedOutput.println("  Scrollback   " + store.getTranscript().size() + " saved region(s)");
+        UnifiedOutput.println("  Todo items   " + store.getTodoList().size());
+        UnifiedOutput.println("  Resumed      " + (store.isResumed() ? "yes" : "no"));
         UnifiedOutput.println("");
         OutputFormatter.printInfo("'" + CommandUsage.prefix() + "session list' shows earlier "
                 + "sessions; '" + CommandUsage.prefix() + "session new' starts a fresh one.");
@@ -104,14 +121,14 @@ public class SessionCommand implements CommandRegistry.Command {
             return 1;
         }
 
-        SessionManager     sessions = SessionManager.getInstance();
-        List<SessionState> recent   = sessions.listRecentSessions(limit);
+        SessionStore       store  = sessions.get();
+        List<SessionState> recent = store.listRecentSessions(limit);
         if (recent.isEmpty()) {
             OutputFormatter.printInfo("No sessions have been archived yet.");
             return 0;
         }
 
-        String current = sessions.getCurrentSessionId();
+        String current = store.getCurrentSessionId();
         OutputFormatter.printHeader(limit == Integer.MAX_VALUE ? "Sessions" : "Recent Sessions");
         for (SessionState state : recent) {
             String mark = state.getSessionId().equals(current) ? "*" : " ";
@@ -134,9 +151,9 @@ public class SessionCommand implements CommandRegistry.Command {
             return 1;
         }
 
-        SessionManager sessions = SessionManager.getInstance();
-        String         previous = sessions.getCurrentSessionId();
-        String         started  = sessions.startNewSession();
+        SessionStore store    = sessions.get();
+        String       previous = store.getCurrentSessionId();
+        String       started  = store.startNewSession();
 
         // The console holds the previous session's scrollback; see InteractiveShell#reloadSession.
         boolean bannerRedrawn = OutputRouter.getInstance().requestSessionReload();
@@ -163,7 +180,7 @@ public class SessionCommand implements CommandRegistry.Command {
             return 1;
         }
 
-        if (!SessionManager.getInstance().loadSessionById(args[1].trim())) {
+        if (!sessions.get().loadSessionById(args[1].trim())) {
             return 1;
         }
         OutputRouter.getInstance().requestSessionReload();
@@ -190,10 +207,9 @@ public class SessionCommand implements CommandRegistry.Command {
         return "(nothing said)";
     }
 
-    private static String when(long epochMillis) {
-        return epochMillis <= 0 ? "unknown" : WHEN.format(Instant.ofEpochMilli(epochMillis));
+    private String when(long epochMillis) {
+        return epochMillis <= 0 ? "unknown" : when.format(Instant.ofEpochMilli(epochMillis));
     }
-
 
     @Override
     public String getUsage() {

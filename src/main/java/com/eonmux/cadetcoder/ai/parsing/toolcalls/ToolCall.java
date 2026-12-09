@@ -13,9 +13,9 @@ import java.util.Map;
  * <p>The system prompt asks for an {@code ACTION_START}/{@code ACTION_END} block, and most of the
  * time that is what arrives. A model that was trained to call tools through a notation of its own
  * reaches for that notation instead, most often on the first turn of a session and after a long
- * transcript. Nothing read those notations, so the turn was refused as a format error, re-prompted
- * twice, and the run ended -- over a reply that said exactly which command to run with which
- * arguments, in a form its own vendor documents.</p>
+ * transcript. Left unread, such a turn is refused as a format error, re-prompted twice, and the run
+ * ends -- over a reply that says exactly which command to run with which arguments, in a form its
+ * own vendor documents.</p>
  *
  * <p>Every notation reduces to the same three facts: which tool, which named arguments, and which
  * notation it was written in. A reader per notation produces this record, and one parsing strategy

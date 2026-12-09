@@ -24,8 +24,8 @@ class ShellChromeTest {
         @Test
         @DisplayName("Plain text puts the caret one column per character")
         void narrowCharactersAdvanceOneColumnEach() {
-            assertThat(ShellWidgets.cursorColumn("hello", 5, 10, 40)).isEqualTo(15);
-            assertThat(ShellWidgets.cursorColumn("hello", 0, 10, 40)).isEqualTo(10);
+            assertThat(ShellColumns.cursorColumn("hello", 5, 10, 40)).isEqualTo(15);
+            assertThat(ShellColumns.cursorColumn("hello", 0, 10, 40)).isEqualTo(10);
         }
 
         @Test
@@ -34,7 +34,7 @@ class ShellChromeTest {
             // The caret index and the column are the same number only for text made entirely of
             // one-column characters. Taking the index as a column left the caret sitting inside the
             // text rather than after it -- and drew the ghost completion there too.
-            assertThat(ShellWidgets.cursorColumn("世界", 2, 0, 40))
+            assertThat(ShellColumns.cursorColumn("世界", 2, 0, 40))
                     .as("two characters, four columns")
                     .isEqualTo(4);
         }
@@ -43,7 +43,7 @@ class ShellChromeTest {
         @DisplayName("A character outside the basic plane is one caret step per code unit")
         void astralCharactersAreMeasuredByWidthNotByCodeUnits() {
             String emoji = "🚀"; // U+1F680, two code units
-            assertThat(ShellWidgets.cursorColumn(emoji, emoji.length(), 0, 40))
+            assertThat(ShellColumns.cursorColumn(emoji, emoji.length(), 0, 40))
                     .isLessThanOrEqualTo(2);
         }
 
@@ -51,7 +51,7 @@ class ShellChromeTest {
         @DisplayName("Once the text outgrows the field the caret pins to its last column")
         void theFieldScrollsRatherThanRunningPastItsEdge() {
             String typed = "x".repeat(50);
-            assertThat(ShellWidgets.cursorColumn(typed, 50, 3, 10))
+            assertThat(ShellColumns.cursorColumn(typed, 50, 3, 10))
                     .as("the field scrolls to keep the caret visible")
                     .isEqualTo(3 + 9);
         }
@@ -59,10 +59,10 @@ class ShellChromeTest {
         @Test
         @DisplayName("Degenerate input does not throw")
         void outOfRangeInputIsClamped() {
-            assertThat(ShellWidgets.cursorColumn(null, 4, 7, 10)).isEqualTo(7);
-            assertThat(ShellWidgets.cursorColumn("ab", 99, 0, 10)).isEqualTo(2);
-            assertThat(ShellWidgets.cursorColumn("ab", -3, 0, 10)).isEqualTo(0);
-            assertThat(ShellWidgets.cursorColumn("ab", 1, 5, 0)).isEqualTo(5);
+            assertThat(ShellColumns.cursorColumn(null, 4, 7, 10)).isEqualTo(7);
+            assertThat(ShellColumns.cursorColumn("ab", 99, 0, 10)).isEqualTo(2);
+            assertThat(ShellColumns.cursorColumn("ab", -3, 0, 10)).isEqualTo(0);
+            assertThat(ShellColumns.cursorColumn("ab", 1, 5, 0)).isEqualTo(5);
         }
     }
 
@@ -130,13 +130,13 @@ class ShellChromeTest {
         private static final String SEP = "  ·  ";
 
         private String fit(int width) {
-            return ShellHeaderBar.fitContext("", "anthropic/claude-opus-4", "master",
-                                               "1.2k in/s  340 out/s", SEP, width, text -> "cut");
+            return new ShellHeaderContext("", "anthropic/claude-opus-4", "master",
+                                               "1.2k in/s  340 out/s").fit(SEP, width, text -> "cut");
         }
 
         private String fitWithModes(int width) {
-            return ShellHeaderBar.fitContext("uber  2 timers", "anthropic/claude-opus-4", "master",
-                                               "1.2k in/s  340 out/s", SEP, width, text -> "cut");
+            return new ShellHeaderContext("uber  2 timers", "anthropic/claude-opus-4", "master",
+                                               "1.2k in/s  340 out/s").fit(SEP, width, text -> "cut");
         }
 
         @Test
@@ -167,9 +167,9 @@ class ShellChromeTest {
         @Test
         @DisplayName("Absent pieces leave no separator behind")
         void emptyPiecesDoNotProduceStraySeparators() {
-            assertThat(ShellHeaderBar.fitContext("", "openai/gpt", "", "", SEP, 80, t -> t))
+            assertThat(new ShellHeaderContext("", "openai/gpt", "", "").fit(SEP, 80, t -> t))
                     .isEqualTo("openai/gpt");
-            assertThat(ShellHeaderBar.fitContext("", "openai/gpt", "", "9 out/s", SEP, 80, t -> t))
+            assertThat(new ShellHeaderContext("", "openai/gpt", "", "9 out/s").fit(SEP, 80, t -> t))
                     .isEqualTo("openai/gpt" + SEP + "9 out/s");
         }
 
@@ -204,9 +204,9 @@ class ShellChromeTest {
         @Test
         @DisplayName("Home is abbreviated and the TAIL is what survives a squeeze")
         void theEndOfAPathIsWhatIdentifiesIt() {
-            assertThat(ShellWidgets.shortPath("/home/dev/work/proj", "/home/dev", 40))
+            assertThat(ShellLabels.shortPath("/home/dev/work/proj", "/home/dev", 40))
                     .isEqualTo("~/work/proj");
-            assertThat(ShellWidgets.shortPath("/home/dev/work/proj", "/home/dev", 8))
+            assertThat(ShellLabels.shortPath("/home/dev/work/proj", "/home/dev", 8))
                     .endsWith("k/proj");
         }
     }

@@ -1,5 +1,8 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.jobs.JobRegistry;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -38,18 +41,21 @@ class ModelDrivenQuitTest {
      * The files that dispatch a command a PERSON asked for.
      *
      * <p>Everything else under {@code src/main} that reaches a command registry is running a
-     * model's action and has to say so. Naming the three that are not is shorter than naming the
+     * model's action and has to say so. Naming the ones that are not is shorter than naming the
      * ones that are, and it does not go stale silently: a new model dispatch site anywhere fails
      * {@link #everyCommandAModelRunsIsDispatchedAsTheModelsDoing} until it is wrapped.</p>
      */
     private static final Set<String> PERSON_DRIVEN =
-            Set.of("Main.java", "InteractiveShell.java", "PlanModeCommand.java");
+            Set.of("InvocationRun.java", "ScriptRun.java", "InteractiveShell.java", "PlanModeCommand.java");
 
     /** How a dispatch says the command is a model's doing. */
     private static final String MARKED = "ModelDispatch.run(";
 
     /** How any code reaches a command registry. */
     private static final String DISPATCH = ".executeCommand(";
+
+    /** Asked to quit with no job running, so leaving has nothing to stop. */
+    private final QuitCommand quit = new QuitCommand(new JobRegistry(ManualTicker.standing()));
 
     private String previousInteractive;
 
@@ -73,7 +79,7 @@ class ModelDrivenQuitTest {
     @Test
     @DisplayName("Quit dispatched by the model returns the sentinel instead of ending the process")
     void modelDrivenQuitDoesNotEndTheSession() {
-        int code = ModelDispatch.run("quit", () -> new QuitCommand().execute(new String[0]));
+        int code = ModelDispatch.run("quit", () -> quit.execute(new String[0]));
 
         assertThat(code)
                 .as("the caller decides what the model wanting to stop means")
@@ -128,7 +134,7 @@ class ModelDrivenQuitTest {
     void theNonInteractiveContractIsUnchanged() {
         System.setProperty("cadet.interactive", "false");
 
-        assertThat(new QuitCommand().execute(new String[0])).isEqualTo(QuitCommand.EXIT_REQUESTED);
+        assertThat(quit.execute(new String[0])).isEqualTo(QuitCommand.EXIT_REQUESTED);
     }
 
     @Test

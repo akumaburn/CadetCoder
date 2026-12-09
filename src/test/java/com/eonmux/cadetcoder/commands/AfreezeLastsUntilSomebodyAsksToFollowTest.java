@@ -1,5 +1,9 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.agents.WorkerRegistry;
+import com.eonmux.cadetcoder.jobs.JobRegistry;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -16,7 +20,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class AfreezeLastsUntilSomebodyAsksToFollowTest {
 
     private static ShellConsoleView following() {
-        ShellConsoleView view = new ShellConsoleView();
+        ShellConsoleView view =
+                new ShellConsoleView(new BackgroundPanes(new WorkerRegistry(), new JobRegistry(ManualTicker.standing())));
         view.followTail();
         view.resolveScroll(100, 10);
         return view;

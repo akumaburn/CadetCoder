@@ -1,10 +1,10 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.ai.PromptData;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.config.CompactionConfig;
 import com.eonmux.cadetcoder.test.StubbedProvider;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -31,18 +31,17 @@ public class AlongRunKeepsItsTaskThroughEveryFoldTest {
     private static final String INTERRUPTED = "System: The user interrupted an earlier run here.";
     private static final int    STEPS       = 14;
 
-    private Configuration.CompactionConfig settings;
-    private int                            originalContextTokens;
-    private int                            originalKeepHead;
-    private int                            originalKeepTail;
+    private StubbedProvider model;
+    private TestServices    services;
 
     @Before
     public void aSmallWindow() {
-        settings              = ConfigManager.getInstance().getConfig().getCompaction();
-        originalKeepHead      = settings.getKeepHeadEntries();
-        originalKeepTail      = settings.getKeepTailEntries();
-        originalContextTokens = ConfigManager.getInstance().getConfig().getAi().getContextTokens();
-        ConfigManager.getInstance().getConfig().getAi().setContextTokens(8192);
+        AtomicInteger reply = new AtomicInteger();
+        model    = StubbedProvider.answeringWith(
+                prompt -> "Working on it, reply " + reply.incrementAndGet() + ".");
+        services = TestServices.answeredBy(model);
+        CompactionConfig settings = services.settings().getCompaction();
+        services.settings().getAi().setContextTokens(8192);
         settings.setKeepHeadEntries(6);
         settings.setKeepTailEntries(9);
         System.setProperty("cadet.interactive", "false");
@@ -50,9 +49,6 @@ public class AlongRunKeepsItsTaskThroughEveryFoldTest {
 
     @After
     public void restore() {
-        settings.setKeepHeadEntries(originalKeepHead);
-        settings.setKeepTailEntries(originalKeepTail);
-        ConfigManager.getInstance().getConfig().getAi().setContextTokens(originalContextTokens);
         System.clearProperty("cadet.interactive");
     }
 
@@ -70,17 +66,14 @@ public class AlongRunKeepsItsTaskThroughEveryFoldTest {
                    if (at >= STEPS) {
                        return IterativeCommand.StepResult.success("done", new HashMap<>());
                    }
-                   return new IterativeCommand.StepResult(
-                           false, "output of step " + at + " " + "x".repeat(3_000),
+                   return IterativeCommand.StepResult.continuing("output of step " + at + " " + "x".repeat(3_000),
                            new HashMap<>(), "Carry on with step " + (at + 1) + ".")
                            .addressedToModel();
                });
 
-        AtomicInteger     reply = new AtomicInteger();
         TestOutputCapture quiet = new TestOutputCapture();
-        try (StubbedProvider model = StubbedProvider.answeringWith(
-                prompt -> "Working on it, reply " + reply.incrementAndGet() + ".")) {
-            new IterativeExecutor().execute(command, args);
+        try {
+            new IterativeExecutor(services.conversation()).execute(command, args);
             quiet.restore();
 
             List<String> folded = new ArrayList<>();

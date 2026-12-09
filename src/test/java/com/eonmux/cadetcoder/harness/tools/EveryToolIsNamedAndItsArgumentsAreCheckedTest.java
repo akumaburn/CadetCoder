@@ -120,9 +120,9 @@ public class EveryToolIsNamedAndItsArgumentsAreCheckedTest {
 
     @Test
     public void aFlagWrittenAsTextIsStillAFlag() {
-        assertThat(args("ledger_tail", "with_obs", "true").flag("with_obs", false)).isTrue();
-        assertThat(args("ledger_tail", "with_obs", "false").flag("with_obs", true)).isFalse();
-        assertThatThrownBy(() -> args("ledger_tail", "with_obs", "maybe").flag("with_obs", false))
+        assertThat(args("ledger_tail", "with_obs", "true").flag("with_obs")).isTrue();
+        assertThat(args("ledger_tail", "with_obs", "false").flag("with_obs")).isFalse();
+        assertThatThrownBy(() -> args("ledger_tail", "with_obs", "maybe").flag("with_obs"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("with_obs has to be true or false");
     }
@@ -130,7 +130,7 @@ public class EveryToolIsNamedAndItsArgumentsAreCheckedTest {
     @Test
     public void anArgumentNobodyGaveFallsBackToWhatTheToolChose() {
         assertThat(args("ledger_tail").integer("n", 10)).isEqualTo(10);
-        assertThat(args("ledger_tail").flag("with_obs", false)).isFalse();
+        assertThat(args("ledger_tail").flag("with_obs")).isFalse();
         assertThat(args("commit").text("note", "")).isEmpty();
         assertThat(args("commit").values("actions", List.of())).isEmpty();
     }

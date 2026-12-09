@@ -1,7 +1,5 @@
 package com.eonmux.cadetcoder.harness.model.lang;
 
-import java.util.ArrayList;
-import java.util.List;
 
 /**
  * The model language as the author of a model is told it.
@@ -54,69 +52,81 @@ public final class LanguageGuide {
     /** How wide a folded line of the library may run. */
     private static final int LINE_WIDTH = 72;
 
+    /** The language itself, up to the heading of the library it carries. */
+    private static final String SYNTAX = """
+            THE MODEL LANGUAGE
+              A model is a program. It is not Python, JavaScript or any other language you
+              know; it is the small language described here, and nothing outside this
+              description exists. There is no import, no class, no file, no clock and no
+              random number: a model is a pure function of what it is given.
+
+              Declarations
+                fn name(a, b) { ... }      a function; the contract says which are needed
+                hidden a, b;               state fields parse() cannot recover from an
+                                           observation; their values are carried forward when
+                                           the harness re-grounds on what really happened
+
+              Statements
+                let x = expression;        a new name; only a let or a parameter is assignable
+                x = expression;            also x.field = ... and x[i] = ...
+                return expression;
+                if (c) { ... } else { ... }
+                while (c) { ... }          break and continue work as you expect
+                for (x in list) { ... }    over a list; for an object, for (k in keys(o))
+
+              Expressions
+                numbers, "strings", true, false, null
+                [1, 2, 3]                  a list
+                {"a": 1, b: 2}             an object; a key may be written as a bare name
+                x.field  x["field"]  x[0]  reading; reading what is not there is an error, so
+                                           use has(x, "f") or get(x, "f", fallback) instead
+                + - * / %                  arithmetic; + joins when either side is text
+                == !=                      by value, all the way down
+                < <= > >=                  numbers, or text in dictionary order
+                && || !                    empty is false: null, zero, no text, no list, no
+                                           object; && and || answer with one of their sides
+                c ? a : b                  a choice
+                fn(x) { return x + 1; }    a function with no name, for expect().where
+                // a line comment          /* and a block one */
+
+              The library
+            """;
+
+    /** What follows the library, up to the list of beliefs. */
+    private static final String BELIEFS = """
+                A name carries how many arguments it takes: /2 exactly two, /1..2 either,
+                /1+ at least one.
+                error("why") stops the model with a message you will be shown.
+
+              Saying what you are unsure of
+                predict() may answer with an exact observation, or with beliefs about one when
+                an exact answer is more than you know. Beliefs chain off expect() and each
+                names a dotted path into the observation, such as "hud.score" or "grid.3.4":
+
+                  return expect().eq("pos", state.pos).ge("hp", 1, "still alive");
+
+                eq, ne, gt, ge, lt, le, contains and matches take a path and a value;
+                present and absent take a path alone; where takes a name and a function of
+                the whole observation, as in .where("even", fn(o) { return o.n % 2 == 0; }).
+                Each of the others may take one more argument naming the belief, to be told
+                when it fails. The beliefs are:
+            """;
+
+    /** What closes the guide. */
+    private static final String CLOSING =
+            "    Only what you name is checked -- which is what makes a partial prediction\n"
+            + "    honest rather than a hedge.";
+
     private LanguageGuide() {
     }
 
     /** The whole language, as it goes into a prompt. */
     public static String render() {
-        List<String> lines = new ArrayList<>();
-        lines.add("THE MODEL LANGUAGE");
-        lines.add("  A model is a program. It is not Python, JavaScript or any other language you");
-        lines.add("  know; it is the small language described here, and nothing outside this");
-        lines.add("  description exists. There is no import, no class, no file, no clock and no");
-        lines.add("  random number: a model is a pure function of what it is given.");
-        lines.add("");
-        lines.add("  Declarations");
-        lines.add("    fn name(a, b) { ... }      a function; the contract says which are needed");
-        lines.add("    hidden a, b;               state fields parse() cannot recover from an");
-        lines.add("                               observation; their values are carried forward when");
-        lines.add("                               the harness re-grounds on what really happened");
-        lines.add("");
-        lines.add("  Statements");
-        lines.add("    let x = expression;        a new name; only a let or a parameter is assignable");
-        lines.add("    x = expression;            also x.field = ... and x[i] = ...");
-        lines.add("    return expression;");
-        lines.add("    if (c) { ... } else { ... }");
-        lines.add("    while (c) { ... }          break and continue work as you expect");
-        lines.add("    for (x in list) { ... }    over a list; for an object, for (k in keys(o))");
-        lines.add("");
-        lines.add("  Expressions");
-        lines.add("    numbers, \"strings\", true, false, null");
-        lines.add("    [1, 2, 3]                  a list");
-        lines.add("    {\"a\": 1, b: 2}             an object; a key may be written as a bare name");
-        lines.add("    x.field  x[\"field\"]  x[0]  reading; reading what is not there is an error, so");
-        lines.add("                               use has(x, \"f\") or get(x, \"f\", fallback) instead");
-        lines.add("    + - * / %                  arithmetic; + joins when either side is text");
-        lines.add("    == !=                      by value, all the way down");
-        lines.add("    < <= > >=                  numbers, or text in dictionary order");
-        lines.add("    && || !                    empty is false: null, zero, no text, no list, no");
-        lines.add("                               object; && and || answer with one of their sides");
-        lines.add("    c ? a : b                  a choice");
-        lines.add("    fn(x) { return x + 1; }    a function with no name, for expect().where");
-        lines.add("    // a line comment          /* and a block one */");
-        lines.add("");
-        lines.add("  The library");
-        lines.add("    " + wrapped(Builtins.render(), "    "));
-        lines.add("    A name carries how many arguments it takes: /2 exactly two, /1..2 either,");
-        lines.add("    /1+ at least one.");
-        lines.add("    error(\"why\") stops the model with a message you will be shown.");
-        lines.add("");
-        lines.add("  Saying what you are unsure of");
-        lines.add("    predict() may answer with an exact observation, or with beliefs about one when");
-        lines.add("    an exact answer is more than you know. Beliefs chain off expect() and each");
-        lines.add("    names a dotted path into the observation, such as \"hud.score\" or \"grid.3.4\":");
-        lines.add("");
-        lines.add("      return expect().eq(\"pos\", state.pos).ge(\"hp\", 1, \"still alive\");");
-        lines.add("");
-        lines.add("    eq, ne, gt, ge, lt, le, contains and matches take a path and a value;");
-        lines.add("    present and absent take a path alone; where takes a name and a function of");
-        lines.add("    the whole observation, as in .where(\"even\", fn(o) { return o.n % 2 == 0; }).");
-        lines.add("    Each of the others may take one more argument naming the belief, to be told");
-        lines.add("    when it fails. The beliefs are:");
-        lines.add("      " + wrapped(String.join(", ", ExpectMethods.names()), "      "));
-        lines.add("    Only what you name is checked -- which is what makes a partial prediction");
-        lines.add("    honest rather than a hedge.");
-        return String.join("\n", lines);
+        return SYNTAX
+               + "    " + wrapped(Builtins.render(), "    ") + "\n"
+               + BELIEFS
+               + "      " + wrapped(String.join(", ", ExpectMethods.names()), "      ") + "\n"
+               + CLOSING;
     }
 
     /** The library, folded so that no line of the prompt runs off the edge. */

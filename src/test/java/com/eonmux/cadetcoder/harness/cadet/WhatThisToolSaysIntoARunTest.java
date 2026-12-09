@@ -1,17 +1,19 @@
 package com.eonmux.cadetcoder.harness.cadet;
 
+import com.eonmux.cadetcoder.ai.ModelAccess;
 import com.eonmux.cadetcoder.ai.UberMode;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.AiConfig;
+import com.eonmux.cadetcoder.jobs.BackgroundNotices;
+import com.eonmux.cadetcoder.jobs.JobRegistry;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.testing.TestClock;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.timers.AgentTimer;
 import com.eonmux.cadetcoder.timers.TimerRegistry;
 
-import org.junit.After;
-import org.junit.Before;
 import org.junit.Test;
 
 import java.time.Duration;
-import java.time.Instant;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -32,46 +34,42 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class WhatThisToolSaysIntoARunTest {
 
-    private boolean wasOn;
+    private final ModelAccess            model  = TestServices.create().model();
+    private final AiConfig ai     = model.ai();
+    private final TestClock              clock  = TestClock.standing();
+    private final TimerRegistry          timers = new TimerRegistry(clock);
 
-    @Before
-    public void start() {
-        TimerRegistry.clearAll();
-        wasOn = ConfigManager.getInstance().getConfig().getAi().isUberMode();
+    private void uberMode(boolean on) {
+        ai.setUberMode(on);
     }
 
-    @After
-    public void finish() {
-        TimerRegistry.clearAll();
-        ConfigManager.getInstance().getConfig().getAi().setUberMode(wasOn);
-    }
-
-    private static void uberMode(boolean on) {
-        ConfigManager.getInstance().getConfig().getAi().setUberMode(on);
+    private CadetSignals signalsFor(String task) {
+        return new CadetSignals(task, model,
+                                new BackgroundNotices(timers, new JobRegistry(ManualTicker.standing())));
     }
 
     @Test
     public void afiringThatHasComeDueIsWhatIsSaidBetweenRounds() {
-        TimerRegistry.create("check whether the build finished", Duration.ofMinutes(1),
-                             AgentTimer.UNLIMITED, Instant.now().minusSeconds(120));
+        timers.create("check whether the build finished", Duration.ofMinutes(1),
+                      AgentTimer.UNLIMITED, clock.instant().minusSeconds(120));
 
-        assertThat(new CadetSignals("add a retry").beforeRound())
+        assertThat(signalsFor("add a retry").beforeRound())
                 .contains("[timer]")
                 .contains("check whether the build finished");
     }
 
     @Test
     public void nothingIsSaidWhenNothingIsOwed() {
-        assertThat(new CadetSignals("add a retry").beforeRound()).isEmpty();
+        assertThat(signalsFor("add a retry").beforeRound()).isEmpty();
     }
 
     @Test
     public void acompletionIsQuestionedOnlyWhileTheModeIsOn() {
         uberMode(false);
-        assertThat(new CadetSignals("add a retry").questionDone("DONE: finished")).isEmpty();
+        assertThat(signalsFor("add a retry").questionDone("DONE: finished")).isEmpty();
 
         uberMode(true);
-        assertThat(new CadetSignals("add a retry").questionDone("DONE: finished"))
+        assertThat(signalsFor("add a retry").questionDone("DONE: finished"))
                 .contains("add a retry")
                 .contains("DONE: finished")
                 .contains("DONE");
@@ -80,14 +78,14 @@ public class WhatThisToolSaysIntoARunTest {
     @Test
     public void thequestionsBelongToOneRunAndRunOut() {
         uberMode(true);
-        CadetSignals signals = new CadetSignals("add a retry");
+        CadetSignals signals = signalsFor("add a retry");
 
         assertThat(signals.questionDone("DONE: finished")).isNotEmpty();
         assertThat(signals.questionDone("DONE: finished")).isNotEmpty();
         assertThat(signals.questionDone("DONE: finished")).isEmpty();
         assertThat(signals.questionsAsked()).isEqualTo(2);
 
-        assertThat(new CadetSignals("something else").questionDone("DONE: finished"))
+        assertThat(signalsFor("something else").questionDone("DONE: finished"))
                 .as("a second run starts with its own questions, not with what the first left")
                 .isNotEmpty();
     }
@@ -102,11 +100,11 @@ public class WhatThisToolSaysIntoARunTest {
     @Test
     public void thestandingInstructionIsWhatTheModeSaysAndOnlyWhileItIsOn() {
         uberMode(false);
-        assertThat(new CadetSignals("add a retry").standingInstruction()).isEmpty();
+        assertThat(signalsFor("add a retry").standingInstruction()).isEmpty();
 
         uberMode(true);
-        assertThat(new CadetSignals("add a retry").standingInstruction())
+        assertThat(signalsFor("add a retry").standingInstruction())
                 .isNotEmpty()
-                .isEqualTo(UberMode.directive());
+                .isEqualTo(UberMode.directive(ai, model.prompts()));
     }
 }

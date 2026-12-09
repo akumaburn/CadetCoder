@@ -5,7 +5,9 @@ import com.eonmux.cadetcoder.harness.budget.BudgetLimits;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * What one {@code agent} invocation was asked for: its task, its budgets, and whether it may skip
@@ -24,6 +26,8 @@ import java.util.Set;
  * <p>An invocation is parsed where the task is needed and again where the run is configured, so a
  * parser that printed its own complaints would print each of them twice. It collects them in
  * {@link #warnings()} and the invocation shows them once.</p>
+ *
+ * <p>Immutable once parsed, so thread-safe.</p>
  */
 public final class AgentOptions {
 
@@ -37,6 +41,10 @@ public final class AgentOptions {
     private static final Set<String> VALUE_TAKING_FLAGS =
             Set.of("-t", "--timeout", "-m", "--max-steps", "-c", "--check");
 
+    /** The long spelling of each short flag, so each option is read in one place. */
+    private static final Map<String, String> LONG_FORM = Map.of(
+            "-t", "--timeout", "-m", "--max-steps", "-c", "--check", "-v", "--verbose", "-y", "--yes");
+
     /** Seconds are what a person asks for; milliseconds are what a budget is kept in. */
     static final long MILLIS_PER_SECOND = 1000L;
 
@@ -49,17 +57,15 @@ public final class AgentOptions {
     private final String       goalCheck;
     private final List<String> warnings;
 
-    private AgentOptions(String[] task, int timeoutSeconds, int maxSteps, boolean verbose,
-                         boolean preconfirmed, boolean classic, String goalCheck,
-                         List<String> warnings) {
-        this.task           = task;
-        this.timeoutSeconds = timeoutSeconds;
-        this.maxSteps       = maxSteps;
-        this.verbose        = verbose;
-        this.preconfirmed   = preconfirmed;
-        this.classic        = classic;
-        this.goalCheck      = goalCheck;
-        this.warnings       = List.copyOf(warnings);
+    private AgentOptions(Reading read) {
+        this.task           = read.task.toArray(new String[0]);
+        this.timeoutSeconds = read.timeoutSeconds;
+        this.maxSteps       = read.maxSteps;
+        this.verbose        = read.verbose;
+        this.preconfirmed   = read.preconfirmed;
+        this.classic        = read.classic;
+        this.goalCheck      = read.goalCheck;
+        this.warnings       = List.copyOf(read.warnings);
     }
 
     /**
@@ -75,65 +81,73 @@ public final class AgentOptions {
      * @return what the vector asked for
      */
     public static AgentOptions parse(String[] argv) {
-        String[]     normalized = CommandOptions.expandInlineValues(argv, VALUE_TAKING_FLAGS);
-        List<String> task       = new ArrayList<>(normalized.length);
-        List<String> warnings   = new ArrayList<>();
-
-        int     timeoutSeconds = UNLIMITED;
-        int     maxSteps       = UNLIMITED;
-        boolean verbose        = false;
-        boolean preconfirmed   = false;
-        boolean classic        = false;
-        String  goalCheck      = null;
-
-        for (int i = 0; i < normalized.length; i++) {
-            String token = normalized[i];
-            if (token == null) {
-                continue;
-            }
-            switch (token) {
-                case "-t":
-                case "--timeout":
-                    if (i + 1 < normalized.length) {
-                        timeoutSeconds = positiveOr(timeoutSeconds, normalized[++i], token, warnings);
-                    } else {
-                        warnings.add("Option " + token + " requires a value. Ignoring.");
-                    }
-                    break;
-                case "-m":
-                case "--max-steps":
-                    if (i + 1 < normalized.length) {
-                        maxSteps = positiveOr(maxSteps, normalized[++i], token, warnings);
-                    } else {
-                        warnings.add("Option " + token + " requires a value. Ignoring.");
-                    }
-                    break;
-                case "-v":
-                case "--verbose":
-                    verbose = true;
-                    break;
-                case "-y":
-                case "--yes":
-                    preconfirmed = true;
-                    break;
-                case "-c":
-                case "--check":
-                    if (i + 1 < normalized.length) {
-                        goalCheck = namedOr(goalCheck, normalized[++i], token, warnings);
-                    } else {
-                        warnings.add("Option " + token + " requires a value. Ignoring.");
-                    }
-                    break;
-                case "--classic":
-                    classic = true;
-                    break;
-                default:
-                    task.add(token);
-                    break;
-            }
+        Reading read = new Reading(CommandOptions.expandInlineValues(argv, VALUE_TAKING_FLAGS));
+        int     at   = 0;
+        while (at < read.tokens.length) {
+            at = read.take(at);
         }
-        return new AgentOptions(task.toArray(new String[0]), timeoutSeconds, maxSteps, verbose,
-                preconfirmed, classic, goalCheck, warnings);
+        return new AgentOptions(read);
+    }
+
+    /** One vector as it is read, a token at a time; used only inside {@link #parse}. */
+    private static final class Reading {
+
+        private final String[]     tokens;
+        private final List<String> task;
+        private final List<String> warnings = new ArrayList<>();
+        private int     timeoutSeconds = UNLIMITED;
+        private int     maxSteps       = UNLIMITED;
+        private boolean verbose;
+        private boolean preconfirmed;
+        private boolean classic;
+        private String  goalCheck;
+
+        Reading(String[] tokens) {
+            this.tokens = tokens.clone();
+            this.task   = new ArrayList<>(tokens.length);
+        }
+
+        /**
+         * Reads the token at {@code at}, and the value after it when the token is a flag that takes
+         * one.
+         *
+         * @return where the next token to read is
+         */
+        int take(int at) {
+            String token = tokens[at];
+            if (token == null) {
+                return at + 1;
+            }
+            switch (LONG_FORM.getOrDefault(token, token)) {
+                case "--timeout" -> {
+                    return withValue(at, value -> timeoutSeconds =
+                            positiveOr(timeoutSeconds, value, token, warnings));
+                }
+                case "--max-steps" -> {
+                    return withValue(at, value -> maxSteps =
+                            positiveOr(maxSteps, value, token, warnings));
+                }
+                case "--check" -> {
+                    return withValue(at, value -> goalCheck =
+                            namedOr(goalCheck, value, token, warnings));
+                }
+                case "--verbose" -> verbose = true;
+                case "--yes" -> preconfirmed = true;
+                case "--classic" -> classic = true;
+                default -> task.add(token);
+            }
+            return at + 1;
+        }
+
+        /** Hands the value after the flag at {@code at} on, or records that there is none. */
+        private int withValue(int at, Consumer<String> apply) {
+            if (at + 1 < tokens.length) {
+                apply.accept(tokens[at + 1]);
+                return at + 2;
+            }
+            warnings.add("Option " + tokens[at] + " requires a value. Ignoring.");
+            return at + 1;
+        }
     }
 
     /**
@@ -216,7 +230,7 @@ public final class AgentOptions {
      *
      * <p>The harness keeps a ledger of what really happened and refuses a committed action its own
      * model of the world cannot account for, which needs a backend that can hold an executable
-     * theory in its head. Not every backend can. The old loop asks for one action at a time and
+     * theory in its head. Not every backend can. The classic loop asks for one action at a time and
      * keeps only a transcript, which is less but is still useful, so it stays -- asked for by name
      * rather than fallen into, because a run that quietly downgraded itself would report the same
      * work with none of the evidence behind it.</p>

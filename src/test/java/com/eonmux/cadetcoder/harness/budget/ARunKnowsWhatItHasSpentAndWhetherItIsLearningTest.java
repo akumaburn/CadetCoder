@@ -1,6 +1,8 @@
 package com.eonmux.cadetcoder.harness.budget;
 
 import com.eonmux.cadetcoder.harness.Json;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.testing.TestClock;
 import org.junit.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -27,7 +29,7 @@ public class ARunKnowsWhatItHasSpentAndWhetherItIsLearningTest {
     }
 
     private static Budget stuck(int entries, boolean observing) {
-        Budget budget = new Budget(BudgetLimits.unlimited());
+        Budget budget = new Budget(BudgetLimits.unlimited(), TestClock.standing(), ManualTicker.standing());
         for (int at = 0; at <= entries; at++) {
             budget.record(progress(at, 3, 2, observing ? 10 + at : 10));
         }
@@ -36,7 +38,7 @@ public class ARunKnowsWhatItHasSpentAndWhetherItIsLearningTest {
 
     @Test
     public void aFreshBudgetHasSpentNothing() {
-        Spend spend = new Budget(BudgetLimits.unlimited()).spend();
+        Spend spend = new Budget(BudgetLimits.unlimited(), TestClock.standing(), ManualTicker.standing()).spend();
 
         assertThat(spend.actions()).isZero();
         assertThat(spend.tokensIn() + spend.tokensOut()).isZero();
@@ -46,7 +48,8 @@ public class ARunKnowsWhatItHasSpentAndWhetherItIsLearningTest {
     @Test
     public void actionsAreChargedAndTheRunStopsWhenTheAllowanceIsGone() {
         Budget budget = new Budget(new BudgetLimits(2, BudgetLimits.UNLIMITED,
-                                                    BudgetLimits.UNLIMITED, BudgetLimits.UNLIMITED));
+                                                    BudgetLimits.UNLIMITED, BudgetLimits.UNLIMITED),
+                                   TestClock.standing(), ManualTicker.standing());
 
         budget.chargeActions(1);
         budget.chargeActions(1);
@@ -60,7 +63,8 @@ public class ARunKnowsWhatItHasSpentAndWhetherItIsLearningTest {
     @Test
     public void theChargeThatBreaksTheAllowanceStillCounts() {
         Budget budget = new Budget(new BudgetLimits(1, BudgetLimits.UNLIMITED,
-                                                    BudgetLimits.UNLIMITED, BudgetLimits.UNLIMITED));
+                                                    BudgetLimits.UNLIMITED, BudgetLimits.UNLIMITED),
+                                   TestClock.standing(), ManualTicker.standing());
         budget.chargeActions(1);
 
         assertThatThrownBy(() -> budget.chargeActions(1))
@@ -71,7 +75,7 @@ public class ARunKnowsWhatItHasSpentAndWhetherItIsLearningTest {
 
     @Test
     public void anAllowanceNobodySetIsNeverExhausted() {
-        Budget budget = new Budget(BudgetLimits.unlimited());
+        Budget budget = new Budget(BudgetLimits.unlimited(), TestClock.standing(), ManualTicker.standing());
 
         budget.chargeActions(1_000_000);
         budget.chargeTokens(1_000_000, 1_000_000);
@@ -83,7 +87,8 @@ public class ARunKnowsWhatItHasSpentAndWhetherItIsLearningTest {
     @Test
     public void tokensAreChargedInBothDirectionsAgainstOneAllowance() {
         Budget budget = new Budget(new BudgetLimits(BudgetLimits.UNLIMITED, 10,
-                                                    BudgetLimits.UNLIMITED, BudgetLimits.UNLIMITED));
+                                                    BudgetLimits.UNLIMITED, BudgetLimits.UNLIMITED),
+                                   TestClock.standing(), ManualTicker.standing());
 
         budget.chargeTokens(4, 4);
 
@@ -97,7 +102,8 @@ public class ARunKnowsWhatItHasSpentAndWhetherItIsLearningTest {
     @Test
     public void timeIsAskedAboutRatherThanCharged() {
         Budget budget = new Budget(new BudgetLimits(BudgetLimits.UNLIMITED, BudgetLimits.UNLIMITED,
-                                                    0, BudgetLimits.UNLIMITED));
+                                                    0, BudgetLimits.UNLIMITED),
+                                   TestClock.standing(), ManualTicker.standing());
 
         assertThatThrownBy(budget::checkTime)
                 .isInstanceOf(BudgetExceededException.class)
@@ -107,7 +113,8 @@ public class ARunKnowsWhatItHasSpentAndWhetherItIsLearningTest {
     @Test
     public void deliberationsAreCountedByTheOneCallThatChecksThem() {
         Budget budget = new Budget(new BudgetLimits(BudgetLimits.UNLIMITED, BudgetLimits.UNLIMITED,
-                                                    BudgetLimits.UNLIMITED, 2));
+                                                    BudgetLimits.UNLIMITED, 2),
+                                   TestClock.standing(), ManualTicker.standing());
 
         budget.deliberate();
         budget.deliberate();
@@ -122,7 +129,8 @@ public class ARunKnowsWhatItHasSpentAndWhetherItIsLearningTest {
     @Test
     public void resetsAndSurprisesAreCountedWithoutBeingChargedAsActions() {
         Budget budget = new Budget(new BudgetLimits(1, BudgetLimits.UNLIMITED,
-                                                    BudgetLimits.UNLIMITED, BudgetLimits.UNLIMITED));
+                                                    BudgetLimits.UNLIMITED, BudgetLimits.UNLIMITED),
+                                   TestClock.standing(), ManualTicker.standing());
 
         budget.countReset();
         budget.countReset();
@@ -137,7 +145,7 @@ public class ARunKnowsWhatItHasSpentAndWhetherItIsLearningTest {
 
     @Test
     public void whatHasBeenSpentReadsBackAsAValueAndAsALine() {
-        Budget budget = new Budget(BudgetLimits.unlimited());
+        Budget budget = new Budget(BudgetLimits.unlimited(), TestClock.standing(), ManualTicker.standing());
         budget.chargeActions(3);
         budget.chargeTokens(10, 20);
 
@@ -150,7 +158,7 @@ public class ARunKnowsWhatItHasSpentAndWhetherItIsLearningTest {
 
     @Test
     public void thereIsNoPlateauUntilThereIsEnoughToCompare() {
-        Budget budget = new Budget(BudgetLimits.unlimited());
+        Budget budget = new Budget(BudgetLimits.unlimited(), TestClock.standing(), ManualTicker.standing());
         budget.record(progress(0, 3, 2, 10));
         budget.record(progress(1, 3, 2, 11));
 
@@ -174,7 +182,7 @@ public class ARunKnowsWhatItHasSpentAndWhetherItIsLearningTest {
 
     @Test
     public void aRunThatCertifiesMoreOfTheLedgerIsNotOnAPlateau() {
-        Budget budget = new Budget(BudgetLimits.unlimited());
+        Budget budget = new Budget(BudgetLimits.unlimited(), TestClock.standing(), ManualTicker.standing());
         for (int at = 0; at <= Budget.PLATEAU_WINDOW; at++) {
             budget.record(progress(at, 3 + at, 2, 10 + at));
         }
@@ -184,7 +192,7 @@ public class ARunKnowsWhatItHasSpentAndWhetherItIsLearningTest {
 
     @Test
     public void aRunThatIsGettingFewerThingsWrongIsNotOnAPlateauEither() {
-        Budget budget = new Budget(BudgetLimits.unlimited());
+        Budget budget = new Budget(BudgetLimits.unlimited(), TestClock.standing(), ManualTicker.standing());
         for (int at = 0; at <= Budget.PLATEAU_WINDOW; at++) {
             budget.record(progress(at, 3, 9 - at, 10 + at));
         }
@@ -194,7 +202,7 @@ public class ARunKnowsWhatItHasSpentAndWhetherItIsLearningTest {
 
     @Test
     public void aShorterWindowNoticesAPlateauSooner() {
-        Budget budget = new Budget(BudgetLimits.unlimited());
+        Budget budget = new Budget(BudgetLimits.unlimited(), TestClock.standing(), ManualTicker.standing());
         budget.record(progress(0, 3, 2, 10));
         budget.record(progress(1, 3, 2, 11));
 
@@ -204,7 +212,7 @@ public class ARunKnowsWhatItHasSpentAndWhetherItIsLearningTest {
 
     @Test
     public void everyDeliberationIsKeptInTheOrderItHappened() {
-        Budget budget = new Budget(BudgetLimits.unlimited());
+        Budget budget = new Budget(BudgetLimits.unlimited(), TestClock.standing(), ManualTicker.standing());
         budget.record(progress(0, 3, 2, 10));
         budget.record(progress(1, 4, 1, 11));
 
@@ -237,7 +245,8 @@ public class ARunKnowsWhatItHasSpentAndWhetherItIsLearningTest {
     @Test
     public void whatTheAgentIsToldAboutItsBudgetNamesTheAllowancesItHas() {
         Budget budget = new Budget(new BudgetLimits(10, BudgetLimits.UNLIMITED,
-                                                    BudgetLimits.UNLIMITED, BudgetLimits.UNLIMITED));
+                                                    BudgetLimits.UNLIMITED, BudgetLimits.UNLIMITED),
+                                   TestClock.standing(), ManualTicker.standing());
         budget.chargeActions(4);
 
         assertThat(budget.render()).contains("4/10");

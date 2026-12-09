@@ -1,6 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.security.PermissionMode;
+import com.eonmux.cadetcoder.config.PermissionMode;
 import com.eonmux.cadetcoder.ui.Glyphs;
 import com.eonmux.cadetcoder.ui.TuiTheme;
 
@@ -9,6 +9,7 @@ import dev.tamboui.style.Style;
 import dev.tamboui.terminal.Frame;
 
 import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * The shell's bottom region: a divider, and under it the keys that will move you.
@@ -21,9 +22,9 @@ import java.util.List;
  *
  * <h2>Why this line is keys and the permission mode</h2>
  *
- * <p>What changes moment to moment -- live, scrolled, focused -- used to open this line, a row
- * below the console and at the opposite end of the screen from the text it describes. It is a
- * statement about the console, so it is drawn in the console's own top-right corner now; this class
+ * <p>What changes moment to moment -- live, scrolled, focused -- does not belong on this line, a
+ * row below the console and at the opposite end of the screen from the text it describes. It is a
+ * statement about the console, so it is drawn in the console's own top-right corner; this class
  * still works out what it says, and {@code InteractiveShell} hands it to the console renderer. What
  * is left here is the list of keys, which is reference material and the same shape every frame, on
  * its own row under a divider. The permission mode ends the row: it is not about the console, it
@@ -76,35 +77,43 @@ final class ShellStatusBar {
 
     private final Glyphs glyphs;
 
+    /** The permission mode to name at the right-hand end of the keys; answers {@code null} for none. */
+    private final Supplier<PermissionMode> mode;
+
     /**
+     * A status bar that names no permission mode.
+     *
      * @param glyphs what draws the marks, degraded for the terminal
      */
     ShellStatusBar(Glyphs glyphs) {
-        if (glyphs == null) {
-            throw new IllegalArgumentException("the status bar needs glyphs to draw with");
-        }
-        this.glyphs = glyphs;
+        this(glyphs, () -> null);
     }
 
     /**
-     * Draws the region: a divider, then the keys.
+     * A status bar that names the permission mode in force at each frame.
+     *
+     * @param glyphs what draws the marks, degraded for the terminal
+     * @param mode   the permission mode in force, answering {@code null} to leave it out
+     */
+    ShellStatusBar(Glyphs glyphs, Supplier<PermissionMode> mode) {
+        if (glyphs == null) {
+            throw new IllegalArgumentException("the status bar needs glyphs to draw with");
+        }
+        if (mode == null) {
+            throw new IllegalArgumentException("the status bar needs a way to read the permission"
+                                               + " mode, even one that answers null");
+        }
+        this.glyphs = glyphs;
+        this.mode   = mode;
+    }
+
+    /**
+     * Draws the region: a divider, then the keys, with the permission mode at their right-hand end.
      *
      * <p>The divider separates the keys from the console above them, the way the input line below
      * is separated from both. Without it the keys read as one more line of the transcript, which is
      * the one thing they are not. A region only one row high keeps the keys and drops the divider,
      * because a terminal that short needs the words rather than the edge.</p>
-     *
-     * @param frame the frame being built
-     * @param rect  the region it occupies: two rows, or one when there is no room
-     * @param theme what colours it
-     * @param view  what to say
-     */
-    void render(Frame frame, Rect rect, TuiTheme theme, View view) {
-        render(frame, rect, theme, view, null);
-    }
-
-    /**
-     * Draws the region, with the permission mode at the right-hand end of the keys.
      *
      * <p>The mode is on this row because it is the row that is always drawn, whatever the console
      * shows, and because the key that changes it is one of the keys listed here. When the row is
@@ -112,12 +121,11 @@ final class ShellStatusBar {
      * of which key is which.</p>
      *
      * @param frame the frame being built
-     * @param rect  the region it occupies
+     * @param rect  the region it occupies: two rows, or one when there is no room
      * @param theme what colours it
      * @param view  what to say
-     * @param mode  the permission mode, or {@code null} to leave it out
      */
-    void render(Frame frame, Rect rect, TuiTheme theme, View view, PermissionMode mode) {
+    void render(Frame frame, Rect rect, TuiTheme theme, View view) {
         if (rect.width() <= 0 || rect.height() <= 0) {
             return;
         }
@@ -132,12 +140,17 @@ final class ShellStatusBar {
         if (keys.width() <= 0 || keys.height() <= 0) {
             return;
         }
-        String bar = ShellWidgets.composeBar(" " + hints(view), permissions(mode), keys.width());
+        String bar = ShellColumns.composeBar(" " + hints(view), permissions(mode.get()),
+                                             keys.width());
         frame.renderWidget(ShellWidgets.bar(bar, style), keys);
     }
 
     /**
      * Where you are in the console, for the corner of the console itself.
+     *
+     * <p>No "running" state here: that is the top line's job. This one says where you are in the
+     * view -- following the tail, scrolled back, focused on one result -- which is a different
+     * question, and one still worth answering while a request is in flight.</p>
      *
      * @param view what the console is showing
      * @return the text
@@ -149,24 +162,9 @@ final class ShellStatusBar {
         if (view.selectMode()) {
             return glyphs.scrolledMark() + " select mode";
         }
-        Focus focus = view.focus();
-        if (focus != null && focus.of() == Of.OVERVIEW) {
-            return glyphs.focusMark() + " background work";
+        if (view.focus() != null) {
+            return focusState(view.focus());
         }
-        if (focus != null && focus.of() == Of.WORKER) {
-            return glyphs.focusMark() + " worker " + position(focus);
-        }
-        if (focus != null && focus.of() == Of.JOB) {
-            return glyphs.focusMark() + " job " + position(focus);
-        }
-        if (focus != null) {
-            String title = focus.title() == null ? "" : focus.title();
-            return glyphs.focusMark() + " " + position(focus)
-                   + (title.isEmpty() ? "" : ": " + title);
-        }
-        // No "running" state here: that is the top line's job. This one says where you are in the
-        // view -- following the tail, scrolled back, focused on one result -- which is a different
-        // question, and one still worth answering while a request is in flight.
         if (!view.followBottom()) {
             int percent = view.maxScroll() <= 0
                     ? 100
@@ -174,6 +172,20 @@ final class ShellStatusBar {
             return glyphs.scrolledMark() + " " + percent + "% " + glyphs.dash() + " Ctrl+End to follow";
         }
         return glyphs.liveDot() + " live";
+    }
+
+    /** What is focused, and which of how many it is. */
+    private String focusState(Focus focus) {
+        return switch (focus.of()) {
+            case OVERVIEW -> glyphs.focusMark() + " background work";
+            case WORKER -> glyphs.focusMark() + " worker " + position(focus);
+            case JOB -> glyphs.focusMark() + " job " + position(focus);
+            case RESULT -> {
+                String title = focus.title() == null ? "" : focus.title();
+                yield glyphs.focusMark() + " " + position(focus)
+                      + (title.isEmpty() ? "" : ": " + title);
+            }
+        };
     }
 
     /**
@@ -217,6 +229,33 @@ final class ShellStatusBar {
             return " ";
         }
         return "S-Tab " + mode.label() + ": " + mode.meaning() + " ";
+    }
+
+    /**
+     * What the console is focused on, worked out from where it is and what it holds.
+     *
+     * @param console    where the console is and what it has focused
+     * @param transcript what has been printed, for a focused result's position and title
+     * @return the focus, or {@code null} in the live view
+     */
+    Focus focusOf(ShellConsoleView console, ShellTranscript transcript) {
+        if (!console.isFocused()) {
+            return null;
+        }
+        BackgroundPane pane = console.focusedPane();
+        if (pane != null && pane.isOverview()) {
+            return new Focus(Of.OVERVIEW, console.overviewRow() + 1,
+                             console.background().rows().size(), "");
+        }
+        if (pane != null) {
+            List<BackgroundPane> panes = console.background().all();
+            return new Focus(pane.isJob() ? Of.JOB : Of.WORKER, panes.indexOf(pane) + 1,
+                             panes.size(), "");
+        }
+        List<Integer> ids   = transcript.segmentIds();
+        String        title = transcript.titleOf(console.focusedSegment());
+        return new Focus(Of.RESULT, ids.indexOf(console.focusedSegment()) + 1, ids.size(),
+                         ShellLabels.shortenCommand(title, glyphs.ellipsis()));
     }
 
     /** "3/7", or empty when the list it counted is empty. */

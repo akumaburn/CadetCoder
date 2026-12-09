@@ -1,9 +1,9 @@
 package com.eonmux.cadetcoder.commands;
 
 import com.eonmux.cadetcoder.ai.ContextWindow;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.AiConfig;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.ui.OutputRouter;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.After;
@@ -49,7 +49,7 @@ public class AmodelsWindowCanBeGivenByHandTest {
     @Rule
     public TemporaryFolder tempFolder = new TemporaryFolder();
 
-    private String                     originalBaseDir;
+    private TestServices               services;
     private MockedStatic<OutputRouter> routers;
     private OutputRouter               router;
     private TestOutputCapture          output;
@@ -57,9 +57,7 @@ public class AmodelsWindowCanBeGivenByHandTest {
 
     @Before
     public void setUp() throws Exception {
-        originalBaseDir = Configuration.defaultBaseDir;
-        Configuration.defaultBaseDir = tempFolder.getRoot().getAbsolutePath() + "/.cadet";
-        resetConfig();
+        services = TestServices.create(home());
         router = mock(OutputRouter.class);
         when(router.commandPrefix()).thenReturn("/");
         routers = mockStatic(OutputRouter.class);
@@ -75,22 +73,23 @@ public class AmodelsWindowCanBeGivenByHandTest {
             server.stop(0);
         }
         routers.close();
-        Configuration.defaultBaseDir = originalBaseDir;
-        resetConfig();
     }
 
-    private static void resetConfig() throws Exception {
-        java.lang.reflect.Field instance = ConfigManager.class.getDeclaredField("instance");
-        instance.setAccessible(true);
-        instance.set(null, null);
+    private Path home() {
+        return tempFolder.getRoot().toPath().resolve(".cadet");
     }
 
-    private static Configuration.AiConfig ai() {
-        return ConfigManager.getInstance().getConfig().getAi();
+    private AiConfig ai() {
+        return services.settings().getAi();
     }
 
-    private static String savedFile() throws Exception {
-        return Files.readString(Path.of(Configuration.defaultBaseDir, "config.json"));
+    /** @return the input windows, as the services' catalog and settings give them */
+    private ContextWindow windows() {
+        return services.directory().windows();
+    }
+
+    private String savedFile() throws Exception {
+        return Files.readString(home().resolve("config.json"));
     }
 
     /** A local server listing {@code count} models, as an OpenAI-compatible server does. */
@@ -115,9 +114,9 @@ public class AmodelsWindowCanBeGivenByHandTest {
         ai().setProvider("local");
         ai().setModel("qwen3-coder");
         ai().setContextTokens(8_192);
-        ai().getModelContextTokens().put(ContextWindow.keyFor("local", "qwen3-coder"), 32_768);
+        ai().giveModelWindow(AiConfig.modelWindowKey("local", "qwen3-coder"), 32_768);
 
-        ContextWindow.Window window = ContextWindow.current();
+        ContextWindow.Window window = windows().current(ai());
 
         assertThat(window.tokens())
                 .as("the window given for this model is more specific than the one for all")
@@ -129,9 +128,9 @@ public class AmodelsWindowCanBeGivenByHandTest {
     public void awindowGivenForOneModelDoesNotFollowAswitchToAnother() {
         ai().setProvider("local");
         ai().setModel("another-model");
-        ai().getModelContextTokens().put(ContextWindow.keyFor("local", "qwen3-coder"), 32_768);
+        ai().giveModelWindow(AiConfig.modelWindowKey("local", "qwen3-coder"), 32_768);
 
-        assertThat(ContextWindow.current().tokens()).isNotEqualTo(32_768);
+        assertThat(windows().current(ai()).tokens()).isNotEqualTo(32_768);
     }
 
     @Test
@@ -139,11 +138,11 @@ public class AmodelsWindowCanBeGivenByHandTest {
         ai().setProvider("local");
         ai().setModel("qwen3-coder");
 
-        assertThat(new ModelsCommand().execute(new String[] {"context", "32768"})).isZero();
-        assertThat(ContextWindow.current().tokens()).isEqualTo(32_768);
+        assertThat(services.command(ModelsCommand.class).execute(new String[] {"context", "32768"})).isZero();
+        assertThat(windows().current(ai()).tokens()).isEqualTo(32_768);
         assertThat(savedFile()).contains("local/qwen3-coder").contains("32768");
 
-        assertThat(new ModelsCommand().execute(new String[] {"context", "clear"})).isZero();
+        assertThat(services.command(ModelsCommand.class).execute(new String[] {"context", "clear"})).isZero();
         assertThat(ai().getModelContextTokens()).isEmpty();
     }
 
@@ -152,20 +151,20 @@ public class AmodelsWindowCanBeGivenByHandTest {
         ai().setProvider("local");
         ai().setModel("qwen3-coder");
 
-        assertThat(new ModelsCommand().execute(new String[] {"context", "lots"})).isEqualTo(1);
-        assertThat(new ModelsCommand().execute(new String[] {"context", "0"})).isEqualTo(1);
+        assertThat(services.command(ModelsCommand.class).execute(new String[] {"context", "lots"})).isEqualTo(1);
+        assertThat(services.command(ModelsCommand.class).execute(new String[] {"context", "0"})).isEqualTo(1);
         assertThat(ai().getModelContextTokens()).isEmpty();
     }
 
     @Test
     public void amodelAndItsWindowCanBeGivenOnOneLine() {
-        int exit = new ModelsCommand().execute(
+        int exit = services.command(ModelsCommand.class).execute(
                 new String[] {"use", "local", "qwen3-coder", "--context=40960"});
 
         assertThat(exit).isZero();
         assertThat(ai().getModel()).isEqualTo("qwen3-coder");
         assertThat(ai().getModelContextTokens())
-                .containsEntry(ContextWindow.keyFor("local", "qwen3-coder"), 40_960);
+                .containsEntry(AiConfig.modelWindowKey("local", "qwen3-coder"), 40_960);
         verify(router, never()).getUserInput(anyString());
     }
 
@@ -174,7 +173,7 @@ public class AmodelsWindowCanBeGivenByHandTest {
         String address = aServerListing(81);
         when(router.getUserInput(anyString())).thenReturn(address, "81", "131072");
 
-        int exit = new ModelsCommand().execute(new String[] {"use", "local"});
+        int exit = services.command(ModelsCommand.class).execute(new String[] {"use", "local"});
 
         assertThat(exit).isZero();
         assertThat(output.getAllOutput())
@@ -184,7 +183,7 @@ public class AmodelsWindowCanBeGivenByHandTest {
         verify(router).getUserInput(contains("context"));
         assertThat(ai().getModel()).isEqualTo("model-81");
         assertThat(ai().getModelContextTokens())
-                .containsEntry(ContextWindow.keyFor("local", "model-81"), 131_072);
+                .containsEntry(AiConfig.modelWindowKey("local", "model-81"), 131_072);
     }
 
     @Test
@@ -192,7 +191,7 @@ public class AmodelsWindowCanBeGivenByHandTest {
         String address = aServerListing(3);
         when(router.getUserInput(anyString())).thenReturn(address, "my-own-model", "");
 
-        int exit = new ModelsCommand().execute(new String[] {"use", "local"});
+        int exit = services.command(ModelsCommand.class).execute(new String[] {"use", "local"});
 
         assertThat(exit).isZero();
         assertThat(ai().getModel()).as("a model id typed by hand is used as given")

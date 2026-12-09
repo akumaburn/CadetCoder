@@ -2,6 +2,7 @@ package com.eonmux.cadetcoder.commands;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -19,33 +20,71 @@ import java.util.List;
  *
  * <p>A result may include lines around each match, and those lines did not match anything. Empty
  * positions do not say so, because they are also empty for an inverted match and for a run that
- * shows no lines at all. The flag is what separates the two, and it decides how the line is
+ * shows no lines at all. The role is what separates the two, and it decides how the line is
  * numbered.</p>
  */
 final class GrepMatch {
 
-    final int         lineNumber;
-    final String      line;
-    final boolean     matched;
-    final List<int[]> matchPositions = new ArrayList<>();
-
-    GrepMatch(int lineNumber, String line) {
-        this(lineNumber, line, true);
+    /** Why a line is part of the result. */
+    private enum Role {
+        /** The pattern selected it. */
+        SELECTED,
+        /** It is kept for what it surrounds. */
+        SURROUNDING
     }
 
-    private GrepMatch(int lineNumber, String line, boolean matched) {
+    /**
+     * Where one match on a line starts and ends.
+     *
+     * @param start the offset of the first character of the match
+     * @param end   the offset one past its last character
+     */
+    record Span(int start, int end) {
+    }
+
+    private final int        lineNumber;
+    private final String     line;
+    private final Role       role;
+    private final List<Span> spans = new ArrayList<>();
+
+    GrepMatch(int lineNumber, String line) {
+        this(lineNumber, line, Role.SELECTED);
+    }
+
+    private GrepMatch(int lineNumber, String line, Role role) {
         this.lineNumber = lineNumber;
         this.line       = line;
-        this.matched    = matched;
+        this.role       = role;
     }
 
     /** A line kept for what it surrounds rather than for what is in it. */
     static GrepMatch context(int lineNumber, String line) {
-        return new GrepMatch(lineNumber, line, false);
+        return new GrepMatch(lineNumber, line, Role.SURROUNDING);
     }
 
+    /** Records one more place on this line where the pattern matched. */
     void addMatchPosition(int start, int end) {
-        matchPositions.add(new int[] {start, end});
+        spans.add(new Span(start, end));
+    }
+
+    /** @return the line's number in its file, counted from one */
+    int lineNumber() {
+        return lineNumber;
+    }
+
+    /** @return the line as it was read */
+    String line() {
+        return line;
+    }
+
+    /** @return whether the pattern selected this line, rather than it being kept for its neighbour */
+    boolean matched() {
+        return role == Role.SELECTED;
+    }
+
+    /** @return every recorded match on this line, in the order the matcher found them */
+    List<Span> matchPositions() {
+        return Collections.unmodifiableList(spans);
     }
 
     /**
@@ -64,7 +103,7 @@ final class GrepMatch {
      * @return how many of them the pattern selected
      */
     static int matchedIn(Collection<List<GrepMatch>> perFile) {
-        return (int) perFile.stream().flatMap(List::stream).filter(line -> line.matched).count();
+        return (int) perFile.stream().flatMap(List::stream).filter(GrepMatch::matched).count();
     }
 
     /**
@@ -74,6 +113,6 @@ final class GrepMatch {
      *         collected
      */
     int column() {
-        return matchPositions.isEmpty() ? 0 : matchPositions.get(0)[0] + 1;
+        return spans.isEmpty() ? 0 : spans.get(0).start() + 1;
     }
 }

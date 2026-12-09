@@ -58,34 +58,22 @@ final class FilenameSimilarity {
         if (path == null || path.isEmpty()) {
             return null;
         }
-
-        try {
-            String remaining = path.replace('\\', '/');
-
-            int colon = remaining.indexOf(':');
-            if (colon > 0) {
-                boolean windowsDriveLetter = colon == 1 && Character.isLetter(remaining.charAt(0));
-                if (!windowsDriveLetter) {
-                    remaining = remaining.substring(0, colon);
-                }
-            }
-
-            int lastSlash = remaining.lastIndexOf('/');
-            if (lastSlash >= 0 && lastSlash < remaining.length() - 1) {
-                return remaining.substring(lastSlash + 1);
-            }
-
-            lastSlash = remaining.lastIndexOf('\\');
-            if (lastSlash >= 0 && lastSlash < remaining.length() - 1) {
-                return remaining.substring(lastSlash + 1);
-            }
-
-            return remaining;
-        } catch (RuntimeException e) {
-            log.logDebug("Filename Extraction",
-                    "Error extracting filename from path: " + path + " - " + e.getMessage());
-            return null;
+        String remaining = withoutLineNumber(path.replace('\\', '/'));
+        int    lastSlash = remaining.lastIndexOf('/');
+        if (lastSlash >= 0 && lastSlash < remaining.length() - 1) {
+            return remaining.substring(lastSlash + 1);
         }
+        return remaining;
+    }
+
+    /** The path without a trailing {@code :line}, keeping the colon of a Windows drive letter. */
+    private static String withoutLineNumber(String path) {
+        int colon = path.indexOf(':');
+        if (colon <= 0) {
+            return path;
+        }
+        boolean windowsDriveLetter = colon == 1 && Character.isLetter(path.charAt(0));
+        return windowsDriveLetter ? path : path.substring(0, colon);
     }
 
     /**
@@ -99,29 +87,20 @@ final class FilenameSimilarity {
         if (file1 == null || file2 == null || file1.isEmpty() || file2.isEmpty()) {
             return false;
         }
-        if (file1.equals(file2)) {
-            return true;
-        }
-        // e.g. Test.java against TestImpl.java
+        // Equal, or one inside the other: Test.java against TestImpl.java
         if (file1.contains(file2) || file2.contains(file1)) {
             return true;
         }
-
-        try {
-            int dot1 = file1.lastIndexOf('.');
-            int dot2 = file2.lastIndexOf('.');
-            if (dot1 <= 0 || dot2 <= 0) {
-                return false;
-            }
-            String extension = file1.substring(dot1).toLowerCase();
-            if (!extension.equals(file2.substring(dot2).toLowerCase())) {
-                return false;
-            }
-            return baseNamesMatch(file1.substring(0, dot1), file2.substring(0, dot2), file1, file2);
-        } catch (RuntimeException e) {
-            log.logDebug("Filename Similarity", "Error comparing filenames: " + e.getMessage());
+        int dot1 = file1.lastIndexOf('.');
+        int dot2 = file2.lastIndexOf('.');
+        if (dot1 <= 0 || dot2 <= 0) {
             return false;
         }
+        String extension = file1.substring(dot1).toLowerCase();
+        if (!extension.equals(file2.substring(dot2).toLowerCase())) {
+            return false;
+        }
+        return baseNamesMatch(file1.substring(0, dot1), file2.substring(0, dot2), file1, file2);
     }
 
     /** The comparison once the extension is known to be shared. */
@@ -157,22 +136,22 @@ final class FilenameSimilarity {
      * @return 0.0 for nothing in common, 1.0 for identical
      */
     private static double similarity(String s1, String s2) {
-        if (s1 == null || s2 == null) {
-            return 0.0;
-        }
         int len1 = s1.length();
         int len2 = s2.length();
-        if (len1 == 0) {
-            return len2 == 0 ? 1.0 : 0.0;
+        if (len1 == 0 || len2 == 0) {
+            return len1 == len2 ? 1.0 : 0.0;
         }
-        if (len2 == 0) {
-            return 0.0;
-        }
-        // The matrix below is len1 * len2; for anything long that cost buys nothing worth having.
+        // The matrix is len1 * len2; for anything long that cost buys nothing worth having.
         if (len1 > LONG_STRING || len2 > LONG_STRING) {
             return commonCharacterRatio(s1, s2);
         }
+        return 1.0 - ((double) editDistance(s1, s2) / Math.max(len1, len2));
+    }
 
+    /** The Levenshtein distance between two strings. */
+    private static int editDistance(String s1, String s2) {
+        int     len1     = s1.length();
+        int     len2     = s2.length();
         int[][] distance = new int[len1 + 1][len2 + 1];
         for (int i = 0; i <= len1; i++) {
             distance[i][0] = i;
@@ -187,9 +166,7 @@ final class FilenameSimilarity {
                                           distance[i - 1][j - 1] + cost);
             }
         }
-
-        int longest = Math.max(len1, len2);
-        return longest == 0 ? 1.0 : 1.0 - ((double) distance[len1][len2] / longest);
+        return distance[len1][len2];
     }
 
     /** The linear stand-in for the distance: how much of one string's alphabet the other has. */

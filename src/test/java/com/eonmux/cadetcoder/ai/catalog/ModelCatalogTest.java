@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.ai.catalog;
 
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.Test;
@@ -41,8 +42,7 @@ public class ModelCatalogTest {
     /** The service always yields a non-empty catalog (fetch or snapshot fallback). */
     @Test
     public void serviceLoadsNonEmptyCatalogWithKnownProviders() {
-        ModelCatalog.resetInstance();
-        ModelCatalog catalog = ModelCatalog.getInstance();
+        ModelCatalog catalog = TestServices.create().directory().catalog();
         Map<String, ModelsDevProvider> providers = catalog.getProviders();
 
         assertThat(providers).isNotEmpty();

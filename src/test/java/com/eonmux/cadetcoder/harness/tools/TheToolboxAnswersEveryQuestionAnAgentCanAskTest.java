@@ -5,6 +5,8 @@ import com.eonmux.cadetcoder.harness.budget.Budget;
 import com.eonmux.cadetcoder.harness.budget.BudgetLimits;
 import com.eonmux.cadetcoder.harness.commit.CommitPolicy;
 import com.eonmux.cadetcoder.harness.env.Corridor;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.testing.TestClock;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -58,7 +60,7 @@ public class TheToolboxAnswersEveryQuestionAnAgentCanAskTest {
         corridor = new Corridor();
         corridor.goalAt(3);
         toolbox  = new Toolbox(ToolSession.open(corridor, folder.newFolder("run").toPath(),
-                                                new Budget(BudgetLimits.unlimited()),
+                                                new Budget(BudgetLimits.unlimited(), TestClock.standing(), ManualTicker.standing()),
                                                 CommitPolicy.standard()));
     }
 

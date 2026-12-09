@@ -4,8 +4,9 @@ package com.eonmux.cadetcoder.logging;
  * What a security check decided about one request.
  *
  * <p>A check that cannot read a command does not refuse it: it sends the command to the person or
- * to the safety check, and their answer is logged as its own event. That first step was logged as
- * refused, so every command sent for review printed "BLOCKED" and then ran.</p>
+ * to the safety check, and their answer is logged as its own event. That first step is therefore
+ * an outcome of its own, because logged as refused it would print "BLOCKED" over a command that
+ * then runs.</p>
  */
 public enum SecurityOutcome {
 
@@ -22,14 +23,6 @@ public enum SecurityOutcome {
 
     SecurityOutcome(String label) {
         this.label = label;
-    }
-
-    /**
-     * @param allowed whether a two-way check allowed the request
-     * @return {@link #ALLOWED} or {@link #BLOCKED}
-     */
-    public static SecurityOutcome of(boolean allowed) {
-        return allowed ? ALLOWED : BLOCKED;
     }
 
     /** @return the outcome as it is printed */

@@ -1,6 +1,6 @@
 package com.eonmux.cadetcoder.context;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
+import com.eonmux.cadetcoder.config.ContextConfig;
 import com.eonmux.cadetcoder.security.SecurityValidator;
 
 import java.nio.file.Path;
@@ -18,9 +18,9 @@ import java.util.regex.Pattern;
  * <p>The context an edit is given comes out of the index, and that search matches on what is in a
  * file rather than on what it is called -- so "rewrite the install section of CONTRIBUTING.md" is
  * not certain to return CONTRIBUTING.md, and the model is then asked to edit a file it was never
- * shown. {@code edit} used to cover the one case someone had hit, with {@code README.md} written
- * into an {@code if}: that file was loaded whole and every other file in the project got whatever
- * the search happened to return. Reading the names out of the request treats them alike.</p>
+ * shown. Special-casing one file such as {@code README.md} would load that file whole and leave
+ * every other file in the project to whatever the search happened to return. Reading the names out
+ * of the request treats them alike.</p>
  *
  * <h2>What a name has to satisfy</h2>
  *
@@ -48,7 +48,19 @@ public final class NamedFiles {
     private static final Pattern A_NAME = Pattern.compile(
             "(?<![\\w./\\\\-])[\\w.-]*(?:[/\\\\][\\w.-]+)*\\.[A-Za-z][A-Za-z0-9]{0,15}(?![\\w])");
 
-    private NamedFiles() {
+    /** The context settings, whose {@code maxFiles} bounds how many files one request names. */
+    private final ContextConfig context;
+    /** The run's file rules, which decide whether a named file may be shown to a model. */
+    private final SecurityValidator           credentials;
+
+    /**
+     * @param context     the context settings, whose {@code maxFiles} bounds how many files one
+     *                    request names
+     * @param credentials the run's file rules, which decide whether a named file may be shown
+     */
+    public NamedFiles(ContextConfig context, SecurityValidator credentials) {
+        this.context     = context;
+        this.credentials = credentials;
     }
 
     /**
@@ -58,15 +70,14 @@ public final class NamedFiles {
      * @param projectRoot the directory a name resolves against, and the boundary it may not cross
      * @return absolute paths that may be put in front of a model, without repeats
      */
-    public static List<Path> in(String request, Path projectRoot) {
+    public List<Path> in(String request, Path projectRoot) {
         if (request == null || projectRoot == null) {
             return List.of();
         }
-        Path              root        = projectRoot.toAbsolutePath().normalize();
-        SecurityValidator credentials = new SecurityValidator();
-        Set<Path>         named       = new LinkedHashSet<>();
-        Matcher           names       = A_NAME.matcher(request);
-        int               most        = most();
+        Path      root  = projectRoot.toAbsolutePath().normalize();
+        Set<Path> named = new LinkedHashSet<>();
+        Matcher   names = A_NAME.matcher(request);
+        int       most  = most();
         while (named.size() < most && names.find()) {
             Path file = ProjectFile.inside(names.group(), root);
             if (file != null && ProjectFile.mayBeShown(file, credentials)) {
@@ -83,7 +94,7 @@ public final class NamedFiles {
      * the same question -- how many whole files one prompt may carry -- and a second number of its
      * own would be a second answer to it.</p>
      */
-    private static int most() {
-        return Math.max(0, ConfigManager.getInstance().getConfig().getContext().getMaxFiles());
+    private int most() {
+        return Math.max(0, context.getMaxFiles());
     }
 }

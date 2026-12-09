@@ -1,8 +1,8 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
-import com.eonmux.cadetcoder.OutputFormatter;
-import com.eonmux.cadetcoder.security.SecurityValidator;
+import com.eonmux.cadetcoder.security.Safeguards;
+import com.eonmux.cadetcoder.ui.CommandUsage;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.ui.ProgramOutput;
 import com.eonmux.cadetcoder.util.TextFiles;
 import com.eonmux.cadetcoder.util.UnifiedDiff;
@@ -12,7 +12,9 @@ import picocli.CommandLine;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -29,14 +31,22 @@ import java.util.Set;
  *
  * <p>It is a unified diff, so {@code patch} reads it back, {@code git apply} reads it, and a person
  * reads it. The two commands are one interface rather than two.</p>
+ *
+ * <p>Keeps no state of its own between invocations.</p>
  */
 @CommandLine.Command (name = "diff", description = "Show what two files differ by")
-public class DiffCommand extends LoggingCommandSupport implements CommandRegistry.Command {
+public final class DiffCommand extends LoggingCommandSupport implements CommandRegistry.Command {
 
     /** Options that take a value, so {@code --flag=value} and {@code --flag value} both work. */
     private static final Set<String> VALUED = Set.of("-U", "--context");
 
-    private final SecurityValidator security = new SecurityValidator();
+    /** The run's safety policy, which every file this command opens is put to. */
+    private final Safeguards safeguards;
+
+    /** @param safeguards the run's safety policy, which every file this command opens is put to */
+    public DiffCommand(Safeguards safeguards) {
+        this.safeguards = Objects.requireNonNull(safeguards, "safeguards");
+    }
 
     @Override
     public int execute(String[] args) {
@@ -55,9 +65,9 @@ public class DiffCommand extends LoggingCommandSupport implements CommandRegistr
 
             report(options, before, after);
             return finish(0);
-        } catch (RuntimeException unexpected) {
-            logErrorQuietly("execute", "diff failed", unexpected);
-            OutputFormatter.printError("Could not compare the files: " + unexpected.getMessage());
+        } catch (InvalidPathException unusable) {
+            logErrorQuietly("execute", "diff failed", unusable);
+            OutputFormatter.printError("Could not compare the files: " + unusable.getMessage());
             return finish(1);
         }
     }
@@ -71,7 +81,8 @@ public class DiffCommand extends LoggingCommandSupport implements CommandRegistr
                                          + " removed");
             return;
         }
-        String diff = UnifiedDiff.between(options.first, before, options.second, after,
+        String diff = UnifiedDiff.between(new UnifiedDiff.Side(options.first, before),
+                                          new UnifiedDiff.Side(options.second, after),
                                           options.context);
         if (diff.isEmpty()) {
             OutputFormatter.printSuccess("No difference between " + options.first + " and "
@@ -90,7 +101,7 @@ public class DiffCommand extends LoggingCommandSupport implements CommandRegistr
      */
     private String textOf(String given) {
         Path file   = ProjectFile.at(given);
-        String why  = ProjectFile.reasonNotToTouch("diff", file, security);
+        String why  = ProjectFile.reasonNotToTouch("diff", file, safeguards);
         if (why != null) {
             OutputFormatter.printError(why);
             return null;

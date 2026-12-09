@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.agents.WorkerPool;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -17,7 +18,7 @@ class JobsAreToldWhatTheMachineHasTest {
 
     @Test
     void theCatalogStatesTheCoresAndTheMemory() {
-        String catalog = CommandCatalog.coreCommands();
+        String catalog = CommandCatalog.coreCommands(WorkerPool.DEFAULT_CONCURRENCY);
 
         assertThat(catalog).contains(Runtime.getRuntime().availableProcessors() + " cores");
         assertThat(catalog).containsPattern("\\d+ GB of memory");

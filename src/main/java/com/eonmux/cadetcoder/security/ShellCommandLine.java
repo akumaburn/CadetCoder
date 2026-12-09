@@ -9,11 +9,11 @@ import java.util.List;
  *
  * <h2>Why the line is parsed rather than scanned for characters</h2>
  *
- * <p>The screens {@code bash} passes through used to refuse the line whenever it contained any of
- * {@code ; & | < > $ ` { } [ ]}. That is a rule about characters, and the work people ask for is
- * made of them: {@code awk '{print $1}'}, {@code grep -r todo . | wc -l}, {@code ls target/*.xml},
- * {@code mvn test > build.log}. Every one of those was refused before it ran, and the refusal named
- * no reason, so a model that proposed one had nothing to correct.</p>
+ * <p>Refusing a line whenever it contains any of {@code ; & | < > $ ` { } [ ]} is a rule about
+ * characters, and the work people ask for is made of them: {@code awk '{print $1}'},
+ * {@code grep -r todo . | wc -l}, {@code ls target/*.xml}, {@code mvn test > build.log}. Every one
+ * of those would be refused before it ran, with no reason a model that proposed one could
+ * correct.</p>
  *
  * <p>What the screens actually need to know is which programs a line runs and which files it
  * touches. Both are questions about the line's structure, so the structure is what this recovers:
@@ -28,6 +28,8 @@ import java.util.List;
  * reported as hidden rather than guessed at -- the caller decides what to do about a program it
  * cannot see. Treat a parse as "this is what the line appears to say", never as proof of what the
  * shell will do with it.</p>
+ *
+ * <p>Immutable and thread-safe once parsed.</p>
  */
 public final class ShellCommandLine {
 
@@ -63,12 +65,11 @@ public final class ShellCommandLine {
     private final boolean       background;
     private final boolean       leadingOperator;
 
-    private ShellCommandLine(List<Segment> segments, List<String> operators, boolean background,
-                             boolean leadingOperator) {
-        this.segments        = Collections.unmodifiableList(segments);
-        this.operators       = Collections.unmodifiableList(operators);
-        this.background      = background;
-        this.leadingOperator = leadingOperator;
+    private ShellCommandLine(Parser parsed) {
+        this.segments        = Collections.unmodifiableList(parsed.segments);
+        this.operators       = Collections.unmodifiableList(parsed.operators);
+        this.background      = parsed.background;
+        this.leadingOperator = parsed.leadingOperator;
     }
 
     /**
@@ -166,6 +167,9 @@ public final class ShellCommandLine {
 
         private boolean background;
 
+        /** The quote the reading is inside, or {@code 0} outside quotes. */
+        private char quote;
+
         private int at;
 
         Parser(String line) {
@@ -173,78 +177,80 @@ public final class ShellCommandLine {
         }
 
         ShellCommandLine run() {
-            char quote = 0;
             while (at < line.length()) {
-                char c = line.charAt(at);
-
-                if (quote == '\'') {
-                    // Nothing expands inside single quotes, which is what makes an awk script text.
-                    if (c == '\'') {
-                        quote = 0;
-                    } else {
-                        append(c);
-                    }
-                    at++;
-                    continue;
-                }
-                if (c == '\\' && at + 1 < line.length()) {
-                    append(line.charAt(at + 1));
-                    at += 2;
-                    continue;
-                }
-                if (quote == '"') {
-                    if (c == '"') {
-                        quote = 0;
-                        at++;
-                    } else if (isSubstitutionStart(c)) {
-                        readSubstitution();
-                    } else if (c == '$') {
-                        markExpanded();
-                        append(c);
-                        at++;
-                    } else {
-                        append(c);
-                        at++;
-                    }
-                    continue;
-                }
-                if (c == '\'' || c == '"') {
-                    quote = c;
-                    started = true;
-                    at++;
-                    continue;
-                }
-                if (isSubstitutionStart(c)) {
-                    readSubstitution();
-                    continue;
-                }
-                if (c == '$') {
-                    markExpanded();
-                    append(c);
-                    at++;
-                    continue;
-                }
-                if (c == '<' || c == '>') {
-                    readRedirect(c);
-                    continue;
-                }
-                if (c == '|' || c == ';' || c == '&' || c == '\n' || c == '\r'
-                    || c == '(' || c == ')') {
-                    readSeparator(c);
-                    continue;
-                }
-                if (Character.isWhitespace(c)) {
-                    endToken();
-                    at++;
-                    continue;
-                }
-                append(c);
-                at++;
+                read(line.charAt(at));
             }
             if (endSegment()) {
                 operators.add("");
             }
-            return new ShellCommandLine(segments, operators, background, leadingOperator);
+            return new ShellCommandLine(this);
+        }
+
+        /** Reads the character at {@link #at}, and moves past it and whatever it starts. */
+        private void read(char c) {
+            if (quote == '\'') {
+                readSingleQuoted(c);
+            } else if (c == '\\' && at + 1 < line.length()) {
+                append(line.charAt(at + 1));
+                at += 2;
+            } else if (quote == '"') {
+                readDoubleQuoted(c);
+            } else {
+                readUnquoted(c);
+            }
+        }
+
+        private void readSingleQuoted(char c) {
+            // Nothing expands inside single quotes, which is what makes an awk script text.
+            if (c == '\'') {
+                quote = 0;
+            } else {
+                append(c);
+            }
+            at++;
+        }
+
+        private void readDoubleQuoted(char c) {
+            if (c == '"') {
+                quote = 0;
+                at++;
+            } else if (isSubstitutionStart(c)) {
+                readSubstitution();
+            } else {
+                readLiteral(c);
+            }
+        }
+
+        private void readUnquoted(char c) {
+            if (c == '\'' || c == '"') {
+                quote   = c;
+                started = true;
+                at++;
+            } else if (isSubstitutionStart(c)) {
+                readSubstitution();
+            } else if (c == '<' || c == '>') {
+                readRedirect(c);
+            } else if (isSeparator(c)) {
+                readSeparator(c);
+            } else if (Character.isWhitespace(c)) {
+                endToken();
+                at++;
+            } else {
+                readLiteral(c);
+            }
+        }
+
+        /** Adds a character to the token, noting a {@code $} as an expansion this cannot read. */
+        private void readLiteral(char c) {
+            if (c == '$') {
+                markExpanded();
+            }
+            append(c);
+            at++;
+        }
+
+        private static boolean isSeparator(char c) {
+            return c == '|' || c == ';' || c == '&' || c == '\n' || c == '\r' || c == '(' || c == ')';
         }
 
         private boolean isSubstitutionStart(char c) {

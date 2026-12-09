@@ -1,24 +1,19 @@
 package com.eonmux.cadetcoder.build;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestClock;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import org.mockito.MockedStatic;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * What the release document has to say before it is believed, and what a check keeps for next
@@ -36,28 +31,30 @@ public class AReleaseDocumentIsReadForWhatItSaysTest {
     @Rule
     public TemporaryFolder tempFolder = new TemporaryFolder();
 
-    private MockedStatic<ConfigManager> configMock;
+    /**
+     * When the build under test was made; a release is newer or older than the build by when it
+     * was published against this, not against the moment the test happens to run.
+     */
+    private static final Instant BUILT = BuildInfo.current().time();
+
+    private final TestClock clock = TestClock.standing();
+
+    private UpdateNoticeCache cache;
 
     @Before
-    public void setUp() throws Exception {
-        ConfigManager mockConfigManager = mock(ConfigManager.class);
-        Configuration mockConfig        = new Configuration();
-        mockConfig.setBaseDir(tempFolder.getRoot().getAbsolutePath());
-        when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-
-        configMock = mockStatic(ConfigManager.class);
-        configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
+    public void setUp() {
+        cache = new UpdateNoticeCache(tempFolder.getRoot().toPath());
     }
 
-    @After
-    public void tearDown() {
-        if (configMock != null) {
-            configMock.close();
-        }
+    /** A check that reads the cache, and fails the test if the cache sends it to the network. */
+    private UpdateCheck noticeWithNoNetwork() {
+        return new UpdateCheck(() -> {
+            throw new AssertionError("a fresh cache was enough; the check asked the network");
+        }, clock);
     }
 
     private static Release parsed(String json) throws Exception {
-        return UpdateCheck.parse(MAPPER.readTree(json));
+        return ReleaseLookup.parse(MAPPER.readTree(json));
     }
 
     @Test
@@ -129,14 +126,15 @@ public class AReleaseDocumentIsReadForWhatItSaysTest {
      */
     @Test
     public void theStartUpNoticeNamesTheReleaseAndPointsAtItsPage() {
-        UpdateCheck.writeCache(new Release("v1.1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                                           Instant.now().plusSeconds(3600),
+        cache.write(new Release("v1.1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                                           BUILT.plus(Duration.ofHours(1)),
                                            "https://github.com/akumaburn/CadetCoder/releases/tag/v1.1",
-                                           "https://example.com/cadet-latest.jar", null));
+                                           "https://example.com/cadet-latest.jar", null),
+                    clock.instant());
 
         TestOutputCapture output = new TestOutputCapture();
         try {
-            UpdateCheck.printNotice();
+            noticeWithNoNetwork().printNotice(tempFolder.getRoot().toPath());
             assertThat(output.getAllOutput())
                     .contains("A newer build is available")
                     .contains("v1.1")
@@ -153,14 +151,15 @@ public class AReleaseDocumentIsReadForWhatItSaysTest {
      */
     @Test
     public void aCacheOfAReleaseThisBuildAlreadyContainsSaysNothing() {
-        UpdateCheck.writeCache(new Release("v0.9", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-                                           Instant.now().minusSeconds(3600),
+        cache.write(new Release("v0.9", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                                           BUILT.minus(Duration.ofHours(1)),
                                            "https://github.com/akumaburn/CadetCoder/releases/tag/v0.9",
-                                           "https://example.com/cadet-latest.jar", null));
+                                           "https://example.com/cadet-latest.jar", null),
+                    clock.instant());
 
         TestOutputCapture output = new TestOutputCapture();
         try {
-            UpdateCheck.printNotice();
+            noticeWithNoNetwork().printNotice(tempFolder.getRoot().toPath());
             assertThat(output.getAllOutput()).doesNotContain("newer build is available");
         } finally {
             output.restore();
@@ -173,22 +172,22 @@ public class AReleaseDocumentIsReadForWhatItSaysTest {
 
     @Test
     public void aCheckKeepsItsAnswerAndTheNextOneReadsItBack() throws Exception {
-        assertThat(UpdateCheck.readCache()).as("no answer is kept yet").isNull();
+        assertThat(cache.read()).as("no answer is kept yet").isNull();
 
         Release release = new Release("v1.1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                                       Instant.parse("2026-11-14T08:00:00Z"),
                                       "https://github.com/akumaburn/CadetCoder/releases/tag/v1.1",
                                       "https://example.com/cadet-latest.jar",
                                       "https://example.com/cadet-latest.jar.sha256");
-        UpdateCheck.writeCache(release);
+        cache.write(release, clock.instant());
 
-        UpdateCheck.Cached cached = UpdateCheck.readCache();
+        UpdateNoticeCache.Cached cached = cache.read();
         assertThat(cached).isNotNull();
         assertThat(cached.tag()).isEqualTo("v1.1");
         assertThat(cached.commit()).isEqualTo("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
         assertThat(cached.publishedAt()).isEqualTo(Instant.parse("2026-11-14T08:00:00Z"));
         assertThat(cached.jarUrl()).isEqualTo("https://example.com/cadet-latest.jar");
-        assertThat(cached.checkedAt()).isNotNull();
+        assertThat(cached.checkedAt()).isEqualTo(clock.instant());
         assertThat(cached.htmlUrl())
                 .isEqualTo("https://github.com/akumaburn/CadetCoder/releases/tag/v1.1");
 
@@ -197,8 +196,8 @@ public class AReleaseDocumentIsReadForWhatItSaysTest {
         assertThat(readBack.isNewerThan("7140268", Instant.parse("2026-11-14T07:00:00Z"))).isTrue();
 
         // A half-written or foreign document is no answer, and no answer only means asking again.
-        Path cache = tempFolder.getRoot().toPath().resolve("update-check.json");
-        Files.writeString(cache, "{ truncated");
-        assertThat(UpdateCheck.readCache()).isNull();
+        Path cacheFile = tempFolder.getRoot().toPath().resolve("update-check.json");
+        Files.writeString(cacheFile, "{ truncated");
+        assertThat(cache.read()).isNull();
     }
 }

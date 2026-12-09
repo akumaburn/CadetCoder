@@ -20,7 +20,7 @@ public class ProviderKeyShapesAreRecognisedTest {
      * @param provider the {@code ProviderRegistry} id whose key shape this is
      * @param key      a key of that shape, structurally valid and entirely invented
      */
-    private void masks(String provider, String key) {
+    private void assertMasked(String provider, String key) {
         assertThat(SecretRedactor.redact("the provider refused: " + key))
                 .as("%s ships a connector, so its key shape must be recognised", provider)
                 .doesNotContain(key);
@@ -28,17 +28,17 @@ public class ProviderKeyShapesAreRecognisedTest {
 
     @Test
     public void theKeyShapesOfTheShippedConnectorsAreAllRecognised() {
-        masks("openai", "sk-proj-Ab12Cd34Ef56Gh78Ij90Kl12Mn34");
-        masks("anthropic", "sk-ant-api03-Ab12Cd34Ef56Gh78Ij90");
-        masks("google", "AIzaSyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q");
-        masks("groq", "gsk_Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56");
-        masks("xai", "xai-Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56");
-        masks("commandcode", "user_5Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56Qr78St90Uv12Wx34Yz56Ab78Cd90Ef12Gh34Ij56Kl78Mn90");
-        masks("zai, zhipuai", "0f1e2d3c4b5a69788796a5b4c3d2e1f0.Ab12Cd34Ef56Gh78");
-        masks("zai, zhipuai, in upper case", "0F1E2D3C4B5A69788796A5B4C3D2E1F0.Ab12Cd34Ef56Gh78");
-        masks("github-copilot", "gho_Ab12Cd34Ef56Gh78Ij90Kl12");
-        masks("amazon-bedrock", "AKIAIOSFODNN7EXAMPLE");
-        masks("amazon-bedrock, temporary credentials", "ASIAIOSFODNN7EXAMPLE");
+        assertMasked("openai", "sk-proj-Ab12Cd34Ef56Gh78Ij90Kl12Mn34");
+        assertMasked("anthropic", "sk-ant-api03-Ab12Cd34Ef56Gh78Ij90");
+        assertMasked("google", "AIzaSyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q");
+        assertMasked("groq", "gsk_Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56");
+        assertMasked("xai", "xai-Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56");
+        assertMasked("commandcode", "user_5Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56Qr78St90Uv12Wx34Yz56Ab78Cd90Ef12Gh34Ij56Kl78Mn90");
+        assertMasked("zai, zhipuai", "0f1e2d3c4b5a69788796a5b4c3d2e1f0.Ab12Cd34Ef56Gh78");
+        assertMasked("zai, zhipuai, in upper case", "0F1E2D3C4B5A69788796A5B4C3D2E1F0.Ab12Cd34Ef56Gh78");
+        assertMasked("github-copilot", "gho_Ab12Cd34Ef56Gh78Ij90Kl12");
+        assertMasked("amazon-bedrock", "AKIAIOSFODNN7EXAMPLE");
+        assertMasked("amazon-bedrock, temporary credentials", "ASIAIOSFODNN7EXAMPLE");
     }
 
     /** The masked line still has to say what was removed. */

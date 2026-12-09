@@ -12,6 +12,7 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import java.io.IOException;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -33,6 +34,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * a goal predicate nothing ever checked.</p>
  */
 public class ACertificateSaysWhatTheLedgerHasTestedTest {
+
+    /** When the transitions this test records are written down. */
+    private static final Instant WRITTEN_AT = Instant.parse("2026-03-01T09:00:00Z");
 
     @Rule
     public TemporaryFolder workspace = new TemporaryFolder();
@@ -66,8 +70,10 @@ public class ACertificateSaysWhatTheLedgerHasTestedTest {
     private Ledger walk(int steps) throws IOException {
         Ledger ledger = freshLedger();
         for (int at = 0; at < steps; at++) {
-            ledger.append(Transition.proposal(0, map("pos", at), map("move", 1), map("pos", at + 1),
-                                              map(StepOutcome.GOAL_FLAG, at + 1 >= 3), map()));
+            ledger.append(Transition.proposal(0, map("pos", at), map("move", 1),
+                                              new StepOutcome(map("pos", at + 1),
+                                                              map(StepOutcome.GOAL_FLAG, at + 1 >= 3),
+                                                              map())), WRITTEN_AT);
         }
         return ledger;
     }
@@ -88,10 +94,10 @@ public class ACertificateSaysWhatTheLedgerHasTestedTest {
     @Test
     public void everyTransitionIsCheckedIncludingTheFirst() throws IOException {
         Ledger ledger = freshLedger();
-        ledger.append(Transition.proposal(0, map("pos", 0), map("move", 1), map("pos", 7), map(),
-                                          map()));
-        ledger.append(Transition.proposal(0, map("pos", 7), map("move", 1), map("pos", 8), map(),
-                                          map()));
+        ledger.append(Transition.proposal(0, map("pos", 0), map("move", 1),
+                                          StepOutcome.of(map("pos", 7))), WRITTEN_AT);
+        ledger.append(Transition.proposal(0, map("pos", 7), map("move", 1),
+                                          StepOutcome.of(map("pos", 8))), WRITTEN_AT);
 
         Certificate certificate = Certification.certify(WorldModel.load(COUNTER), ledger);
 
@@ -160,8 +166,8 @@ public class ACertificateSaysWhatTheLedgerHasTestedTest {
     public void theGoalPredicateIsCheckedAgainstWhatTheEnvironmentReported() throws IOException {
         Ledger ledger = freshLedger();
         for (int at = 0; at < 3; at++) {
-            ledger.append(Transition.proposal(0, map("pos", at), map("move", 1), map("pos", at + 1),
-                                              map(), map()));
+            ledger.append(Transition.proposal(0, map("pos", at), map("move", 1),
+                                              StepOutcome.of(map("pos", at + 1))), WRITTEN_AT);
         }
 
         Certificate certificate = Certification.certify(WorldModel.load(COUNTER), ledger);
@@ -175,8 +181,9 @@ public class ACertificateSaysWhatTheLedgerHasTestedTest {
     @Test
     public void aModelAnswersForTheFlagsItNamesAndNoOthers() throws IOException {
         Ledger ledger = freshLedger();
-        ledger.append(Transition.proposal(0, map("pos", 0), map("move", 1), map("pos", 1),
-                                          map("weather", true), map()));
+        ledger.append(Transition.proposal(0, map("pos", 0), map("move", 1),
+                                          new StepOutcome(map("pos", 1), map("weather", true), map())),
+                      WRITTEN_AT);
 
         assertThat(Certification.certify(WorldModel.load(COUNTER), ledger).green())
                 .as("a flag the model never mentions is not a contradiction of it")
@@ -234,10 +241,10 @@ public class ACertificateSaysWhatTheLedgerHasTestedTest {
     @Test
     public void aResetRegroundsRatherThanBeingSteppedThrough() throws IOException {
         Ledger ledger = freshLedger();
-        ledger.append(Transition.proposal(0, map("pos", 2), Environment.RESET_ACTION, map("pos", 0),
-                                          map(), map()));
-        ledger.append(Transition.proposal(1, map("pos", 0), map("move", 1), map("pos", 1), map(),
-                                          map()));
+        ledger.append(Transition.proposal(0, map("pos", 2), Environment.RESET_ACTION,
+                                          StepOutcome.of(map("pos", 0))), WRITTEN_AT);
+        ledger.append(Transition.proposal(1, map("pos", 0), map("move", 1),
+                                          StepOutcome.of(map("pos", 1))), WRITTEN_AT);
 
         Certificate certificate = Certification.certify(WorldModel.load(COUNTER), ledger);
 
@@ -260,10 +267,10 @@ public class ACertificateSaysWhatTheLedgerHasTestedTest {
                 fn settings() { return {"handles_reset": true}; }
                 """;
         Ledger ledger = freshLedger();
-        ledger.append(Transition.proposal(0, map("pos", 0), map("move", 1), map("pos", 1), map(),
-                                          map()));
-        ledger.append(Transition.proposal(1, map("pos", 1), Environment.RESET_ACTION, map("pos", 0),
-                                          map(), map()));
+        ledger.append(Transition.proposal(0, map("pos", 0), map("move", 1),
+                                          StepOutcome.of(map("pos", 1))), WRITTEN_AT);
+        ledger.append(Transition.proposal(1, map("pos", 1), Environment.RESET_ACTION,
+                                          StepOutcome.of(map("pos", 0))), WRITTEN_AT);
 
         Certificate certificate = Certification.certify(WorldModel.load(restarts), ledger);
 
@@ -294,7 +301,8 @@ public class ACertificateSaysWhatTheLedgerHasTestedTest {
         assertThat(lenient.green()).as("drift is reported before it is fatal").isTrue();
         assertThat(lenient.reports().get(0).groundingDrift()).isNotNull();
 
-        assertThat(Certification.certify(WorldModel.load(drifting), walk(2), true).green())
+        assertThat(Certification.certify(WorldModel.load(drifting), walk(2), Grounding.STRICT)
+                                .green())
                 .as("a run that cannot afford drift asks for it to be fatal")
                 .isFalse();
     }
@@ -306,8 +314,9 @@ public class ACertificateSaysWhatTheLedgerHasTestedTest {
 
         assertThat(certificate.covers(ledger.head())).isTrue();
 
-        ledger.append(Transition.proposal(0, map("pos", 2), map("move", 1), map("pos", 3),
-                                          map(StepOutcome.GOAL_FLAG, true), map()));
+        ledger.append(Transition.proposal(0, map("pos", 2), map("move", 1),
+                                          new StepOutcome(map("pos", 3), map(StepOutcome.GOAL_FLAG, true),
+                                                          map())), WRITTEN_AT);
 
         assertThat(certificate.covers(ledger.head()))
                 .as("a certificate is about the ledger it replayed, not the one there is now")
@@ -342,14 +351,15 @@ public class ACertificateSaysWhatTheLedgerHasTestedTest {
         WorldModel model = WorldModel.load(COUNTER);
         Object     state = model.parse(map("pos", 0));
 
-        LiveCheck held = Certification.checkLive(model, state, map("move", 1), map("pos", 1), map());
+        LiveCheck held = Certification.checkLive(model, state, map("move", 1),
+                                                 new StepOutcome(map("pos", 1), map(), map()));
 
         assertThat(held.held()).isTrue();
         assertThat(held.violations()).isEmpty();
         assertThat(Json.at(held.state(), "pos")).isEqualTo(1.0);
 
-        LiveCheck broken = Certification.checkLive(model, state, map("move", 1), map("pos", 9),
-                                                   map());
+        LiveCheck broken = Certification.checkLive(model, state, map("move", 1),
+                                                   new StepOutcome(map("pos", 9), map(), map()));
 
         assertThat(broken.held()).isFalse();
         assertThat(broken.violations().toString()).contains("pos");
@@ -361,7 +371,8 @@ public class ACertificateSaysWhatTheLedgerHasTestedTest {
         WorldModel model = WorldModel.load(COUNTER);
 
         LiveCheck check = Certification.checkLive(model, model.parse(map("pos", 0)),
-                                                  map("move", 1), map("pos", 1), map());
+                                                  map("move", 1),
+                                                  new StepOutcome(map("pos", 1), map(), map()));
 
         assertThat(Json.at(check.prediction(), "pos")).isEqualTo(1.0);
         assertThat(check.describe()).contains("pos");
@@ -372,8 +383,8 @@ public class ACertificateSaysWhatTheLedgerHasTestedTest {
     public void aCertificateIsCarriedForwardOverStepsThatWereCheckedLive() throws IOException {
         Ledger      ledger  = walk(3);
         Certificate first   = Certification.certify(WorldModel.load(COUNTER), ledger);
-        Certificate carried = first.extended("newhead0000", first.ledgerLength() + 2, 2,
-                                             Set.of("nowhere:1"), map("pos", 5));
+        Certificate carried = first.extended("newhead0000", first.ledgerLength() + 2,
+                                             new HeldSteps(2, Set.of("nowhere:1"), map("pos", 5)));
 
         assertThat(carried.checked()).isEqualTo(first.checked() + 2);
         assertThat(carried.ok()).isEqualTo(first.ok() + 2);
@@ -452,10 +463,10 @@ public class ACertificateSaysWhatTheLedgerHasTestedTest {
     @Test
     public void aResetTheModelCannotReadIsCountedAsTheFailureItIs() throws IOException {
         Ledger ledger = freshLedger();
-        ledger.append(Transition.proposal(0, map("pos", 0), map("move", 1), map("pos", 1), map(),
-                                          map()));
-        ledger.append(Transition.proposal(1, map("pos", 1), Environment.RESET_ACTION, map("pos", 9),
-                                          map(), map()));
+        ledger.append(Transition.proposal(0, map("pos", 0), map("move", 1),
+                                          StepOutcome.of(map("pos", 1))), WRITTEN_AT);
+        ledger.append(Transition.proposal(1, map("pos", 1), Environment.RESET_ACTION,
+                                          StepOutcome.of(map("pos", 9))), WRITTEN_AT);
 
         Certificate certificate = Certification.certify(WorldModel.load(SHORT_SIGHTED), ledger);
 

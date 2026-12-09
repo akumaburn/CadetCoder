@@ -1,11 +1,13 @@
 package com.eonmux.cadetcoder.ui;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
+import com.eonmux.cadetcoder.config.CadetHome;
 import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.UiConfig;
 import com.eonmux.cadetcoder.logging.CadetLogger;
+import com.eonmux.cadetcoder.logging.LoggingConfiguration;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.Await;
 import org.junit.*;
-import org.mockito.MockedStatic;
 
 import java.io.File;
 import java.lang.reflect.Field;
@@ -21,31 +23,57 @@ import static com.eonmux.cadetcoder.testsupport.ConsoleAssertions.assertSubheade
 import static com.eonmux.cadetcoder.testsupport.ConsoleAssertions.assertSuccess;
 import static com.eonmux.cadetcoder.testsupport.ConsoleAssertions.assertWarning;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.junit.Assert.fail;
-import static org.mockito.Mockito.*;
 
 /**
  * Test class for ThemedOutputFormatter
  */
 public class ThemedOutputFormatterTest {
 
-    private TestOutputCapture outputCapture;
-    private com.eonmux.cadetcoder.ui.TuiTheme originalTheme;
+    private TestOutputCapture      outputCapture;
+    private UiConfig adoptedSection;
+    private ActiveThemes           adoptedThemes;
 
     @Before
     public void setUp() {
-        outputCapture = new TestOutputCapture();
-        originalTheme = com.eonmux.cadetcoder.ui.TuiThemeManager.getCurrentTheme();
-        ThemedOutputFormatter.clearColorCache();
+        outputCapture  = new TestOutputCapture();
+        adoptedSection = ConfiguredUi.section();
+        adoptedThemes  = ConfiguredUi.themes();
     }
 
     @After
     public void tearDown() {
         outputCapture.restore();
-        if (originalTheme != null) {
-            com.eonmux.cadetcoder.ui.TuiThemeManager.setTheme(originalTheme.getName());
-        }
-        ThemedOutputFormatter.clearColorCache();
+        ConfiguredUi.adopt(adoptedSection, adoptedThemes);
+    }
+
+    /** Draws the console with {@code ui} until the test ends. */
+    private static void drawWith(UiConfig ui) {
+        ConfiguredUi.adopt(ui, new ActiveThemes(ui));
+    }
+
+    /**
+     * Draws the console in colour, in a theme that paints no panels.
+     *
+     * <p>What the interactive shell classifies is never painted: the shell owns the terminal there,
+     * and the console withholds colour. A panel pads each line to its extent, so the tests of
+     * marker layout and classification read lines the way the shell receives them.</p>
+     */
+    private static void drawWithoutPanels() {
+        UiConfig ui = new UiConfig();
+        ui.setColorTheme("default");
+        drawWith(ui);
+    }
+
+    private static UiConfig verbosity(UiConfig.VERBOSITY level) {
+        UiConfig ui = new UiConfig();
+        ui.setVerbosityLevel(level.ordinal());
+        return ui;
+    }
+
+    private static UiConfig colour(boolean enabled) {
+        UiConfig ui = new UiConfig();
+        ui.setColorEnabled(enabled);
+        return ui;
     }
 
     @Test
@@ -96,9 +124,10 @@ public class ThemedOutputFormatterTest {
 
     @Test
     public void testPrintErrorLogsToFileOnly() throws Exception {
-        Path baseDir = Files.createTempDirectory("themed-formatter-error-log");
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            mockConfig(configMock, baseDir);
+        Path          baseDir = Files.createTempDirectory("themed-formatter-error-log");
+        Configuration adopted = adoptedLoggingConfiguration();
+        try {
+            logInto(baseDir);
             resetLoggerState();
 
             ThemedOutputFormatter.printError("Formatter error to file");
@@ -113,6 +142,7 @@ public class ThemedOutputFormatterTest {
                                                     "Formatter error to file");
             assertThat(logContent).contains("ERROR");
         } finally {
+            restoreLoggingConfiguration(adopted);
             resetLoggerState();
             deleteRecursively(baseDir);
         }
@@ -120,9 +150,10 @@ public class ThemedOutputFormatterTest {
 
     @Test
     public void testPrintWarningLogsToFileOnly() throws Exception {
-        Path baseDir = Files.createTempDirectory("themed-formatter-warn-log");
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            mockConfig(configMock, baseDir);
+        Path          baseDir = Files.createTempDirectory("themed-formatter-warn-log");
+        Configuration adopted = adoptedLoggingConfiguration();
+        try {
+            logInto(baseDir);
             resetLoggerState();
 
             ThemedOutputFormatter.printWarning("Formatter warning to file");
@@ -134,40 +165,56 @@ public class ThemedOutputFormatterTest {
                                                     "Formatter warning to file");
             assertThat(logContent).contains("WARN");
         } finally {
+            restoreLoggingConfiguration(adopted);
             resetLoggerState();
             deleteRecursively(baseDir);
         }
     }
 
     /**
-     * Points ConfigManager at a throwaway base directory so CadetLogger writes its log file there.
+     * Hands the loggers and the console a configuration whose base directory is a throwaway one,
+     * so CadetLogger writes its log file there.
      */
-    private void mockConfig(MockedStatic<ConfigManager> configMock, Path baseDir) {
-        ConfigManager               mockConfigManager = mock(ConfigManager.class);
-        Configuration               mockConfiguration = mock(Configuration.class);
-        Configuration.UiConfig      mockUiConfig      = mock(Configuration.UiConfig.class);
-        Configuration.LoggingConfig mockLoggingConfig = mock(Configuration.LoggingConfig.class);
-
-        when(mockUiConfig.getVerbosityLevel()).thenReturn(Configuration.UiConfig.VERBOSITY.NORMAL.ordinal());
-        when(mockUiConfig.isColorEnabled()).thenReturn(false);
-        when(mockLoggingConfig.getLogFile()).thenReturn("logs/cadet.log");
-        when(mockLoggingConfig.getMaxLogSize()).thenReturn(10);
-        when(mockLoggingConfig.getMaxLogFiles()).thenReturn(5);
-        when(mockConfiguration.getUi()).thenReturn(mockUiConfig);
-        when(mockConfiguration.getLogging()).thenReturn(mockLoggingConfig);
-        when(mockConfiguration.getBaseDir()).thenReturn(baseDir.toString());
-        when(mockConfigManager.getConfig()).thenReturn(mockConfiguration);
-        configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
+    private static void logInto(Path baseDir) {
+        Configuration config = new Configuration(new CadetHome(baseDir));
+        config.getUi().setVerbosityLevel(UiConfig.VERBOSITY.NORMAL.ordinal());
+        config.getUi().setColorEnabled(false);
+        config.getLogging().setLogFile("logs/cadet.log");
+        config.getLogging().setMaxLogSize(10);
+        config.getLogging().setMaxLogFiles(5);
+        LoggingConfiguration.adopt(config);
+        drawWith(config.getUi());
     }
 
     /**
-     * Drops the cached CadetLogger instances so the next call builds one against the mocked config
-     * (and so later tests do not reuse a logger bound to a deleted temp directory), and points the
-     * shared log writer at whatever configuration is live now.
+     * The configuration the loggers were handed before this test, to hand back to them after it.
+     *
+     * <p>The loggers are process-wide and keep the configuration they were last handed; reading it
+     * is not part of their interface, because nothing but a test that replaces it needs to.</p>
+     */
+    private static Configuration adoptedLoggingConfiguration() throws Exception {
+        return (Configuration) adoptedField().get(null);
+    }
+
+    /** Hands the loggers back what they held, including nothing at all. */
+    private static void restoreLoggingConfiguration(Configuration previous) throws Exception {
+        adoptedField().set(null, previous);
+    }
+
+    private static Field adoptedField() throws Exception {
+        Field adopted = LoggingConfiguration.class.getDeclaredField("adopted");
+        adopted.setAccessible(true);
+        return adopted;
+    }
+
+    /**
+     * Drops the cached CadetLogger instances so the next call builds one against the configuration
+     * just handed over (and so later tests do not reuse a logger bound to a deleted temp directory),
+     * and points the shared log writer at whatever configuration is live now.
      *
      * <p>The log file has a single writer for the whole process, and it resolved its destination
-     * from whatever configuration was live when the first line was logged. Installing -- or
-     * removing -- a mocked configuration is a configuration change, so it is announced the same way
+     * from whatever configuration was live when the first line was logged. Handing over -- or
+     * taking back -- a configuration is a configuration change, so it is announced the same way
      * a {@code config logging.logFile} would be.</p>
      */
     private void resetLoggerState() throws Exception {
@@ -185,20 +232,18 @@ public class ThemedOutputFormatterTest {
     /**
      * Waits for the asynchronous logger thread to flush an entry containing the given fragment.
      */
-    private String awaitLogFileContent(Path logFile, String expectedFragment) throws Exception {
-        long   deadline = System.currentTimeMillis() + 5000;
-        String content  = "";
-        while (System.currentTimeMillis() < deadline) {
-            if (Files.exists(logFile)) {
-                content = new String(Files.readAllBytes(logFile));
-                if (content.contains(expectedFragment)) {
-                    return content;
-                }
-            }
-            Thread.sleep(25);
+    private static String awaitLogFileContent(Path logFile, String expectedFragment) throws Exception {
+        Await.until("log file " + logFile + " to contain \"" + expectedFragment + "\"",
+                    () -> readOrEmpty(logFile).contains(expectedFragment));
+        return new String(Files.readAllBytes(logFile));
+    }
+
+    private static String readOrEmpty(Path logFile) {
+        try {
+            return Files.exists(logFile) ? new String(Files.readAllBytes(logFile)) : "";
+        } catch (java.io.IOException e) {
+            return "";
         }
-        fail("Log file " + logFile + " never contained \"" + expectedFragment + "\"; content was: " + content);
-        return content;
     }
 
     private static int countOccurrences(String haystack, String needle) {
@@ -223,41 +268,23 @@ public class ThemedOutputFormatterTest {
 
     @Test
     public void testPrintInfo() {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            ConfigManager          mockConfigManager = mock(ConfigManager.class);
-            Configuration          mockConfig        = mock(Configuration.class);
-            Configuration.UiConfig mockUiConfig      = mock(Configuration.UiConfig.class);
+        drawWith(verbosity(UiConfig.VERBOSITY.NORMAL));
 
-            when(mockUiConfig.getVerbosityLevel()).thenReturn(Configuration.UiConfig.VERBOSITY.NORMAL.ordinal());
-            when(mockConfig.getUi()).thenReturn(mockUiConfig);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
+        ThemedOutputFormatter.printInfo("Info message");
 
-            ThemedOutputFormatter.printInfo("Info message");
-
-            String output = AnsiStripper.strip(outputCapture.getStdout());
-            assertThat(output).contains("Info message");
-            assertThat(output).doesNotContain(Glyphs.system().infoMarker());
-        }
+        String output = AnsiStripper.strip(outputCapture.getStdout());
+        assertThat(output).contains("Info message");
+        assertThat(output).doesNotContain(Glyphs.system().infoMarker());
     }
 
     @Test
     public void testPrintInfo_VerbosityTooLow() {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            ConfigManager          mockConfigManager = mock(ConfigManager.class);
-            Configuration          mockConfig        = mock(Configuration.class);
-            Configuration.UiConfig mockUiConfig      = mock(Configuration.UiConfig.class);
+        drawWith(verbosity(UiConfig.VERBOSITY.MINIMAL));
 
-            when(mockUiConfig.getVerbosityLevel()).thenReturn(Configuration.UiConfig.VERBOSITY.MINIMAL.ordinal());
-            when(mockConfig.getUi()).thenReturn(mockUiConfig);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
+        ThemedOutputFormatter.printInfo("Info message");
 
-            ThemedOutputFormatter.printInfo("Info message");
-
-            String output = outputCapture.getStdout();
-            assertThat(output).isEmpty();
-        }
+        String output = outputCapture.getStdout();
+        assertThat(output).isEmpty();
     }
 
     @Test
@@ -318,51 +345,33 @@ public class ThemedOutputFormatterTest {
 
     @Test
     public void testPrintCodeBlock_WithColors() {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            ConfigManager          mockConfigManager = mock(ConfigManager.class);
-            Configuration          mockConfig        = mock(Configuration.class);
-            Configuration.UiConfig mockUiConfig      = mock(Configuration.UiConfig.class);
+        drawWith(colour(true));
 
-            when(mockUiConfig.isColorEnabled()).thenReturn(true);
-            when(mockConfig.getUi()).thenReturn(mockUiConfig);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
+        ThemedOutputFormatter.printCodeBlock("public class Test {}");
 
-            ThemedOutputFormatter.printCodeBlock("public class Test {}");
-
-            String output = outputCapture.getStdout();
-            assertThat(output).contains("public class Test {}");
-            assertThat(output).contains("```");
-        }
+        String output = outputCapture.getStdout();
+        assertThat(output).contains("public class Test {}");
+        assertThat(output).contains("```");
     }
 
     @Test
     public void testPrintCodeBlock_WithoutColors() {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            ConfigManager          mockConfigManager = mock(ConfigManager.class);
-            Configuration          mockConfig        = mock(Configuration.class);
-            Configuration.UiConfig mockUiConfig      = mock(Configuration.UiConfig.class);
+        drawWith(colour(false));
 
-            when(mockUiConfig.isColorEnabled()).thenReturn(false);
-            when(mockConfig.getUi()).thenReturn(mockUiConfig);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
+        ThemedOutputFormatter.printCodeBlock("public class Test {}");
 
-            ThemedOutputFormatter.printCodeBlock("public class Test {}");
-
-            String output = outputCapture.getStdout();
-            assertThat(output).contains("public class Test {}");
-            assertThat(output).contains("```");
-            // Should not contain ANSI escape codes
-            assertThat(output).doesNotContain("\u001B[");
-        }
+        String output = outputCapture.getStdout();
+        assertThat(output).contains("public class Test {}");
+        assertThat(output).contains("```");
+        // Should not contain ANSI escape codes
+        assertThat(output).doesNotContain("\u001B[");
     }
 
     @Test
     public void testPrintTable_EmptyRows() {
         List<String[]> emptyRows = List.of();
 
-        ThemedOutputFormatter.printTable(emptyRows, true);
+        ThemedOutputFormatter.printTableWithHeader(emptyRows);
 
         String output = outputCapture.getStdout();
         assertThat(output).isEmpty();
@@ -376,7 +385,7 @@ public class ThemedOutputFormatterTest {
                 new String[] {"Jane", "30", "London"}
                                            );
 
-        ThemedOutputFormatter.printTable(rows, true);
+        ThemedOutputFormatter.printTableWithHeader(rows);
 
         String output = outputCapture.getStdout();
         assertThat(output).contains("Name");
@@ -410,7 +419,7 @@ public class ThemedOutputFormatterTest {
                 new String[] {"Jane", "30", "London"}
                                            );
 
-        ThemedOutputFormatter.printTable(rows, false);
+        ThemedOutputFormatter.printTable(rows);
 
         String output = outputCapture.getStdout();
         assertThat(output).contains("John");
@@ -420,90 +429,28 @@ public class ThemedOutputFormatterTest {
 
     @Test
     public void testInitializeTheme() {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            ConfigManager          mockConfigManager = mock(ConfigManager.class);
-            Configuration          mockConfig        = mock(Configuration.class);
-            Configuration.UiConfig mockUiConfig      = mock(Configuration.UiConfig.class);
+        UiConfig ui     = new UiConfig();
+        ActiveThemes           themes = new ActiveThemes(ui);
+        ui.setColorTheme("solarized-dark");
 
-            when(mockUiConfig.getColorTheme()).thenReturn("solarized-dark");
-            when(mockConfig.getUi()).thenReturn(mockUiConfig);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
+        themes.followConfiguration();
 
-            ThemedOutputFormatter.initializeTheme();
-
-            // Use new Jexer theme manager for verification
-            assertThat(com.eonmux.cadetcoder.ui.TuiThemeManager.getCurrentTheme().getName()).isEqualTo("solarized-dark");
-        }
+        assertThat(themes.shellTheme().getName()).isEqualTo("solarized-dark");
+        assertThat(themes.consoleTheme().getName()).isEqualTo("solarized-dark");
     }
 
     @Test
     public void testInitializeTheme_EmptyThemeName() {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            ConfigManager          mockConfigManager = mock(ConfigManager.class);
-            Configuration          mockConfig        = mock(Configuration.class);
-            Configuration.UiConfig mockUiConfig      = mock(Configuration.UiConfig.class);
+        UiConfig ui     = new UiConfig();
+        ActiveThemes           themes = new ActiveThemes(ui);
+        themes.useShellTheme("nord");
+        TuiTheme               before = themes.shellTheme();
+        ui.setColorTheme("");
 
-            when(mockUiConfig.getColorTheme()).thenReturn("");
-            when(mockConfig.getUi()).thenReturn(mockUiConfig);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
+        themes.followConfiguration();
 
-            com.eonmux.cadetcoder.ui.TuiTheme beforeTheme = com.eonmux.cadetcoder.ui.TuiThemeManager.getCurrentTheme();
-
-            ThemedOutputFormatter.initializeTheme();
-
-            // Theme should remain unchanged
-            assertThat(com.eonmux.cadetcoder.ui.TuiThemeManager.getCurrentTheme()).isEqualTo(beforeTheme);
-        }
-    }
-
-    @Test
-    public void testInitializeTheme_ConfigException() {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            configMock.when(ConfigManager::getInstance).thenThrow(new RuntimeException("Config error"));
-
-            com.eonmux.cadetcoder.ui.TuiTheme beforeTheme = com.eonmux.cadetcoder.ui.TuiThemeManager.getCurrentTheme();
-
-            // Should not throw exception
-            ThemedOutputFormatter.initializeTheme();
-
-            // Theme should remain unchanged
-            assertThat(com.eonmux.cadetcoder.ui.TuiThemeManager.getCurrentTheme()).isEqualTo(beforeTheme);
-        }
-    }
-
-    @Test
-    public void testClearColorCache() {
-        // Test that clearColorCache doesn't throw exceptions
-        ThemedOutputFormatter.clearColorCache();
-
-        // This method clears internal cache, so we just verify it doesn't crash
-        assertThat(true).isTrue();
-    }
-
-    @Test
-    public void testColorEnabled_CircularDependencyPrevention() {
-        // Test that color checking doesn't cause circular dependency during config init
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            // Simulate being called during ConfigManager initialization
-            configMock.when(ConfigManager::getInstance).thenAnswer(invocation -> {
-                // Check if we're in a stack trace that includes ConfigManager initialization
-                StackTraceElement[] stack = Thread.currentThread().getStackTrace();
-                for (StackTraceElement element : stack) {
-                    if (element.getClassName().equals(ConfigManager.class.getName()) &&
-                        element.getMethodName().equals("loadConfig")) {
-                        return null; // Simulate circular dependency scenario
-                    }
-                }
-                return mock(ConfigManager.class);
-            });
-
-            // This should not cause circular dependency issues
-            ThemedOutputFormatter.printSuccess("test");
-
-            assertSuccess(outputCapture.getStdout(), "test");
-        }
+        // Theme should remain unchanged
+        assertThat(themes.shellTheme()).isEqualTo(before);
     }
 
     @Test
@@ -535,6 +482,7 @@ public class ThemedOutputFormatterTest {
         // Only meaningful for the ASCII vocabulary, which has a closing delimiter. Appending it after
         // the LAST line produced "=== line one" / "    line two ===" -- delimiters that no longer
         // wrap anything, and a first line the classifier would not recognise as a header.
+        drawWithoutPanels();
         ThemedOutputFormatter.printHeader("line one\nline two");
 
         String[] lines = AnsiStripper.strip(outputCapture.getStdout()).split("\\R");
@@ -547,6 +495,7 @@ public class ThemedOutputFormatterTest {
     @Test
     public void everyMarkedLineClassifiesAsWhatItWasPrintedAs() {
         // The contract the shell depends on: what the formatter emits, OutputLineStyler recognises.
+        drawWithoutPanels();
         ThemedOutputFormatter.printSuccess("s");
         ThemedOutputFormatter.printWarning("w");
         ThemedOutputFormatter.printHeader("h");

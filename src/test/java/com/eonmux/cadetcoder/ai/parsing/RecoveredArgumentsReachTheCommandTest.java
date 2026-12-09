@@ -1,6 +1,6 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
-import com.eonmux.cadetcoder.commands.ChatCommand;
+import com.eonmux.cadetcoder.config.SecurityConfig;
 import org.junit.Test;
 
 import java.lang.reflect.Field;
@@ -12,7 +12,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * A recovered action has to arrive at the command with the arguments it was recovered with.
  *
- * <p>{@code ErrorRecoveryManager} rewrites an ACTION block's {@code ARGS:} line into
+ * <p>{@code ReplyRecovery} rewrites an ACTION block's {@code ARGS:} line into
  * {@code {"parameters": {"args": "..."}}}. Nothing on the far side read that key: every per-command
  * arm of {@code ParsedAction.toLegacyAction} looks for its own named parameters, and the default arm
  * would have emitted the whole line as a single unsplit positional. So a recovered
@@ -30,18 +30,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class RecoveredArgumentsReachTheCommandTest {
 
     private static List<String> dispatchedArguments(String aiResponse) throws Exception {
-        ErrorRecoveryManager.RecoveryResult recovery = new ErrorRecoveryManager().attemptRecovery(
+        ReplyRecovery.RecoveryResult recovery = new ReplyRecovery().attemptRecovery(
                 aiResponse, new ParsingContext.Builder("find the leftovers").build(),
                 "no action found");
         assertThat(recovery.isSuccess()).as("the ACTION block is right there to be extracted").isTrue();
 
-        ParsedResponse parsed = new JSONSchemaParser().parse(
+        ParsedResponse parsed = new JSONSchemaParser(gate()).parse(
                 recovery.getRecoveredResponse(),
                 new ParsingContext.Builder("find the leftovers").build());
         assertThat(parsed.getActions()).as("the recovered JSON must yield an action").isNotEmpty();
 
-        ChatCommand.AIAction legacy = parsed.getActions().get(0).toLegacyAction();
-        Field arguments = ChatCommand.AIAction.class.getDeclaredField("arguments");
+        AIAction legacy = parsed.getActions().get(0).toLegacyAction();
+        Field arguments = AIAction.class.getDeclaredField("arguments");
         arguments.setAccessible(true);
         return Arrays.asList((String[]) arguments.get(legacy));
     }
@@ -116,5 +116,9 @@ public class RecoveredArgumentsReachTheCommandTest {
                 + "REASON: check the tree\n"
                 + "ACTION_END"))
                 .containsExactly("--verbose", "--short");
+    }
+
+    private static com.eonmux.cadetcoder.security.SecurityValidator gate() {
+        return new com.eonmux.cadetcoder.security.SecurityValidator(new SecurityConfig());
     }
 }

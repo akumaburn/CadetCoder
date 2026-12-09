@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
-import org.junit.jupiter.api.AfterEach;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -23,13 +24,7 @@ class AtallyCountsWhatWasHandedBackTest {
 
     @BeforeEach
     void setUp() {
-        System.setProperty("cadet.test.mode", "true");
-        engine = new ResponseParsingEngine();
-    }
-
-    @AfterEach
-    void tearDown() {
-        System.clearProperty("cadet.test.mode");
+        engine = engineOver(TestServices.create());
     }
 
     private int tally(String field) throws Exception {
@@ -75,5 +70,9 @@ class AtallyCountsWhatWasHandedBackTest {
 
         assertThat(tally("totalParses")).isEqualTo(5);
         assertThat(tally("successfulParses")).isZero();
+    }
+
+    private static ResponseParsingEngine engineOver(TestServices services) {
+        return new ResponseParsingEngine(services.commandNames(), services.services().safeguards(), ManualTicker.standing());
     }
 }

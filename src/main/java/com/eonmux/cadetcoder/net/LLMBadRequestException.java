@@ -8,24 +8,19 @@ public class LLMBadRequestException extends LLMException {
 
     private static final long serialVersionUID = 1L;
 
-    public LLMBadRequestException(String provider,
-                                  String model,
-                                  String endpoint,
-                                  int statusCode,
-                                  String bodyExcerpt) {
-        super(Kind.BAD_REQUEST,
-              withExcerpt(buildMessage(provider, model, statusCode), bodyExcerpt),
-              provider, model, endpoint, statusCode, bodyExcerpt, null, null);
+    /** @param exchange the rejected exchange, carrying its status and the provider's excerpt */
+    LLMBadRequestException(ProviderExchange exchange) {
+        this(withExcerpt(buildMessage(exchange.provider(), exchange.model(), exchange.statusCode()),
+                         exchange.bodyExcerpt()),
+             exchange);
     }
 
-    LLMBadRequestException(String message,
-                           String provider,
-                           String model,
-                           String endpoint,
-                           int statusCode,
-                           String bodyExcerpt) {
-        super(Kind.BAD_REQUEST, message, provider, model, endpoint, statusCode, bodyExcerpt,
-              null, null);
+    /**
+     * @param message  the whole user-facing message, excerpt included
+     * @param exchange the rejected exchange
+     */
+    LLMBadRequestException(String message, ProviderExchange exchange) {
+        super(Kind.BAD_REQUEST, message, exchange, null);
     }
 
     /**
@@ -38,21 +33,19 @@ public class LLMBadRequestException extends LLMException {
      * be -- so what the message owes the reader is the two ways out, and which one keeps the
      * promise.</p>
      *
-     * @param provider    the connector that refused
-     * @param model       the model with no such upstream
-     * @param endpoint    the endpoint it was asked of
-     * @param bodyExcerpt what the provider said
-     * @return the failure to report
+     * @param exchange the refused exchange and what the provider said
+     * @return the failure to report, carrying HTTP 422
      */
-    static LLMBadRequestException zeroDataRetentionUnavailable(String provider, String model,
-                                                              String endpoint, String bodyExcerpt) {
-        String message = "Provider '" + providerLabel(provider) + "' has no zero-retention upstream"
+    static LLMBadRequestException zeroDataRetentionUnavailable(ProviderExchange exchange) {
+        String model   = exchange.model();
+        String message = "Provider '" + providerLabel(exchange.provider())
+                + "' has no zero-retention upstream"
                 + " for" + (modelPhrase(model).isEmpty() ? " the configured model" : modelPhrase(model))
                 + " (HTTP 422), so it refused the request rather than retain it. Either choose a"
                 + " model whose upstream does promise it, or allow retention deliberately with"
                 + " `cadet config ai.zeroDataRetention false`.";
-        return new LLMBadRequestException(withExcerpt(message, bodyExcerpt), provider, model,
-                                          endpoint, 422, bodyExcerpt);
+        return new LLMBadRequestException(withExcerpt(message, exchange.bodyExcerpt()),
+                                          exchange.answered(422, exchange.bodyExcerpt()));
     }
 
     private static String buildMessage(String provider, String model, int statusCode) {

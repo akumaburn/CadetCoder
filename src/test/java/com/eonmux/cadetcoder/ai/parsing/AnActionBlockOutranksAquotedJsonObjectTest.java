@@ -1,5 +1,7 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -16,6 +18,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class AnActionBlockOutranksAquotedJsonObjectTest {
 
+    private final TestServices services = TestServices.create();
+
     private static final String BLOCK =
             "ACTION_START\n"
             + "COMMAND: ls\n"
@@ -29,7 +33,8 @@ class AnActionBlockOutranksAquotedJsonObjectTest {
                        + "`{\"action\": \"read\", \"file\": \"notes.md\"}`, so:\n"
                        + BLOCK;
 
-        ParsedResponse parsed = new ResponseParsingEngine().parseResponse(reply, "list src");
+        ParsedResponse parsed = new ResponseParsingEngine(services.commandNames(), services.services().safeguards(), ManualTicker.standing())
+                .parseResponse(reply, "list src");
 
         assertThat(parsed.getStrategyUsed()).isEqualTo(ParsedResponse.ParsingStrategy.ACTION_BLOCK);
         assertThat(parsed.getActions()).hasSize(1);
@@ -47,7 +52,8 @@ class AnActionBlockOutranksAquotedJsonObjectTest {
                        + "`{\"action\": \"read\", \"file\": \"notes.md\"}`, so:\n"
                        + BLOCK.replace("COMMAND: ls", "COMMAND: frobnicate");
 
-        ParsedResponse parsed = new ResponseParsingEngine().parseResponse(reply, "list src");
+        ParsedResponse parsed = new ResponseParsingEngine(services.commandNames(), services.services().safeguards(), ManualTicker.standing())
+                .parseResponse(reply, "list src");
 
         assertThat(parsed.getStrategyUsed()).isEqualTo(ParsedResponse.ParsingStrategy.ACTION_BLOCK);
         assertThat(parsed.getActions()).extracting(ParsedAction::getCommand)
@@ -63,7 +69,8 @@ class AnActionBlockOutranksAquotedJsonObjectTest {
                        + "REASON: save the hook settings\n"
                        + "ACTION_END\n";
 
-        ParsedResponse parsed = new ResponseParsingEngine().parseResponse(reply, "save hooks");
+        ParsedResponse parsed = new ResponseParsingEngine(services.commandNames(), services.services().safeguards(), ManualTicker.standing())
+                .parseResponse(reply, "save hooks");
 
         assertThat(parsed.getStrategyUsed()).isEqualTo(ParsedResponse.ParsingStrategy.ACTION_BLOCK);
         assertThat(parsed.getActions().get(0).getCommand()).isEqualTo("write");
@@ -73,7 +80,8 @@ class AnActionBlockOutranksAquotedJsonObjectTest {
     void areplyThatIsOnlyJsonStillParsesAsJson() {
         String reply = "{\"action\": \"read\", \"parameters\": {\"file_path\": \"notes.md\"}}";
 
-        ParsedResponse parsed = new ResponseParsingEngine().parseResponse(reply, "read notes");
+        ParsedResponse parsed = new ResponseParsingEngine(services.commandNames(), services.services().safeguards(), ManualTicker.standing())
+                .parseResponse(reply, "read notes");
 
         assertThat(parsed.getStrategyUsed()).isEqualTo(ParsedResponse.ParsingStrategy.JSON_SCHEMA);
         assertThat(parsed.getActions().get(0).getCommand()).isEqualTo("read");

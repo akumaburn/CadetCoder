@@ -1,7 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.test.ProjectFolder;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import com.eonmux.cadetcoder.ui.ProgramOutput;
@@ -11,15 +10,11 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import org.mockito.MockedStatic;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * In the shell, the lines of a file that {@code read}, {@code multiread} and {@code grep} show are
@@ -61,7 +56,7 @@ public class AfilesLinesAreShownAsTheyAreWrittenTest {
     public void readMarksTheLinesOfAFile() throws Exception {
         Path file = write("glob.txt");
 
-        assertThat(new ReadCommand().execute(new String[] {file.toString()})).isZero();
+        assertThat(TestServices.create().command(ReadCommand.class).execute(new String[] {file.toString()})).isZero();
 
         assertMarkedAround(LINE);
     }
@@ -70,7 +65,7 @@ public class AfilesLinesAreShownAsTheyAreWrittenTest {
     public void multireadMarksTheLinesOfEachFile() throws Exception {
         Path file = write("glob.txt");
 
-        assertThat(new MultiReadCommand().execute(new String[] {file.toString()})).isZero();
+        assertThat(TestServices.create().command(MultiReadCommand.class).execute(new String[] {file.toString()})).isZero();
 
         assertMarkedAround(LINE);
     }
@@ -78,16 +73,11 @@ public class AfilesLinesAreShownAsTheyAreWrittenTest {
     @Test
     public void grepMarksTheMatchingLines() throws Exception {
         write("glob.txt");
-        try (MockedStatic<ConfigManager> configured = mockStatic(ConfigManager.class)) {
-            ConfigManager manager = mock(ConfigManager.class);
-            Configuration config  = new Configuration();
-            config.getUi().setColorEnabled(false);
-            when(manager.getConfig()).thenReturn(config);
-            configured.when(ConfigManager::getInstance).thenReturn(manager);
+        TestServices services = TestServices.create();
+        services.settings().getUi().setColorEnabled(false);
 
-            assertThat(new GrepCommand().execute(
-                    new String[] {"__init__", "-p", folder.getRoot().getAbsolutePath()})).isZero();
-        }
+        assertThat(services.command(GrepCommand.class).execute(
+                new String[] {"__init__", "-p", folder.getRoot().getAbsolutePath()})).isZero();
 
         assertMarkedAround(LINE);
     }

@@ -1,25 +1,20 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.ExitCode;
-import com.eonmux.cadetcoder.InterruptSignal;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
+import com.eonmux.cadetcoder.util.ExitCode;
+import com.eonmux.cadetcoder.util.InterruptSignal;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.mockito.MockedStatic;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * A search stopped part-way through says so, instead of reporting what it happened to have.
@@ -66,18 +61,13 @@ class AsearchThatStoppedEarlyDoesNotReportSuccessTest {
     }
 
     private int grep(String pattern, String... options) {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            ConfigManager manager = mock(ConfigManager.class);
-            when(manager.getConfig()).thenReturn(new Configuration());
-            configMock.when(ConfigManager::getInstance).thenReturn(manager);
-
-            String[] args = new String[options.length + 3];
-            args[0] = pattern;
-            args[1] = "-p";
-            args[2] = directory.toAbsolutePath().toString();
-            System.arraycopy(options, 0, args, 3, options.length);
-            return new GrepCommand().execute(args);
-        }
+        TestServices services = TestServices.create();
+        String[] args = new String[options.length + 3];
+        args[0] = pattern;
+        args[1] = "-p";
+        args[2] = directory.toAbsolutePath().toString();
+        System.arraycopy(options, 0, args, 3, options.length);
+        return services.command(GrepCommand.class).execute(args);
     }
 
     @Test

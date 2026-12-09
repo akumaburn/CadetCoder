@@ -1,7 +1,7 @@
 package com.eonmux.cadetcoder.net;
 
-import com.eonmux.cadetcoder.ai.PromptData;
-import com.eonmux.cadetcoder.ai.providers.AuthScheme;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.testing.TestClock;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.After;
 import org.junit.Before;
@@ -88,8 +88,9 @@ public class MidRunConnectionFailureTest {
 
     private String complete() throws Exception {
         OpenAICompatibleBackend backend = new OpenAICompatibleBackend(
-                "test-model", baseUrl, "test-key", AuthScheme.BEARER, Map.of(), Map.of());
-        backend.setProviderId("testprovider");
+                BackendSettings.builder("test-model").providerId("testprovider").baseUrl(baseUrl)
+                               .apiKey("test-key").authScheme(AuthScheme.BEARER)
+                               .clock(TestClock.standing()).build());
         return backend.complete(new PromptData("system", "user"), Map.of("completionTimeout", 5));
     }
 

@@ -19,14 +19,9 @@ public class ConfigurationTest {
 
     @Test
     public void testDefaultConfiguration() {
-        // Asserted against the static a fresh Configuration actually reads, not against a literal.
-        //
-        // This used to expect "<user.home>/.config/cadet", which is not and never was the default --
-        // Configuration uses "<user.home>/.cadet". It passed only because ConfigManagerTest runs
-        // earlier alphabetically and its teardown wrote that wrong path into the shared static. The
-        // test was pinning another test's leak, so fixing the leak broke the test, and the leak was
-        // building a configuration tree in the user's home.
-        assertThat(config.getBaseDir()).isEqualTo(Configuration.defaultBaseDir);
+        // The default is "<user.home>/.cadet", the directory a configuration made without a home
+        // is given; asserted against that directory rather than a literal.
+        assertThat(config.getBaseDir()).isEqualTo(CadetHome.ofUser().toString());
         assertThat(config.getAi()).isNotNull();
         assertThat(config.getContext()).isNotNull();
         assertThat(config.getIndexing()).isNotNull();
@@ -39,7 +34,7 @@ public class ConfigurationTest {
 
     @Test
     public void testSecurityConfig_ShipsConfinedToTheProjectWithTheModelDeciding() {
-        Configuration.SecurityConfig security = config.getSecurity();
+        SecurityConfig security = config.getSecurity();
 
         assertThat(security.isAllowOutsideProject()).isFalse();
         assertThat(security.getCommandApproval()).isEqualTo("auto");
@@ -55,7 +50,7 @@ public class ConfigurationTest {
 
     @Test
     public void testAiConfig_Defaults() {
-        Configuration.AiConfig aiConfig = config.getAi();
+        AiConfig aiConfig = config.getAi();
 
         assertThat(aiConfig.getApiEndpoint()).isEqualTo("https://api.openai.com/v1");
         assertThat(aiConfig.getLocalEndpoint()).isEqualTo("http://localhost:8012");
@@ -73,12 +68,14 @@ public class ConfigurationTest {
 
     @Test
     public void testAiConfig_OpenRouter() {
-        Configuration.AiConfig aiConfig = config.getAi();
+        ConfigOverrides.apply(config, "ai.provider", "openrouter");
+
+        assertThat(config.getAi().getProvider()).isEqualTo("openrouter");
     }
 
     @Test
     public void testContextConfig_Defaults() {
-        Configuration.ContextConfig contextConfig = config.getContext();
+        ContextConfig contextConfig = config.getContext();
 
         assertThat(contextConfig.getMaxFiles()).isEqualTo(10);
         assertThat(contextConfig.getMaxLinesPerFile()).isEqualTo(500);
@@ -87,7 +84,7 @@ public class ConfigurationTest {
 
     @Test
     public void testIndexingConfig_Defaults() {
-        Configuration.IndexingConfig indexingConfig = config.getIndexing();
+        IndexingConfig indexingConfig = config.getIndexing();
 
         assertThat(indexingConfig.isEnabled()).isTrue();
         assertThat(indexingConfig.getIndexLocation()).isEqualTo(".cadet/index");
@@ -102,7 +99,7 @@ public class ConfigurationTest {
 
     @Test
     public void testGitConfig_Defaults() {
-        Configuration.GitConfig gitConfig = config.getGit();
+        GitConfig gitConfig = config.getGit();
 
         assertThat(gitConfig.isEnabled()).isTrue();
         assertThat(gitConfig.isAutoCommitEnabled()).isFalse();
@@ -112,7 +109,7 @@ public class ConfigurationTest {
 
     @Test
     public void testGitConfig_Setters() {
-        Configuration.GitConfig gitConfig = config.getGit();
+        GitConfig gitConfig = config.getGit();
 
         gitConfig.setEnabled(false);
         gitConfig.setAutoCommitEnabled(true);
@@ -133,42 +130,42 @@ public class ConfigurationTest {
 
     @Test
     public void testConfiguration_SetAllConfigs() {
-        Configuration.AiConfig newAiConfig = new Configuration.AiConfig();
+        AiConfig newAiConfig = new AiConfig();
         newAiConfig.setModel("custom-model");
         config.setAi(newAiConfig);
         assertThat(config.getAi().getModel()).isEqualTo("custom-model");
 
-        Configuration.ContextConfig newContextConfig = new Configuration.ContextConfig();
+        ContextConfig newContextConfig = new ContextConfig();
         newContextConfig.setMaxFiles(20);
         config.setContext(newContextConfig);
         assertThat(config.getContext().getMaxFiles()).isEqualTo(20);
 
-        Configuration.IndexingConfig newIndexingConfig = new Configuration.IndexingConfig();
+        IndexingConfig newIndexingConfig = new IndexingConfig();
         newIndexingConfig.setEnabled(false);
         config.setIndexing(newIndexingConfig);
         assertThat(config.getIndexing().isEnabled()).isFalse();
 
-        Configuration.GitConfig newGitConfig = new Configuration.GitConfig();
+        GitConfig newGitConfig = new GitConfig();
         newGitConfig.setAutoCommitEnabled(true);
         config.setGit(newGitConfig);
         assertThat(config.getGit().isAutoCommitEnabled()).isTrue();
 
-        Configuration.UiConfig newUiConfig = new Configuration.UiConfig();
+        UiConfig newUiConfig = new UiConfig();
         newUiConfig.setColorEnabled(false);
         config.setUi(newUiConfig);
         assertThat(config.getUi().isColorEnabled()).isFalse();
 
-        Configuration.PerformanceConfig newPerfConfig = new Configuration.PerformanceConfig();
+        PerformanceConfig newPerfConfig = new PerformanceConfig();
         newPerfConfig.setThreads(8);
         config.setPerformance(newPerfConfig);
         assertThat(config.getPerformance().getThreads()).isEqualTo(8);
 
-        Configuration.SecurityConfig newSecurityConfig = new Configuration.SecurityConfig();
+        SecurityConfig newSecurityConfig = new SecurityConfig();
         newSecurityConfig.setReadOnlyMode(true);
         config.setSecurity(newSecurityConfig);
         assertThat(config.getSecurity().isReadOnlyMode()).isTrue();
 
-        Configuration.LoggingConfig newLoggingConfig = new Configuration.LoggingConfig();
+        LoggingConfig newLoggingConfig = new LoggingConfig();
         newLoggingConfig.setLevel("DEBUG");
         config.setLogging(newLoggingConfig);
         assertThat(config.getLogging().getLevel()).isEqualTo("DEBUG");

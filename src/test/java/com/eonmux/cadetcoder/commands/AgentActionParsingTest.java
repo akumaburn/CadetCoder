@@ -19,15 +19,15 @@ public class AgentActionParsingTest {
 
     /** What the agent would make of one reply. Warnings are not what these tests assert on. */
     private static AgentAction parse(String response) {
-        return AgentActions.from(response, message -> { });
+        return AgentActions.from(response);
     }
 
     private static String commandOf(AgentAction action) {
-        return action.command;
+        return action.command();
     }
 
     private static String[] argsOf(AgentAction action) {
-        return action.args;
+        return action.args();
     }
 
     @Test

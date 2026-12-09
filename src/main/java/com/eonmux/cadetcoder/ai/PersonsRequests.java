@@ -1,7 +1,5 @@
 package com.eonmux.cadetcoder.ai;
 
-import com.eonmux.cadetcoder.session.SessionManager;
-
 import java.util.List;
 import java.util.UUID;
 
@@ -10,13 +8,14 @@ import java.util.UUID;
  *
  * <h2>Why the check reads it</h2>
  *
- * <p>The check is told to deny what destroys work the request did not call for, and it was never
- * shown the request. A person who asked for a script that wipes a database then watched the check
- * refuse every run of that script, because from the command alone a wipe looks like damage.</p>
+ * <p>The check is told to deny what destroys work the request did not call for, so it has to be
+ * shown the request. Without it, a person who asks for a script that wipes a database watches the
+ * check refuse every run of that script, because from the command alone a wipe looks like
+ * damage.</p>
  *
  * <h2>What is shown</h2>
  *
- * <p>Only the person's own words: the turns {@link SessionManager#addUserRequest} recorded. What
+ * <p>Only the person's own words: the turns {@code SessionStore#addUserRequest} recorded. What
  * the assistant says a command is for is the assistant's claim and is labelled as such elsewhere in
  * the request. The most recent {@link #MAX_REQUESTS} turns are shown, each cut at
  * {@link #MAX_CHARS_PER_REQUEST} characters, between two lines that carry a value made for this one
@@ -34,19 +33,12 @@ final class PersonsRequests {
     }
 
     /**
+     * @param asked the person's turns in the session
      * @return the section to add to the check's request, or an empty string when the person has
      *         asked for nothing in this session
      */
-    static String describe() {
-        List<String> requests;
-        try {
-            requests = SessionManager.ifStarted()
-                                     .map(sessions -> sessions.recentUserRequests(MAX_REQUESTS))
-                                     .orElse(List.of());
-        } catch (RuntimeException unavailable) {
-            return "";
-        }
-        return describe(requests);
+    static String describe(RecentRequests asked) {
+        return describe(asked.recent(MAX_REQUESTS));
     }
 
     /**

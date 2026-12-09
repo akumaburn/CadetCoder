@@ -5,6 +5,8 @@ import com.eonmux.cadetcoder.harness.budget.BudgetLimits;
 import com.eonmux.cadetcoder.harness.commit.CommitPolicy;
 import com.eonmux.cadetcoder.harness.env.Corridor;
 import com.eonmux.cadetcoder.harness.tools.ToolSession;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.testing.TestClock;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -51,7 +53,8 @@ public class TheHarnessDrivesTheLoopAndKnowsWhenToStopTest {
     public void open() throws Exception {
         corridor = new Corridor();
         session  = ToolSession.open(corridor, folder.newFolder("run").toPath(),
-                                    new Budget(BudgetLimits.unlimited()), CommitPolicy.standard());
+                                    new Budget(BudgetLimits.unlimited(), TestClock.standing(), ManualTicker.standing()),
+                                    CommitPolicy.standard());
     }
 
     private Harness harness(Reasoner... reasoners) {
@@ -68,7 +71,8 @@ public class TheHarnessDrivesTheLoopAndKnowsWhenToStopTest {
 
     private void spending(BudgetLimits limits) throws Exception {
         session = ToolSession.open(corridor, folder.newFolder("spent").toPath(),
-                                   new Budget(limits), CommitPolicy.standard());
+                                   new Budget(limits, TestClock.standing(), ManualTicker.standing()),
+                                   CommitPolicy.standard());
     }
 
     /** Everything the harness itself said, as one block. */

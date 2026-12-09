@@ -3,16 +3,18 @@ package com.eonmux.cadetcoder.commands;
 import dev.tamboui.tui.event.KeyCode;
 import dev.tamboui.tui.event.KeyEvent;
 
+import java.util.EnumMap;
+import java.util.Map;
+
 /**
  * What a keystroke means to the shell, decided without reference to anything on screen.
  *
  * <h2>Why the decision is separated from doing it</h2>
  *
- * <p>It was a two-hundred-line chain of {@code if}s inside the event loop, and every branch of it
- * both decided and acted. So the only way to ask "what does Ctrl+C do while a command is running and
- * text is selected" was to start a terminal UI and press it -- which is why the one guarantee that
- * matters here, that copying never exits the shell, went unverified across the terminals that
- * deliver the chord differently.</p>
+ * <p>When every branch of the event loop both decides and acts, the only way to ask "what does
+ * Ctrl+C do while a command is running and text is selected" is to start a terminal UI and press
+ * it -- so the one guarantee that matters here, that copying never exits the shell, goes unverified
+ * across the terminals that deliver the chord differently.</p>
  *
  * <h2>Why some actions are named for the key and not the effect</h2>
  *
@@ -83,7 +85,7 @@ final class ShellKeys {
     }
 
     /**
-     * What Escape backs out of, taken in the order these were entered.
+     * What Escape could back out of, taken in the order these were entered.
      *
      * <p>One key for five ways of being somewhere other than a plain live view with an empty
      * prompt. Dropping all of them at once would, on the press that cancels a question, also throw
@@ -96,23 +98,26 @@ final class ShellKeys {
      * @param hasSelection whether text is highlighted
      * @param focused      whether one result fills the console
      * @param typing       whether anything has been typed on the input line
-     * @return what to back out of
      */
-    static Dismissal dismissal(boolean prompting, boolean selectMode, boolean hasSelection,
-                               boolean focused, boolean typing) {
-        if (prompting) {
-            return Dismissal.PROMPT;
+    record EscapeContext(boolean prompting, boolean selectMode, boolean hasSelection,
+                         boolean focused, boolean typing) {
+
+        /** @return what one press of Escape backs out of */
+        Dismissal dismissal() {
+            if (prompting) {
+                return Dismissal.PROMPT;
+            }
+            if (selectMode) {
+                return Dismissal.SELECT_MODE;
+            }
+            if (hasSelection) {
+                return Dismissal.SELECTION;
+            }
+            if (focused) {
+                return Dismissal.FOCUS;
+            }
+            return typing ? Dismissal.INPUT : Dismissal.NOTHING;
         }
-        if (selectMode) {
-            return Dismissal.SELECT_MODE;
-        }
-        if (hasSelection) {
-            return Dismissal.SELECTION;
-        }
-        if (focused) {
-            return Dismissal.FOCUS;
-        }
-        return typing ? Dismissal.INPUT : Dismissal.NOTHING;
     }
 
     /**
@@ -127,102 +132,109 @@ final class ShellKeys {
     record State(boolean processing, boolean prompting, boolean hasSelection, boolean quitAsked) {
     }
 
+    /** The keys that mean the same whatever modifiers come with them. */
+    private static final Map<KeyCode, Action> FUNCTION_KEYS = new EnumMap<>(Map.of(
+            KeyCode.F1, Action.OPEN_HELP,
+            KeyCode.ESCAPE, Action.DISMISS,
+            KeyCode.F2, Action.INTERRUPT,
+            KeyCode.F3, Action.SHOW_HISTORY,
+            KeyCode.F4, Action.TOGGLE_SELECT_MODE,
+            // Not Tab, which walks the panes one at a time: this is the one place that answers "what
+            // is running" without walking anything.
+            KeyCode.F5, Action.OPEN_OVERVIEW));
+
+    /**
+     * The control chords on a letter.
+     *
+     * <p>Ctrl+U is the shells' own key for dropping the line. Ctrl+C is the other habit, and here it
+     * asks whether to quit instead, so without Ctrl+U the only way to drop a long line was to hold
+     * Backspace.</p>
+     */
+    private static final Map<Integer, Action> CONTROL_LETTERS = Map.of(
+            (int) 'q', Action.QUIT, (int) 'Q', Action.QUIT,
+            (int) 'l', Action.CLEAR_OUTPUT, (int) 'L', Action.CLEAR_OUTPUT,
+            (int) 'u', Action.CLEAR_INPUT, (int) 'U', Action.CLEAR_INPUT);
+
+    /** The keys that move about the console, or send the line, whatever modifiers come with them. */
+    private static final Map<KeyCode, Action> MOVEMENT_KEYS = new EnumMap<>(Map.of(
+            KeyCode.PAGE_UP, Action.PAGE_UP,
+            KeyCode.PAGE_DOWN, Action.PAGE_DOWN,
+            KeyCode.UP, Action.LINE_UP,
+            KeyCode.DOWN, Action.LINE_DOWN,
+            KeyCode.ENTER, Action.SUBMIT));
+
     private ShellKeys() {
     }
 
     /**
      * What a keystroke means.
      *
+     * <p>Each kind of key is asked in turn. The order matters only where a terminal's key bindings
+     * make one keystroke look like two kinds at once, and then the earlier kind wins.</p>
+     *
      * @param k     the keystroke
      * @param state what else is going on
      * @return the action, {@link Action#NONE} when the key belongs to the line being typed
      */
     static Action classify(KeyEvent k, State state) {
-        KeyCode code = k.code();
-        boolean ctrl = k.modifiers().ctrl();
+        Action action = FUNCTION_KEYS.getOrDefault(k.code(), Action.NONE);
+        if (action == Action.NONE) {
+            action = classifyCtrlCKey(k, state);
+        }
+        if (action == Action.NONE) {
+            action = controlLetter(k);
+        }
+        if (action == Action.NONE) {
+            action = tabKey(k, state);
+        }
+        if (action == Action.NONE) {
+            action = movementKey(k);
+        }
+        return action;
+    }
 
-        if (code == KeyCode.F1) {
-            return Action.OPEN_HELP;
+    /** Ctrl+Q, Ctrl+L or Ctrl+U; {@link Action#NONE} for anything else. */
+    private static Action controlLetter(KeyEvent k) {
+        if (!k.modifiers().ctrl() || k.code() != KeyCode.CHAR) {
+            return Action.NONE;
         }
-        if (code == KeyCode.ESCAPE) {
-            return Action.DISMISS;
-        }
-        if (code == KeyCode.F2) {
-            return Action.INTERRUPT;
-        }
-        if (code == KeyCode.F3) {
-            return Action.SHOW_HISTORY;
-        }
-        if (code == KeyCode.F4) {
-            return Action.TOGGLE_SELECT_MODE;
-        }
-        // Not Tab, which walks the panes one at a time: this is the one place that answers "what is
-        // running" without walking anything.
-        if (code == KeyCode.F5) {
-            return Action.OPEN_OVERVIEW;
-        }
+        return CONTROL_LETTERS.getOrDefault(k.codePoint(), Action.NONE);
+    }
 
-        Action copyOrExit = classifyCtrlCKey(k, state);
-        if (copyOrExit != Action.NONE) {
-            return copyOrExit;
-        }
-        if (ctrl && code == KeyCode.CHAR) {
-            int cp = k.codePoint();
-            if (cp == 'q' || cp == 'Q') {
-                return Action.QUIT;
-            }
-            if (cp == 'l' || cp == 'L') {
-                return Action.CLEAR_OUTPUT;
-            }
-            // The shells' own key for this. Ctrl+C is the other habit, and here it asks whether to
-            // quit instead, so without this the only way to drop a long line was to hold Backspace.
-            if (cp == 'u' || cp == 'U') {
-                return Action.CLEAR_INPUT;
-            }
-        }
-
-        // Shift+Tab moves to the next permission mode, as it does in other coding agents. It walked
-        // the panes backwards, which Tab does as well: the cycle wraps, so every pane is reached.
-        // It works while a command waits for an answer too, because the mode is what decides the
-        // questions that come after this one.
-        if (k.isFocusPrevious() || (code == KeyCode.TAB && k.hasShift())) {
+    /**
+     * Tab and Shift+Tab.
+     *
+     * <p>Shift+Tab moves to the next permission mode, as it does in other coding agents. It walked
+     * the panes backwards, which Tab does as well: the cycle wraps, so every pane is reached. It
+     * works while a command waits for an answer too, because the mode is what decides the questions
+     * that come after this one. Tab moves between workers and jobs.</p>
+     */
+    private static Action tabKey(KeyEvent k, State state) {
+        if (k.isFocusPrevious() || (k.code() == KeyCode.TAB && k.hasShift())) {
             return Action.CYCLE_PERMISSION_MODE;
         }
-        // Tab moves between workers and jobs.
-        if (code == KeyCode.TAB || k.isFocusNext()) {
-            if (state.prompting()) {
-                return Action.IGNORE; // the answer is what Tab would move away from
-            }
-            return Action.FOCUS_NEXT;
+        if (k.code() != KeyCode.TAB && !k.isFocusNext()) {
+            return Action.NONE;
         }
+        // While a command waits for an answer, the answer is what Tab would move away from.
+        return state.prompting() ? Action.IGNORE : Action.FOCUS_NEXT;
+    }
 
-        if (code == KeyCode.PAGE_UP) {
-            return Action.PAGE_UP;
-        }
-        if (code == KeyCode.PAGE_DOWN) {
-            return Action.PAGE_DOWN;
-        }
-        if (ctrl && code == KeyCode.HOME) {
+    /** Paging, Ctrl+Home and Ctrl+End, the line keys, and Enter. */
+    private static Action movementKey(KeyEvent k) {
+        boolean ctrl = k.modifiers().ctrl();
+        if (ctrl && k.code() == KeyCode.HOME) {
             return Action.GO_TOP;
         }
-        if (ctrl && code == KeyCode.END) {
+        if (ctrl && k.code() == KeyCode.END) {
             return Action.GO_TAIL;
         }
-        if (code == KeyCode.UP) {
-            return Action.LINE_UP;
-        }
-        if (code == KeyCode.DOWN) {
-            return Action.LINE_DOWN;
-        }
-        if (code == KeyCode.ENTER) {
-            return Action.SUBMIT;
-        }
-        return Action.NONE;
+        return MOVEMENT_KEYS.getOrDefault(k.code(), Action.NONE);
     }
 
     /** The C chord, as an {@link Action}; {@link Action#NONE} when this is not that chord. */
     private static Action classifyCtrlCKey(KeyEvent k, State state) {
-        switch (classifyCtrlC(k, state.processing(), state.hasSelection(), state.quitAsked())) {
+        switch (classifyCtrlC(k, state)) {
             case COPY_SELECTION:
                 // Clearing after a bare Ctrl+C is what makes a second press quit or interrupt as
                 // expected; an explicit Ctrl+Shift+C leaves the selection visible to copy again.
@@ -289,26 +301,24 @@ final class ShellKeys {
      * to end the session on the spot, taking the conversation's live context with it. Ctrl+Q is the
      * advertised, deliberate quit and still goes on the first press.</p>
      *
-     * @param k            the keystroke
-     * @param processing   whether a command is running
-     * @param hasSelection whether text is selected in the live transcript
-     * @param quitAsked    whether the shell is already waiting for a confirming press
+     * @param k     the keystroke
+     * @param state whether a command is running, whether text is selected in the live transcript,
+     *              and whether the shell is already waiting for a confirming press
      * @return what the chord means
      */
-    static CtrlCAction classifyCtrlC(KeyEvent k, boolean processing, boolean hasSelection,
-                                     boolean quitAsked) {
+    static CtrlCAction classifyCtrlC(KeyEvent k, State state) {
         if (isCopySelectionChord(k)) {
             return CtrlCAction.COPY_SELECTION;
         }
-        if (isCtrlCChord(k)) {
-            if (!processing && hasSelection) {
-                return CtrlCAction.COPY_SELECTION;
-            }
-            if (processing) {
-                return CtrlCAction.INTERRUPT;
-            }
-            return quitAsked ? CtrlCAction.QUIT : CtrlCAction.CONFIRM_QUIT;
+        if (!isCtrlCChord(k)) {
+            return CtrlCAction.NONE;
         }
-        return CtrlCAction.NONE;
+        if (state.processing()) {
+            return CtrlCAction.INTERRUPT;
+        }
+        if (state.hasSelection()) {
+            return CtrlCAction.COPY_SELECTION;
+        }
+        return state.quitAsked() ? CtrlCAction.QUIT : CtrlCAction.CONFIRM_QUIT;
     }
 }

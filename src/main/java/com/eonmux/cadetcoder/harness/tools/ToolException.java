@@ -8,7 +8,7 @@ package com.eonmux.cadetcoder.harness.tools;
  * cannot be written to, the notes file that cannot be read. It is a failure of the harness rather
  * than of the agent, and it says which.</p>
  */
-public class ToolException extends RuntimeException {
+public final class ToolException extends RuntimeException {
 
     /** @param message what could not be done */
     public ToolException(String message) {

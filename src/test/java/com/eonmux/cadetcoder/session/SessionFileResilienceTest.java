@@ -1,24 +1,21 @@
 package com.eonmux.cadetcoder.session;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.testing.TestClock;
+import com.eonmux.cadetcoder.testing.TestServices;
+import com.eonmux.cadetcoder.testing.TestSurroundings;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import org.mockito.MockedStatic;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * What happens to a session file the running build did not write.
@@ -38,37 +35,17 @@ public class SessionFileResilienceTest {
     public TemporaryFolder tempFolder = new TemporaryFolder();
 
     private final ObjectMapper mapper = new ObjectMapper();
+    private final TestClock    clock  = TestClock.standing();
 
-    private MockedStatic<ConfigManager> configMock;
     private Path                        baseDir;
+    private TestServices                services;
 
     @Before
     public void setUp() throws Exception {
-        resetSessionManager();
         baseDir = tempFolder.getRoot().toPath();
         Files.createDirectories(baseDir.resolve("sessions"));
 
-        ConfigManager mockConfigManager = mock(ConfigManager.class);
-        Configuration mockConfig        = new Configuration();
-        mockConfig.setBaseDir(baseDir.toString());
-        when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-
-        configMock = mockStatic(ConfigManager.class);
-        configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-    }
-
-    @After
-    public void tearDown() throws Exception {
-        if (configMock != null) {
-            configMock.close();
-        }
-        resetSessionManager();
-    }
-
-    private void resetSessionManager() throws Exception {
-        java.lang.reflect.Field instance = SessionManager.class.getDeclaredField("instance");
-        instance.setAccessible(true);
-        instance.set(null, null);
+        services = TestServices.create(baseDir, TestSurroundings.at(clock));
     }
 
     private Path sessionFile() {
@@ -86,7 +63,7 @@ public class SessionFileResilienceTest {
                  "somethingThisBuildHasNeverHeardOf":{"nested":true},
                  "anotherOne":[1,2,3]}""".formatted(ResumePoint.projectHere()));
 
-        SessionManager manager = SessionManager.getInstance();
+        SessionStore manager = services.session();
 
         assertThat(manager.getCurrentSessionId()).isEqualTo("session-42");
         assertThat(manager.getConversationHistory())
@@ -110,7 +87,7 @@ public class SessionFileResilienceTest {
                                 "lines":["Main.java"]}]}"""
                 .formatted(ResumePoint.projectHere()));
 
-        SessionManager manager = SessionManager.getInstance();
+        SessionStore manager = services.session();
 
         assertThat(manager.getCurrentSessionId()).isEqualTo("session-44");
         assertThat(manager.getConversationHistory()).containsExactly("User: hello", "AI: hi");
@@ -130,7 +107,7 @@ public class SessionFileResilienceTest {
                                 "lines":["found 3"],"somethingNew":{"a":1}}]}"""
                 .formatted(ResumePoint.projectHere()));
 
-        SessionManager manager = SessionManager.getInstance();
+        SessionStore manager = services.session();
 
         assertThat(manager.getTranscript())
                 .extracting(TranscriptEntry::getTitle)
@@ -144,7 +121,7 @@ public class SessionFileResilienceTest {
                 {"sessionId":"session-43","createdAt":1,"project":"%s"}"""
                 .formatted(ResumePoint.projectHere()));
 
-        SessionManager manager = SessionManager.getInstance();
+        SessionStore manager = services.session();
 
         // The turn after a restore is what used to throw: getConversationHistory().isEmpty().
         assertThat(manager.getConversationHistory()).isEmpty();
@@ -159,7 +136,7 @@ public class SessionFileResilienceTest {
     public void anUnreadableSessionIsKeptRatherThanOverwritten() throws Exception {
         Files.writeString(sessionFile(), "{ this is not json at all");
 
-        SessionManager manager = SessionManager.getInstance();
+        SessionStore manager = services.session();
         manager.addUserRequest("a new conversation");
         manager.saveSession();   // this is the write that used to destroy the old file
 
@@ -167,7 +144,7 @@ public class SessionFileResilienceTest {
             List<String> names = kept.map(Path::getFileName).map(Object::toString).toList();
             assertThat(names)
                     .as("the only copy of a conversation is not deleted because it would not parse")
-                    .anySatisfy(name -> assertThat(name).startsWith("session.json.unreadable-"));
+                    .contains("session.json.unreadable-" + clock.millis());
         }
         assertThat(Files.readString(sessionFile())).contains("a new conversation");
     }
@@ -179,7 +156,7 @@ public class SessionFileResilienceTest {
                 {"logType":"session","version":"1.0","sessionId":"session-foreign",
                  "startTime":1750000000000,"entries":[]}""");
 
-        SessionManager manager = SessionManager.getInstance();
+        SessionStore manager = services.session();
 
         assertThat(manager.getCurrentSessionId())
                 .as("a fresh session, not the log's identifier")
@@ -188,19 +165,17 @@ public class SessionFileResilienceTest {
 
     @Test
     public void theSavedSessionRecordsWhenItWasSaved() throws Exception {
-        SessionManager manager = SessionManager.getInstance();
+        SessionStore manager = services.session();
         manager.addUserRequest("something");
+        long saved = clock.advance(Duration.ofMinutes(5)).toEpochMilli();
 
-        // A sentinel rather than a clock comparison: the two writes can land in the same
-        // millisecond, and what is being asserted is the ORDER of the stamp and the write.
-        manager.getSessionState().setLastModified(0L);
         manager.saveSession();
 
         SessionState written = mapper.readValue(sessionFile().toFile(), SessionState.class);
 
         // The stamp used to be applied while archiving, which happens AFTER session.json has been
         // written, so this file permanently carried the previous save's timestamp.
-        assertThat(written.getLastModified()).isNotZero();
+        assertThat(written.getLastModified()).isEqualTo(saved);
         assertThat(written.getLastModified())
                 .as("the session and its archive are the same document")
                 .isEqualTo(mapper.readValue(baseDir.resolve("sessions")
@@ -211,7 +186,7 @@ public class SessionFileResilienceTest {
 
     @Test
     public void theConversationHandedOutIsACopy() {
-        SessionManager manager = SessionManager.getInstance();
+        SessionStore manager = services.session();
         manager.addUserRequest("kept");
 
         manager.getConversationHistory().clear();

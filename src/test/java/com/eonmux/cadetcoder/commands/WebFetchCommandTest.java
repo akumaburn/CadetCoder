@@ -1,51 +1,64 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.ai.*;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
-import com.eonmux.cadetcoder.error.ErrorHandler;
-import com.eonmux.cadetcoder.session.SessionManager;
+import com.eonmux.cadetcoder.config.SecurityConfig;
+import com.eonmux.cadetcoder.test.StubbedProvider;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
 import org.junit.*;
-import org.mockito.MockedStatic;
 
-import java.net.URLStreamHandlerFactory;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.*;
 
+/**
+ * {@code webfetch} end to end: the real command, fetching from a server on this machine, with the
+ * page put to a model that answers with what the test says.
+ *
+ * <p>Every address here is on loopback, which the outbound screen allows: either the test's own
+ * server or a port nothing listens on. Nothing is looked up or fetched off the machine.</p>
+ */
 public class WebFetchCommandTest {
 
-    private WebFetchCommand         webFetchCommand;
-    private TestOutputCapture       outputCapture;
-    private MockAIClientFactory     mockAIFactory;
-    private URLStreamHandlerFactory originalFactory;
+    private static final String SUMMARY = "This is a summary of the web content.";
+
+    private TestServices      services;
+    private SecurityConfig    security;
+    private WebFetchCommand   webFetchCommand;
+    private TestOutputCapture outputCapture;
+    private HttpServer        server;
+    private String            base;
+
+    /** A loopback address whose port was just released by the system, so a fetch is refused. */
+    private String unanswered;
 
     @Before
     public void setUp() throws Exception {
-        // Enable test mode to skip network calls
-        System.setProperty("cadet.test.mode", "true");
         // Set non-interactive mode for tests
         System.setProperty("cadet.interactive", "false");
 
-        webFetchCommand = new WebFetchCommand();
-        outputCapture   = new TestOutputCapture();
+        // The model that summarises a fetched page; nothing here is sent to a real one.
+        services        = TestServices.answeredBy(StubbedProvider.answering(SUMMARY));
+        security        = services.settings().getSecurity();
+        webFetchCommand = new WebFetchCommand(services.conversation(), security);
+
+        server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/page", exchange -> answer(exchange, 200, "hello page"));
+        server.createContext("/notfound", exchange -> answer(exchange, 404, "gone"));
+        server.createContext("/large", exchange -> answer(
+                exchange, 200, "a".repeat(PageFetch.MAX_CONTENT_BYTES + 100)));
+        server.start();
+        base       = "http://127.0.0.1:" + server.getAddress().getPort();
+        unanswered = anAddressNothingListensOn();
+
+        outputCapture = new TestOutputCapture();
         outputCapture.startCapture();
-
-        // Set up mock AI client factory
-        mockAIFactory = new MockAIClientFactory();
-        mockAIFactory.setApiClientAvailable(true);
-        mockAIFactory.setApiResponse("This is a summary of the web content.");
-
-        // Inject mock factory using reflection
-        java.lang.reflect.Field factoryField = AIManager.class.getDeclaredField("clientFactory");
-        factoryField.setAccessible(true);
-        AIClientFactory originalFactory = (AIClientFactory) factoryField.get(null);
-
-        java.lang.reflect.Method setFactoryMethod =
-                AIManager.class.getDeclaredMethod("setClientFactory", AIClientFactory.class);
-        setFactoryMethod.setAccessible(true);
-        setFactoryMethod.invoke(null, mockAIFactory);
 
         // Reset output capture after any initialization messages
         outputCapture.reset();
@@ -54,34 +67,22 @@ public class WebFetchCommandTest {
     @After
     public void tearDown() {
         outputCapture.stopCapture();
-        resetSingletons();
-        System.clearProperty("cadet.test.mode");
+        server.stop(0);
         System.clearProperty("cadet.interactive");
     }
 
-    private void resetSingletons() {
-        try {
-            // Reset AIManager
-            java.lang.reflect.Field aiInstance = AIManager.class.getDeclaredField("instance");
-            aiInstance.setAccessible(true);
-            aiInstance.set(null, null);
+    private static void answer(HttpExchange exchange, int status, String body) throws IOException {
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().add("Content-Type", "text/plain; charset=utf-8");
+        exchange.sendResponseHeaders(status, bytes.length);
+        try (OutputStream out = exchange.getResponseBody()) {
+            out.write(bytes);
+        }
+    }
 
-            // Reset SessionManager
-            java.lang.reflect.Field sessionInstance = SessionManager.class.getDeclaredField("instance");
-            sessionInstance.setAccessible(true);
-            sessionInstance.set(null, null);
-
-            // Reset ConfigManager
-            java.lang.reflect.Field configInstance = ConfigManager.class.getDeclaredField("instance");
-            configInstance.setAccessible(true);
-            configInstance.set(null, null);
-
-            // Reset ErrorHandler
-            java.lang.reflect.Field errorInstance = ErrorHandler.class.getDeclaredField("instance");
-            errorInstance.setAccessible(true);
-            errorInstance.set(null, null);
-        } catch (Exception e) {
-            // Ignore
+    private static String anAddressNothingListensOn() throws IOException {
+        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            return "http://127.0.0.1:" + socket.getLocalPort();
         }
     }
 
@@ -111,7 +112,8 @@ public class WebFetchCommandTest {
     public void testWebFetch_PlaceholderURLRejected() {
         // A placeholder URL supplied directly is rejected up front (finding 25) with clear
         // guidance, instead of being stored verbatim and failing later with a generic fetch
-        // error. example.com is a known placeholder per URLUtils.isPlaceholderURL.
+        // error. example.com is a known placeholder per WebAddress.isPlaceholderURL, and is
+        // refused before anything looks it up.
         int exitCode = webFetchCommand.execute(new String[] {"https://example.com", "Analyze", "-f"});
 
         assertThat(exitCode).isEqualTo(1);
@@ -121,205 +123,132 @@ public class WebFetchCommandTest {
     @Test
     public void testWebFetch_ValidURLPassesValidation() {
         // A well-formed, non-placeholder URL passes up-front validation and proceeds to the
-        // fetch step (which fails here on the unreachable reserved .invalid host), confirming
-        // valid URLs are unaffected by the new direct-args validation (finding 25).
-        int exitCode = webFetchCommand.execute(new String[] {"https://cadetcoder.invalid", "Analyze", "-f"});
+        // fetch step (which fails here on a port nothing listens on), confirming valid URLs are
+        // unaffected by the direct-args validation (finding 25).
+        int exitCode = webFetchCommand.execute(new String[] {unanswered, "Analyze", "-f"});
 
         assertThat(exitCode).isEqualTo(1);
         assertThat(outputCapture.getAllOutput()).contains("Fetching content from:");
     }
 
     @Test
-    public void testWebFetch_SuccessfulFetch() throws Exception {
-        // Use a custom WebFetchCommand that overrides the fetchAndProcess method
-        WebFetchCommand mockWebFetchCommand = new WebFetchCommand() {
-            @Override
-            public int execute(String[] args) {
-                try {
-                    // Simulate successful execution
-                    System.out.println("Fetching content from: https://example.com");
-                    System.out.println("Fetched 1234 characters");
-                    System.out.println("AI Analysis:");
-                    System.out.println("This is a summary of the web content.");
-                    return 0;
-                } catch (Exception e) {
-                    return 1;
-                }
-            }
-        };
+    public void testWebFetch_SuccessfulFetch() {
+        int exitCode = webFetchCommand.execute(new String[] {base + "/page", "Summarize", "-f"});
 
-        // Execute with valid URL
-        int exitCode = mockWebFetchCommand.execute(new String[] {"https://example.com", "Summarize"});
-
-        // Verify
         assertThat(exitCode).isEqualTo(0);
-        assertThat(outputCapture.getAllOutput()).contains("Fetching content from:");
-        assertThat(outputCapture.getAllOutput()).contains("Fetched 1234 characters");
-        assertThat(outputCapture.getAllOutput()).contains("AI Analysis:");
-        assertThat(outputCapture.getAllOutput()).contains("This is a summary of the web content.");
+        assertThat(outputCapture.getAllOutput())
+                .contains("Fetching content from: " + base + "/page")
+                .contains("Fetched 10 characters")
+                .contains("AI Analysis:")
+                .contains(SUMMARY);
+    }
+
+    @Test
+    public void thePageAndThePromptAreWhatTheModelIsAsked() {
+        StubbedProvider model = StubbedProvider.answering(SUMMARY);
+        services = TestServices.answeredBy(model);
+        WebFetchCommand fetch = new WebFetchCommand(services.conversation(),
+                                                    services.settings().getSecurity());
+
+        fetch.execute(new String[] {base + "/page", "What does it say?", "-f"});
+
+        assertThat(model.lastUserPrompt())
+                .contains("hello page")
+                .contains("What does it say?")
+                .contains(base + "/page");
     }
 
     @Test
     public void testWebFetch_WithTimeout() {
-        // Mock the configuration to skip confirmation
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            ConfigManager                mockConfigManager = mock(ConfigManager.class);
-            Configuration                mockConfig        = mock(Configuration.class);
-            Configuration.SecurityConfig mockSecurity      = mock(Configuration.SecurityConfig.class);
-            Configuration.UiConfig       mockUiConfig      = mock(Configuration.UiConfig.class);
+        // Skip the confirmation
+        security.setRequireConfirmation(false);
+        services.settings().getUi().setVerbosityLevel(1);
 
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-            when(mockConfig.getSecurity()).thenReturn(mockSecurity);
-            when(mockConfig.getUi()).thenReturn(mockUiConfig);
-            when(mockUiConfig.getVerbosityLevel()).thenReturn(1);
-            when(mockSecurity.isRequireConfirmation()).thenReturn(false);
+        // A port nothing listens on, so the fetch deterministically fails whatever the network.
+        int exitCode = webFetchCommand.execute(new String[] {unanswered, "Analyze", "-t", "5"});
 
-            // Execute command against a reserved-unresolvable host (.invalid TLD per
-            // RFC 2606) so the fetch deterministically fails regardless of whether the
-            // test host has network access. Using a reachable URL made this test pass
-            // only when offline (otherwise the fetch succeeds and a different,
-            // AI-related error is reported instead).
-            int exitCode = webFetchCommand.execute(new String[] {"https://cadetcoder.invalid", "Analyze", "-t", "5"});
-
-            // Verify the fetch failure is handled gracefully
-            assertThat(exitCode).isEqualTo(1);
-            assertThat(outputCapture.getAllOutput()).contains("Failed to fetch or process:");
-        }
+        // Verify the fetch failure is handled gracefully
+        assertThat(exitCode).isEqualTo(1);
+        assertThat(outputCapture.getAllOutput()).contains("Failed to fetch or process:");
     }
 
     @Test
     public void testWebFetch_WithForceFlag() {
-        // Mock the configuration to require confirmation
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            ConfigManager                mockConfigManager = mock(ConfigManager.class);
-            Configuration                mockConfig        = mock(Configuration.class);
-            Configuration.SecurityConfig mockSecurity      = mock(Configuration.SecurityConfig.class);
-            Configuration.UiConfig       mockUiConfig      = mock(Configuration.UiConfig.class);
+        // Require the confirmation
+        security.setRequireConfirmation(true);
+        services.settings().getUi().setVerbosityLevel(1);
 
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-            when(mockConfig.getSecurity()).thenReturn(mockSecurity);
-            when(mockConfig.getUi()).thenReturn(mockUiConfig);
-            when(mockUiConfig.getVerbosityLevel()).thenReturn(1);
-            when(mockSecurity.isRequireConfirmation()).thenReturn(true);
+        // Execute command with force flag (should skip confirmation).
+        int exitCode = webFetchCommand.execute(new String[] {base + "/page", "Analyze", "-f"});
 
-            // Execute command with force flag (should skip confirmation). Use a reserved
-            // .invalid host rather than example.com, since example.com is treated as a
-            // placeholder URL and rejected up front by the direct-args validation (finding 25).
-            int exitCode = webFetchCommand.execute(new String[] {"https://cadetcoder.invalid", "Analyze", "-f"});
-
-            // Should skip confirmation and fail on connection
-            assertThat(exitCode).isEqualTo(1);
-            assertThat(outputCapture.getAllOutput()).contains("Fetching content from:");
-            assertThat(outputCapture.getAllOutput()).doesNotContain("Continue? (y/n):");
-        }
+        // Should skip confirmation and fetch the page
+        assertThat(exitCode).isEqualTo(0);
+        assertThat(outputCapture.getAllOutput()).contains("Fetching content from:");
+        assertThat(outputCapture.getAllOutput()).doesNotContain("Do you want to continue?");
     }
 
     @Test
-    public void testWebFetch_HttpError() throws Exception {
-        // Create a mock WebFetchCommand that simulates HTTP error
-        WebFetchCommand mockWebFetchCommand = new WebFetchCommand() {
-            @Override
-            public int execute(String[] args) {
-                System.err.println("HTTP error code: 404");
-                return 1;
-            }
-        };
+    public void testWebFetch_HttpError() {
+        int exitCode = webFetchCommand.execute(new String[] {base + "/notfound", "Analyze", "-f"});
 
-        // Execute
-        int exitCode = mockWebFetchCommand.execute(new String[] {"https://example.com/notfound", "Analyze"});
-
-        // Verify
         assertThat(exitCode).isEqualTo(1);
         assertThat(outputCapture.getAllOutput()).contains("HTTP error code: 404");
+        assertThat(outputCapture.getAllOutput()).doesNotContain("AI Analysis:");
     }
 
     @Test
-    public void testWebFetch_ContentTruncation() throws Exception {
-        // Create a mock WebFetchCommand that simulates content truncation
-        WebFetchCommand mockWebFetchCommand = new WebFetchCommand() {
-            @Override
-            public int execute(String[] args) {
-                System.out.println("Fetching content from: https://example.com");
-                System.out.println("Content truncated at 1048576 characters");
-                System.out.println("Fetched 1048576 characters");
-                System.out.println("AI Analysis:");
-                System.out.println("Summary of truncated content.");
-                return 0;
-            }
-        };
+    public void testWebFetch_ContentTruncation() {
+        int exitCode = webFetchCommand.execute(new String[] {base + "/large", "Summarize", "-f"});
 
-        // Execute
-        int exitCode = mockWebFetchCommand.execute(new String[] {"https://example.com/large", "Summarize"});
-
-        // Verify
         assertThat(exitCode).isEqualTo(0);
-        assertThat(outputCapture.getAllOutput()).contains("Content truncated at");
+        assertThat(outputCapture.getAllOutput())
+                .contains("Content truncated at " + PageFetch.MAX_CONTENT_BYTES + " bytes")
+                .contains("Fetched " + PageFetch.MAX_CONTENT_BYTES + " characters")
+                .contains(SUMMARY);
     }
 
     @Test
     public void testWebFetch_UrlOnly_UsesDefaultPromptNonInteractively() {
-        // Mock the configuration to skip confirmation so the URL-only invocation proceeds without a
+        // Skip the confirmation so the URL-only invocation proceeds without a
         // human-owned confirmation prompt.
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            ConfigManager                mockConfigManager = mock(ConfigManager.class);
-            Configuration                mockConfig        = mock(Configuration.class);
-            Configuration.SecurityConfig mockSecurity      = mock(Configuration.SecurityConfig.class);
-            Configuration.UiConfig       mockUiConfig      = mock(Configuration.UiConfig.class);
+        security.setRequireConfirmation(false);
+        services.settings().getUi().setVerbosityLevel(1);
 
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-            when(mockConfig.getSecurity()).thenReturn(mockSecurity);
-            when(mockConfig.getUi()).thenReturn(mockUiConfig);
-            when(mockUiConfig.getVerbosityLevel()).thenReturn(1);
-            when(mockSecurity.isRequireConfirmation()).thenReturn(false);
+        // webfetch-1: "webfetch <url>" with no prompt must NOT dead-end waiting for a prompt
+        // non-interactively. It falls back to the default prompt and proceeds to the fetch step
+        // (which fails here on a port nothing listens on).
+        int exitCode = webFetchCommand.execute(new String[] {unanswered});
 
-            // webfetch-1: "webfetch <url>" with no prompt must NOT dead-end waiting for a prompt
-            // non-interactively. It falls back to the default prompt and proceeds to the fetch step
-            // (which fails here on the unreachable .invalid host).
-            int exitCode = webFetchCommand.execute(new String[] {"https://cadetcoder.invalid"});
-
-            assertThat(exitCode).isEqualTo(1);
-            assertThat(outputCapture.getAllOutput()).contains("Summarize this page");
-            assertThat(outputCapture.getAllOutput()).contains("Fetching content from:");
-            assertThat(outputCapture.getAllOutput()).doesNotContain("No prompt provided, cancelled");
-        }
+        assertThat(exitCode).isEqualTo(1);
+        assertThat(outputCapture.getAllOutput()).contains("Summarize this page");
+        assertThat(outputCapture.getAllOutput()).contains("Fetching content from:");
+        assertThat(outputCapture.getAllOutput()).doesNotContain("No prompt provided, cancelled");
     }
 
     @Test
     public void testWebFetch_NoInitialPromptWhenUrlPresent() {
         // webfetch-1: with a URL present, getInitialPrompt returns null so the executor drives the
         // deterministic step flow instead of round-tripping to the LLM just to obtain a prompt.
-        assertThat(webFetchCommand.getInitialPrompt(new String[] {"https://cadetcoder.invalid"})).isNull();
-        assertThat(webFetchCommand.getInitialPrompt(new String[] {"https://cadetcoder.invalid", "Analyze"})).isNull();
+        assertThat(webFetchCommand.getInitialPrompt(new String[] {unanswered})).isNull();
+        assertThat(webFetchCommand.getInitialPrompt(new String[] {unanswered, "Analyze"})).isNull();
         // With no arguments at all there is still no URL, so a prompt to obtain one is returned.
         assertThat(webFetchCommand.getInitialPrompt(new String[] {})).isNotNull();
     }
 
     @Test
-    public void testWebFetch_FriendlyUnknownHostMessage() {
-        // webfetch-5: an unresolvable host surfaces a friendly, bounded reason rather than the raw
-        // (and potentially noisy/null) exception text, while preserving the stable prefix.
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            ConfigManager                mockConfigManager = mock(ConfigManager.class);
-            Configuration                mockConfig        = mock(Configuration.class);
-            Configuration.SecurityConfig mockSecurity      = mock(Configuration.SecurityConfig.class);
-            Configuration.UiConfig       mockUiConfig      = mock(Configuration.UiConfig.class);
+    public void testWebFetch_FriendlyFailureMessage() {
+        // webfetch-5: a failed fetch surfaces a friendly, bounded reason rather than the raw
+        // (and potentially noisy/null) exception text, while preserving the stable prefix. Each
+        // kind of failure's wording is covered by PageFetchTest; a refused connection is the one
+        // that can be caused here without leaving the machine.
+        security.setRequireConfirmation(false);
+        services.settings().getUi().setVerbosityLevel(1);
 
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-            when(mockConfig.getSecurity()).thenReturn(mockSecurity);
-            when(mockConfig.getUi()).thenReturn(mockUiConfig);
-            when(mockUiConfig.getVerbosityLevel()).thenReturn(1);
-            when(mockSecurity.isRequireConfirmation()).thenReturn(false);
+        int exitCode = webFetchCommand.execute(new String[] {unanswered, "Analyze", "-f"});
 
-            int exitCode = webFetchCommand.execute(new String[] {"https://cadetcoder.invalid", "Analyze", "-f"});
-
-            assertThat(exitCode).isEqualTo(1);
-            assertThat(outputCapture.getAllOutput()).contains("Failed to fetch or process:");
-            assertThat(outputCapture.getAllOutput()).contains("the host could not be resolved");
-        }
+        assertThat(exitCode).isEqualTo(1);
+        assertThat(outputCapture.getAllOutput()).contains("Failed to fetch or process:");
+        assertThat(outputCapture.getAllOutput()).contains("the connection was refused");
     }
 
     @Test
@@ -327,7 +256,7 @@ public class WebFetchCommandTest {
         // webfetch-4: the single unified parser rejects a non-numeric timeout with clear guidance,
         // regardless of which surface (manual/picocli) supplied it.
         int exitCode = webFetchCommand.execute(
-                new String[] {"https://cadetcoder.invalid", "Analyze", "-t", "abc", "-f"});
+                new String[] {unanswered, "Analyze", "-t", "abc", "-f"});
 
         assertThat(exitCode).isEqualTo(1);
         assertThat(outputCapture.getAllOutput()).contains("Invalid timeout value: abc");
@@ -337,7 +266,7 @@ public class WebFetchCommandTest {
     public void testWebFetch_NonPositiveTimeoutRejected() {
         // webfetch-4: a non-positive timeout is rejected up front.
         int exitCode = webFetchCommand.execute(
-                new String[] {"https://cadetcoder.invalid", "Analyze", "-t", "0", "-f"});
+                new String[] {unanswered, "Analyze", "-t", "0", "-f"});
 
         assertThat(exitCode).isEqualTo(1);
         assertThat(outputCapture.getAllOutput()).contains("Timeout must be a positive integer");

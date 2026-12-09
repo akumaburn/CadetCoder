@@ -1,11 +1,15 @@
 package com.eonmux.cadetcoder;
 
 import com.eonmux.cadetcoder.build.BuildInfo;
+import com.eonmux.cadetcoder.commands.CommandRegistry;
 import com.eonmux.cadetcoder.commands.InputRouter;
-import com.eonmux.cadetcoder.config.ConfigManager;
+import com.eonmux.cadetcoder.config.CadetHome;
 import com.eonmux.cadetcoder.config.Configuration;
-import com.eonmux.cadetcoder.test.AiTestSupport;
+import com.eonmux.cadetcoder.config.UiConfig;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.test.UnreachableModel;
+import com.eonmux.cadetcoder.testing.TestServices;
+import com.eonmux.cadetcoder.testing.TestSurroundings;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -21,6 +25,7 @@ import java.util.Arrays;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -50,48 +55,41 @@ public class MainCliTest {
 
     private TestOutputCapture outputCapture;
 
-    // Saved configuration state: these tests exercise the CLI's configuration overrides against the
-    // shared ConfigManager singleton, so every touched value is restored afterwards.
-    private boolean savedReadOnly;
-    private boolean savedColorEnabled;
-    private boolean savedGitEnabled;
-    private boolean savedDebugEnabled;
-    private int     savedVerbosity;
-    private String  savedBaseDir;
-    private String  savedIndexLocation;
-    private String  savedLogFile;
+    private TestServices persisted;
+    private String       originalUserHome;
 
     @Before
     public void setUp() {
+        originalUserHome = System.getProperty("user.home");
+        System.setProperty("user.home", tempFolder.getRoot().getAbsolutePath());
+        // Where a run of the program keeps its files: the home it finds under user.home.
+        persisted = TestServices.create(CadetHome.ofUser().directory());
         // Any command that falls through to chat must stay offline.
-        AiTestSupport.installOfflineStub();
+        persist(UnreachableModel::configure);
         outputCapture = new TestOutputCapture();
-
-        Configuration config = ConfigManager.getInstance().getConfig();
-        savedReadOnly      = config.getSecurity().isReadOnlyMode();
-        savedColorEnabled  = config.getUi().isColorEnabled();
-        savedGitEnabled    = config.getGit().isEnabled();
-        savedDebugEnabled  = config.getLogging().isDebugEnabled();
-        savedVerbosity     = config.getUi().getVerbosityLevel();
-        savedBaseDir       = config.getBaseDir();
-        savedIndexLocation = config.getIndexing().getIndexLocation();
-        savedLogFile       = config.getLogging().getLogFile();
     }
 
     @After
     public void tearDown() {
-        Configuration config = ConfigManager.getInstance().getConfig();
-        config.getSecurity().setReadOnlyMode(savedReadOnly);
-        config.getUi().setColorEnabled(savedColorEnabled);
-        config.getGit().setEnabled(savedGitEnabled);
-        config.getLogging().setDebugEnabled(savedDebugEnabled);
-        config.getUi().setVerbosityLevel(savedVerbosity);
-        config.setBaseDir(savedBaseDir);
-        config.getIndexing().setIndexLocation(savedIndexLocation);
-        config.getLogging().setLogFile(savedLogFile);
-
         outputCapture.restore();
-        AiTestSupport.reset();
+        System.setProperty("user.home", originalUserHome);
+    }
+
+    /** Saves a change to the settings file, as a person who changed it and quit would have left it. */
+    private void persist(Consumer<Configuration> change) {
+        change.accept(persisted.settings());
+        assertThat(persisted.services().config().saveConfig()).as("the settings were saved").isTrue();
+    }
+
+    /**
+     * The settings a run given these arguments goes on to use: the settings file, with the command
+     * line applied by the step {@link Main#execute} takes before it dispatches.
+     */
+    private static Configuration settingsOfARunWith(String... args) {
+        CommandLine cmd = Main.newCommandLine();
+        cmd.parseArgs(args);
+        Main run = cmd.getCommand();
+        return run.overrideConfiguration().settings();
     }
 
     // ------------------------------------------------------------------
@@ -121,7 +119,7 @@ public class MainCliTest {
     @Test
     public void commandsThatArentSubcommandsAreStillDispatchableThroughTheRegistry() {
         Class<?>[] subcommands = Main.class.getAnnotation(CommandLine.Command.class).subcommands();
-        Map<String, CommandRegistry.Command> registered = new CommandRegistry().getCommands();
+        Map<String, CommandRegistry.Command> registered = TestServices.create().registry().getCommands();
 
         // The classes deliberately dropped from the subcommand list must all still be reachable.
         for (String name : Arrays.asList("search", "quit", "shell", "config", "index", "help",
@@ -145,7 +143,7 @@ public class MainCliTest {
         // before its first line of code ran.
         for (String name : Arrays.asList("config", "help")) {
             outputCapture.reset();
-            int exitCode = Main.execute(new String[] {name});
+            int exitCode = cadet(name);
             String output = outputCapture.getAllOutput();
 
             assertThat(output)
@@ -161,7 +159,7 @@ public class MainCliTest {
     public void helpCommandResolvesToThisProjectsHelpCommandNotPicoclis() {
         // Main used to single-type-import picocli.CommandLine.HelpCommand, which outranks the
         // com.eonmux.cadetcoder.commands.* wildcard and shadowed the project's own HelpCommand.
-        int exitCode = Main.execute(new String[] {"help"});
+        int exitCode = cadet("help");
 
         assertThat(exitCode).isEqualTo(0);
         String output = outputCapture.getAllOutput();
@@ -176,7 +174,7 @@ public class MainCliTest {
 
     @Test
     public void everyRegisteredCommandRoutesToItselfRatherThanChat() {
-        CommandRegistry registry = new CommandRegistry();
+        CommandRegistry registry = TestServices.create().registry();
 
         for (String name : registry.getCommands().keySet()) {
             InputRouter.Routed routed = route(registry, name, "arg");
@@ -192,7 +190,7 @@ public class MainCliTest {
 
     @Test
     public void unknownFirstWordIsRoutedToChatWithAllArgumentsPreserved() {
-        CommandRegistry registry = new CommandRegistry();
+        CommandRegistry registry = TestServices.create().registry();
 
         InputRouter.Routed routed = route(registry, "explain-this-repository", "please");
 
@@ -202,7 +200,7 @@ public class MainCliTest {
 
     @Test
     public void commandRoutingIsCaseInsensitive() {
-        CommandRegistry registry = new CommandRegistry();
+        CommandRegistry registry = TestServices.create().registry();
 
         assertThat(route(registry, "HELP").getName()).isEqualTo("help");
         assertThat(route(registry, "HELP").isKnown()).isTrue();
@@ -210,7 +208,7 @@ public class MainCliTest {
 
     @Test
     public void routingMissingInputAsksForNothing() {
-        CommandRegistry registry = new CommandRegistry();
+        CommandRegistry registry = TestServices.create().registry();
 
         assertThat(route(registry).isEmpty()).isTrue();
         assertThat(InputRouter.route((String[]) null, null, InputRouter.Mode.ARGV).isEmpty())
@@ -231,7 +229,7 @@ public class MainCliTest {
         File script = tempFolder.newFile("commands.cadet");
         Files.writeString(script.toPath(), "# a comment\n\n   \ntheme list\n");
 
-        int exitCode = Main.execute(new String[] {"-s", script.getAbsolutePath()});
+        int exitCode = cadet("-s", script.getAbsolutePath());
 
         String output = outputCapture.getAllOutput();
         assertThat(exitCode).isEqualTo(0);
@@ -250,7 +248,7 @@ public class MainCliTest {
         // 'help <unknown>' is a deterministic, offline failure (exit 1).
         Files.writeString(script.toPath(), "theme list\nhelp no-such-command\n");
 
-        int exitCode = Main.execute(new String[] {"-s", script.getAbsolutePath()});
+        int exitCode = cadet("-s", script.getAbsolutePath());
 
         assertThat(exitCode).isEqualTo(1);
         String output = outputCapture.getAllOutput();
@@ -261,7 +259,7 @@ public class MainCliTest {
     public void scriptModeRejectsAMissingScriptFile() {
         Path missing = tempFolder.getRoot().toPath().resolve("does-not-exist.cadet");
 
-        int exitCode = Main.execute(new String[] {"-s", missing.toString()});
+        int exitCode = cadet("-s", missing.toString());
 
         assertThat(exitCode).isEqualTo(1);
         assertThat(outputCapture.getAllOutput()).contains("Script file not found");
@@ -275,7 +273,7 @@ public class MainCliTest {
         AtomicBoolean guard = scriptModeGuard();
         guard.set(true); // simulate an outer script already running
         try {
-            int exitCode = Main.execute(new String[] {"-s", script.getAbsolutePath()});
+            int exitCode = cadet("-s", script.getAbsolutePath());
 
             assertThat(exitCode).isEqualTo(1);
             String output = outputCapture.getAllOutput();
@@ -292,7 +290,7 @@ public class MainCliTest {
 
     @Test
     public void shortHelpOptionIsAccepted() {
-        int exitCode = Main.execute(new String[] {"-h"});
+        int exitCode = cadet("-h");
 
         assertThat(exitCode).isEqualTo(0);
         String output = outputCapture.getAllOutput();
@@ -303,7 +301,7 @@ public class MainCliTest {
 
     @Test
     public void shortVersionOptionIsAccepted() {
-        int exitCode = Main.execute(new String[] {"-V"});
+        int exitCode = cadet("-V");
 
         assertThat(exitCode).isEqualTo(0);
         String output = outputCapture.getAllOutput();
@@ -346,7 +344,7 @@ public class MainCliTest {
 
     @Test
     public void noArgumentsPrintsAShortOnboardingBannerInsteadOfAUsageDump() {
-        int exitCode = Main.execute(new String[0]);
+        int exitCode = cadet();
 
         assertThat(exitCode).isEqualTo(0);
         String output = outputCapture.getAllOutput();
@@ -370,11 +368,11 @@ public class MainCliTest {
     public void aMissingGitRepositoryIsNotReportedAsAnErrorOnStartup() {
         // Git is optional (--no-git exists), and auto-commit is off by default, so a run in a
         // directory without a repository must not probe Git at all.
-        assertThat(ConfigManager.getInstance().getConfig().getGit().isAutoCommitEnabled())
+        assertThat(persisted.settings().getGit().isAutoCommitEnabled())
                 .as("this test assumes the default: auto-commit disabled")
                 .isFalse();
 
-        Main.execute(new String[0]);
+        cadet();
 
         String output = outputCapture.getAllOutput();
         assertThat(output).doesNotContain("Git repository not found");
@@ -388,83 +386,84 @@ public class MainCliTest {
     // ------------------------------------------------------------------
 
     @Test
-    public void persistedReadOnlyModeSurvivesARunWithoutTheFlag() {
-        Configuration config = ConfigManager.getInstance().getConfig();
-        config.getSecurity().setReadOnlyMode(true);
+    public void persistedReadOnlyModeSurvivesARunWithoutTheFlag() throws Exception {
+        persist(config -> config.getSecurity().setReadOnlyMode(true));
 
-        int exitCode = Main.execute(new String[0]);
+        int exitCode = cadet();
 
         assertThat(exitCode).isEqualTo(0);
-        assertThat(config.getSecurity().isReadOnlyMode())
+        assertThat(settingsOfARunWith().getSecurity().isReadOnlyMode())
                 .as("--read-only was absent, so the persisted value must be left alone; it used to "
                     + "be reset to false and then written back to disk by the next saveConfig()")
                 .isTrue();
     }
 
     @Test
-    public void readOnlyFlagStillEnablesReadOnlyMode() {
-        Configuration config = ConfigManager.getInstance().getConfig();
-        config.getSecurity().setReadOnlyMode(false);
+    public void readOnlyFlagStillEnablesReadOnlyMode() throws Exception {
+        persist(config -> config.getSecurity().setReadOnlyMode(false));
 
-        int exitCode = Main.execute(new String[] {"--read-only"});
+        int exitCode = cadet("--read-only");
 
         assertThat(exitCode).isEqualTo(0);
-        assertThat(config.getSecurity().isReadOnlyMode()).isTrue();
+        assertThat(settingsOfARunWith("--read-only").getSecurity().isReadOnlyMode()).isTrue();
     }
 
     @Test
-    public void explicitlyNegatedReadOnlyFlagStillDisablesReadOnlyMode() {
-        Configuration config = ConfigManager.getInstance().getConfig();
-        config.getSecurity().setReadOnlyMode(true);
+    public void explicitlyNegatedReadOnlyFlagStillDisablesReadOnlyMode() throws Exception {
+        persist(config -> config.getSecurity().setReadOnlyMode(true));
 
-        int exitCode = Main.execute(new String[] {"--read-only=false"});
+        int exitCode = cadet("--read-only=false");
 
         assertThat(exitCode).isEqualTo(0);
-        assertThat(config.getSecurity().isReadOnlyMode())
+        assertThat(settingsOfARunWith("--read-only=false").getSecurity().isReadOnlyMode())
                 .as("an explicit --read-only=false is a real user choice and must be applied")
                 .isFalse();
     }
 
     @Test
-    public void persistedUiGitAndLoggingFlagsSurviveARunWithoutTheirFlags() {
-        Configuration config = ConfigManager.getInstance().getConfig();
-        config.getUi().setColorEnabled(false);
-        config.getGit().setEnabled(false);
-        config.getLogging().setDebugEnabled(true);
-        config.getUi().setVerbosityLevel(Configuration.UiConfig.VERBOSITY.VERBOSE.ordinal());
+    public void persistedUiGitAndLoggingFlagsSurviveARunWithoutTheirFlags() throws Exception {
+        persist(config -> {
+            config.getUi().setColorEnabled(false);
+            config.getGit().setEnabled(false);
+            config.getLogging().setDebugEnabled(true);
+            config.getUi().setVerbosityLevel(UiConfig.VERBOSITY.VERBOSE.ordinal());
+        });
 
-        Main.execute(new String[0]);
+        cadet();
 
+        Configuration config = settingsOfARunWith();
         assertThat(config.getUi().isColorEnabled()).as("--no-color was absent").isFalse();
         assertThat(config.getGit().isEnabled()).as("--no-git was absent").isFalse();
         assertThat(config.getLogging().isDebugEnabled()).as("--debug was absent").isTrue();
         assertThat(config.getUi().getVerbosityLevel())
                 .as("--verbose was absent")
-                .isEqualTo(Configuration.UiConfig.VERBOSITY.VERBOSE.ordinal());
+                .isEqualTo(UiConfig.VERBOSITY.VERBOSE.ordinal());
     }
 
     @Test
-    public void noGitFlagStillDisablesGitIntegration() {
-        Configuration config = ConfigManager.getInstance().getConfig();
-        config.getGit().setEnabled(true);
+    public void noGitFlagStillDisablesGitIntegration() throws Exception {
+        persist(config -> config.getGit().setEnabled(true));
 
-        Main.execute(new String[] {"--no-git"});
+        cadet("--no-git");
 
-        assertThat(config.getGit().isEnabled()).isFalse();
+        assertThat(settingsOfARunWith("--no-git").getGit().isEnabled()).isFalse();
     }
 
     @Test
-    public void persistedBaseDirIndexLocationAndLogFileSurviveARunWithoutBaseDirFlag() {
-        Configuration config = ConfigManager.getInstance().getConfig();
-        config.setBaseDir("/custom/cadet-home");
-        config.getIndexing().setIndexLocation("/custom/index");
-        config.getLogging().setLogFile("/custom/logs/cadet.log");
+    public void persistedBaseDirIndexLocationAndLogFileSurviveARunWithoutBaseDirFlag() throws Exception {
+        String custom = tempFolder.newFolder("custom").getAbsolutePath();
+        persist(config -> {
+            config.setBaseDir(custom + "/cadet-home");
+            config.getIndexing().setIndexLocation(custom + "/index");
+            config.getLogging().setLogFile(custom + "/logs/cadet.log");
+        });
 
-        Main.execute(new String[0]);
+        cadet();
 
-        assertThat(config.getBaseDir()).isEqualTo("/custom/cadet-home");
-        assertThat(config.getIndexing().getIndexLocation()).isEqualTo("/custom/index");
-        assertThat(config.getLogging().getLogFile()).isEqualTo("/custom/logs/cadet.log");
+        Configuration config = settingsOfARunWith();
+        assertThat(config.getBaseDir()).isEqualTo(custom + "/cadet-home");
+        assertThat(config.getIndexing().getIndexLocation()).isEqualTo(custom + "/index");
+        assertThat(config.getLogging().getLogFile()).isEqualTo(custom + "/logs/cadet.log");
     }
 
     /**
@@ -482,7 +481,7 @@ public class MainCliTest {
         String target = tempFolder.getRoot().getAbsolutePath();
         outputCapture.startCapture();
         try {
-            Main.execute(new String[] {"--debug", "--base-dir", target});
+            cadet("--debug", "--base-dir", target);
         } finally {
             outputCapture.stopCapture();
             forgetDebugLogger();
@@ -511,12 +510,12 @@ public class MainCliTest {
     }
 
     @Test
-    public void baseDirFlagStillOverridesTheDerivedPaths() {
-        Configuration config = ConfigManager.getInstance().getConfig();
-        String        target = tempFolder.getRoot().getAbsolutePath();
+    public void baseDirFlagStillOverridesTheDerivedPaths() throws Exception {
+        String target = tempFolder.getRoot().getAbsolutePath();
 
-        Main.execute(new String[] {"--base-dir", target});
+        cadet("--base-dir", target);
 
+        Configuration config = settingsOfARunWith("--base-dir", target);
         assertThat(config.getBaseDir()).isEqualTo(target);
         assertThat(config.getIndexing().getIndexLocation()).isEqualTo(target + "/index");
         assertThat(config.getLogging().getLogFile()).isEqualTo(target + "/logs/cadet.log");
@@ -532,24 +531,10 @@ public class MainCliTest {
         Path named = tempFolder.newFolder("named-config").toPath().resolve("config.json");
         Files.writeString(named, "{\"ai\":{\"model\":\"a-model-only-this-file-names\"}}");
 
-        try {
-            Main.execute(new String[] {"--config", named.toString()});
+        cadet("--config", named.toString());
 
-            assertThat(ConfigManager.getInstance().getConfig().getAi().getModel())
-                    .isEqualTo("a-model-only-this-file-names");
-        } finally {
-            // The manager is process-wide, and this one has been pointed at a folder the rule is
-            // about to delete. Left standing, every test after this one reads a file that is gone.
-            forget("chosen");
-            forget("instance");
-        }
-    }
-
-    /** Clears one of {@link ConfigManager}'s static fields, so the next caller rebuilds it. */
-    private static void forget(String field) throws Exception {
-        Field held = ConfigManager.class.getDeclaredField(field);
-        held.setAccessible(true);
-        held.set(null, null);
+        assertThat(settingsOfARunWith("--config", named.toString()).getAi().getModel())
+                .isEqualTo("a-model-only-this-file-names");
     }
 
     // ------------------------------------------------------------------
@@ -568,7 +553,7 @@ public class MainCliTest {
 
     @SuppressWarnings ("unchecked")
     private static AtomicBoolean scriptModeGuard() throws ReflectiveOperationException {
-        Field field = Main.class.getDeclaredField("SCRIPT_MODE_ACTIVE");
+        Field field = InvocationRun.class.getDeclaredField("SCRIPT_MODE_ACTIVE");
         field.setAccessible(true);
         return (AtomicBoolean) field.get(null);
     }
@@ -587,5 +572,10 @@ public class MainCliTest {
         public Integer call() {
             throw new IllegalStateException();
         }
+    }
+
+    /** Runs the program as its command line would, reaching nothing outside the machine. */
+    private static int cadet(String... args) {
+        return Main.execute(args, TestSurroundings.offline());
     }
 }

@@ -1,17 +1,12 @@
 package com.eonmux.cadetcoder.agents;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.PerformanceConfig;
 
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
-import org.mockito.MockedStatic;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * How many workers run at once is what the user configured.
@@ -24,8 +19,6 @@ import static org.mockito.Mockito.when;
  */
 public class TheConfiguredThreadCountIsTheOneThatIsUsedTest {
 
-    private Configuration.PerformanceConfig performance;
-
     @Before
     public void setUp() {
         System.clearProperty(WorkerPool.CONCURRENCY_PROPERTY);
@@ -36,23 +29,12 @@ public class TheConfiguredThreadCountIsTheOneThatIsUsedTest {
         System.clearProperty(WorkerPool.CONCURRENCY_PROPERTY);
     }
 
-    private ConfigManager managerWith(int threads, boolean parallel) {
-        ConfigManager manager = mock(ConfigManager.class);
-        Configuration config  = new Configuration();
-        performance = new Configuration.PerformanceConfig();
+    private int concurrencyWith(int threads, boolean parallel) {
+        PerformanceConfig performance = new PerformanceConfig();
         performance.setThreads(threads);
         performance.setParallelProcessing(parallel);
-        config.setPerformance(performance);
-        when(manager.getConfig()).thenReturn(config);
-        return manager;
-    }
-
-    private int concurrencyWith(int threads, boolean parallel) {
-        ConfigManager manager = managerWith(threads, parallel);
-        try (MockedStatic<ConfigManager> configured = mockStatic(ConfigManager.class)) {
-            configured.when(ConfigManager::getInstance).thenReturn(manager);
-            return WorkerPool.concurrency();
-        }
+        // Only how many run at once is asked, so no worker runs and no scope of one ever ends.
+        return new WorkerPool(performance, scope -> { }).concurrency();
     }
 
     @Test
@@ -88,7 +70,7 @@ public class TheConfiguredThreadCountIsTheOneThatIsUsedTest {
 
     @Test
     public void theShippedDefaultIsWhatTheToolUsedToRunAtAnyway() {
-        assertThat(new Configuration.PerformanceConfig().getThreads())
+        assertThat(new PerformanceConfig().getThreads())
                 .isEqualTo(WorkerPool.DEFAULT_CONCURRENCY);
     }
 }

@@ -1,5 +1,10 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.ai.parsing.AIAction;
+import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.testing.TestServices;
+import com.eonmux.cadetcoder.util.ProjectTreeWalk;
 import org.junit.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -22,85 +27,87 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class OnlyApathArgumentIsRepairedAsApathTest {
 
-    private final ChatCommand chat  = new ChatCommand();
-    private final ActionPaths paths = new ActionPaths(chat);
+    private final ChatCommand chat  = TestServices.create().command(ChatCommand.class);
+    private final ActionPaths paths = new ActionPaths(chat,
+                                                      new ProjectTreeWalk(new Configuration().getIndexing()),
+                                                      new FileSearchMemory(ManualTicker.standing()));
 
     private ChatContext conversationThatFound(String name, String where) {
         ChatContext context = new ChatContext();
-        context.getFoundFiles().put(name, where);
+        context.rememberFoundFile(name, where);
         return context;
     }
 
-    private static ChatCommand.AIAction action(String command, String... arguments) {
-        return new ChatCommand.AIAction(command, arguments, "because the task needs it");
+    private static AIAction action(String command, String... arguments) {
+        return new AIAction(command, arguments, "because the task needs it");
     }
 
     @Test
     public void ashellCommandLineIsNotTreatedAsApath() {
-        ChatCommand.AIAction shell =
+        AIAction shell =
                 action("bash", "ls src/main/java/com/example/");
 
-        paths.substituteFoundPaths(shell, conversationThatFound("Example.java",
-                                                                "src/main/java/app/Example.java"));
+        AIAction repaired = paths.substituteFoundPaths(
+                shell, conversationThatFound("Example.java", "src/main/java/app/Example.java"));
 
-        assertThat(shell.arguments).containsExactly("ls src/main/java/com/example/");
+        assertThat(repaired.arguments()).containsExactly("ls src/main/java/com/example/");
     }
 
     @Test
     public void asearchPatternIsNotTreatedAsApath() {
-        ChatCommand.AIAction search = action("grep", "placeholder", "--path=src");
+        AIAction search = action("grep", "placeholder", "--path=src");
 
-        paths.substituteFoundPaths(search, conversationThatFound("Example.java",
-                                                                "src/main/java/app/Example.java"));
+        AIAction repaired = paths.substituteFoundPaths(
+                search, conversationThatFound("Example.java", "src/main/java/app/Example.java"));
 
-        assertThat(search.arguments).containsExactly("placeholder", "--path=src");
+        assertThat(repaired.arguments()).containsExactly("placeholder", "--path=src");
     }
 
     /** {@code glob}'s argument is a pattern too, and the path it searches is an option. */
     @Test
     public void aglobPatternIsNotTreatedAsApath() {
-        ChatCommand.AIAction glob = action("glob", "**/Example.java");
+        AIAction glob = action("glob", "**/Example.java");
 
-        paths.substituteFoundPaths(glob, conversationThatFound("Example.java",
-                                                               "src/main/java/app/Example.java"));
+        AIAction repaired = paths.substituteFoundPaths(
+                glob, conversationThatFound("Example.java", "src/main/java/app/Example.java"));
 
-        assertThat(glob.arguments).containsExactly("**/Example.java");
+        assertThat(repaired.arguments()).containsExactly("**/Example.java");
     }
 
     /** The repair the feature exists for still happens. */
     @Test
     public void abareFilenameInApathArgumentIsStillRepaired() {
-        ChatCommand.AIAction read = action("read", "Example.java");
+        AIAction read = action("read", "Example.java");
 
-        paths.substituteFoundPaths(read, conversationThatFound("Example.java",
-                                                               "src/main/java/app/Example.java"));
+        AIAction repaired = paths.substituteFoundPaths(
+                read, conversationThatFound("Example.java", "src/main/java/app/Example.java"));
 
-        assertThat(read.arguments).containsExactly("src/main/java/app/Example.java");
+        assertThat(repaired.arguments()).containsExactly("src/main/java/app/Example.java");
     }
 
     /** {@code suggest} takes its path second, so the first argument is left alone. */
     @Test
     public void thesuggestionTypeIsNotTreatedAsApath() {
-        ChatCommand.AIAction suggest = action("suggest", "tests", "Example.java");
+        AIAction suggest = action("suggest", "tests", "Example.java");
 
-        paths.substituteFoundPaths(suggest, conversationThatFound("Example.java",
-                                                                  "src/main/java/app/Example.java"));
+        AIAction repaired = paths.substituteFoundPaths(
+                suggest, conversationThatFound("Example.java", "src/main/java/app/Example.java"));
 
-        assertThat(suggest.arguments)
+        assertThat(repaired.arguments())
                 .containsExactly("tests", "src/main/java/app/Example.java");
     }
 
     /** {@code multiread} takes a list of paths, and every one of them is repairable. */
     @Test
     public void everyPathOfAmultireadIsRepaired() {
-        ChatCommand.AIAction multiread =
+        AIAction multiread =
                 action("multiread", "Example.java", "Other.java", "--limit=40");
 
         ChatContext context = conversationThatFound("Example.java", "src/main/java/app/Example.java");
-        context.getFoundFiles().put("Other.java", "src/main/java/app/Other.java");
-        paths.substituteFoundPaths(multiread, context);
+        context.rememberFoundFile("Other.java", "src/main/java/app/Other.java");
+        AIAction repaired = paths.substituteFoundPaths(multiread, context);
 
-        assertThat(multiread.arguments)
+        assertThat(repaired.arguments())
                 .containsExactly("src/main/java/app/Example.java",
                                  "src/main/java/app/Other.java",
                                  "--limit=40");

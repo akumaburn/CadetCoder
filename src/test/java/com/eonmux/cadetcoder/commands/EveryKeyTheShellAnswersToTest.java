@@ -88,13 +88,13 @@ public class EveryKeyTheShellAnswersToTest {
     public void escapeTakesTheModesBackInTheOrderTheyWereEntered() {
         // The press that cancels a question must not also drop a selection made before the question
         // appeared, so these are taken one at a time, innermost first.
-        assertThat(ShellKeys.dismissal(true, true, true, true, true))
+        assertThat(new ShellKeys.EscapeContext(true, true, true, true, true).dismissal())
                 .isEqualTo(ShellKeys.Dismissal.PROMPT);
-        assertThat(ShellKeys.dismissal(false, true, true, true, true))
+        assertThat(new ShellKeys.EscapeContext(false, true, true, true, true).dismissal())
                 .isEqualTo(ShellKeys.Dismissal.SELECT_MODE);
-        assertThat(ShellKeys.dismissal(false, false, true, true, true))
+        assertThat(new ShellKeys.EscapeContext(false, false, true, true, true).dismissal())
                 .isEqualTo(ShellKeys.Dismissal.SELECTION);
-        assertThat(ShellKeys.dismissal(false, false, false, true, true))
+        assertThat(new ShellKeys.EscapeContext(false, false, false, true, true).dismissal())
                 .isEqualTo(ShellKeys.Dismissal.FOCUS);
     }
 
@@ -102,9 +102,9 @@ public class EveryKeyTheShellAnswersToTest {
     public void escapeClearsTheLineWhenThereIsNoModeLeftToLeave() {
         // The line is the only one of these that is not a mode, so it comes last: Escape on a
         // half-written line that was going nowhere is the other half of Ctrl+U.
-        assertThat(ShellKeys.dismissal(false, false, false, false, true))
+        assertThat(new ShellKeys.EscapeContext(false, false, false, false, true).dismissal())
                 .isEqualTo(ShellKeys.Dismissal.INPUT);
-        assertThat(ShellKeys.dismissal(false, false, false, false, false))
+        assertThat(new ShellKeys.EscapeContext(false, false, false, false, false).dismissal())
                 .isEqualTo(ShellKeys.Dismissal.NOTHING);
     }
 

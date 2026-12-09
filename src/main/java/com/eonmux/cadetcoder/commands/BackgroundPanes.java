@@ -9,6 +9,7 @@ import com.eonmux.cadetcoder.jobs.JobRegistry;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -17,13 +18,15 @@ import java.util.Optional;
  * <h2>Why workers and jobs are listed together</h2>
  *
  * <p>They are the same thing to the person watching: work that is going on while the prompt stays
- * free. They were reachable by different routes and reported in different places -- a worker only
- * through {@code Tab}, a job only by typing {@code job list} -- so the one question anybody
- * actually asks, "what is running", had no single answer. Here they are one list in one order:
- * every worker, then every job, each as the registry lists it.</p>
+ * free. Reached by different routes and reported in different places -- a worker only through
+ * {@code Tab}, a job only by typing {@code job list} -- the one question anybody actually asks,
+ * "what is running", has no single answer. Here they are one list in one order: every worker, then
+ * every job, each as the registry lists it.</p>
  *
  * <p>This is where the registries are read, so the console's own classes hold no knowledge of
  * either. They are given panes and rows, and draw them.</p>
+ *
+ * <p>Thread-safe: it holds nothing but the session's registers, which are.</p>
  */
 final class BackgroundPanes {
 
@@ -58,7 +61,18 @@ final class BackgroundPanes {
     record Row(BackgroundPane pane, Liveness liveness, String name, String state, String detail) {
     }
 
-    private BackgroundPanes() {
+    /** The session's most recent workers run. */
+    private final WorkerRegistry workers;
+    /** The session's background jobs. */
+    private final JobRegistry    jobs;
+
+    /**
+     * @param workers the session's most recent workers run
+     * @param jobs    the session's background jobs
+     */
+    BackgroundPanes(WorkerRegistry workers, JobRegistry jobs) {
+        this.workers = Objects.requireNonNull(workers, "workers");
+        this.jobs    = Objects.requireNonNull(jobs, "jobs");
     }
 
     /**
@@ -70,12 +84,12 @@ final class BackgroundPanes {
      *
      * @return every worker then every job, in registry order; empty when neither has any
      */
-    static List<BackgroundPane> all() {
+    List<BackgroundPane> all() {
         List<BackgroundPane> panes = new ArrayList<>();
-        for (int number : WorkerRegistry.numbers()) {
+        for (int number : workers.numbers()) {
             panes.add(BackgroundPane.worker(number));
         }
-        for (BackgroundJob job : JobRegistry.all()) {
+        for (BackgroundJob job : jobs.all()) {
             panes.add(BackgroundPane.job(job.id()));
         }
         return List.copyOf(panes);
@@ -86,27 +100,40 @@ final class BackgroundPanes {
      *
      * @return the rows, in the same order as {@link #all()}
      */
-    static List<Row> rows() {
+    List<Row> rows() {
         List<Row> rows = new ArrayList<>();
-        Optional<WorkerRun> run = WorkerRegistry.mostRecent();
-        for (int number : WorkerRegistry.numbers()) {
+        WorkerRun run = workers.mostRecent().orElse(null);
+        for (int number : workers.numbers()) {
             rows.add(workerRow(run, number));
         }
-        for (BackgroundJob job : JobRegistry.all()) {
+        for (BackgroundJob job : jobs.all()) {
             rows.add(jobRow(job));
         }
         return List.copyOf(rows);
     }
 
     /**
-     * @param run    the run the worker belongs to, when there is one
+     * @param id a job's id, as its pane names it
+     * @return the job, or empty when there is no longer one by that id
+     */
+    Optional<BackgroundJob> job(String id) {
+        return jobs.find(id);
+    }
+
+    /** @return the most recent workers run, running or finished; empty when there has been none */
+    Optional<WorkerRun> workers() {
+        return workers.mostRecent();
+    }
+
+    /**
+     * @param run    the run the worker belongs to, or {@code null} when there is none
      * @param number the worker's number
      * @return its line of the overview
      */
-    private static Row workerRow(Optional<WorkerRun> run, int number) {
-        Optional<WorkerTask> task = run.flatMap(r -> r.taskFor(number));
-        String label = task.map(WorkerTask::label).orElse("");
-        return run.flatMap(r -> r.resultFor(number))
+    private static Row workerRow(WorkerRun run, int number) {
+        Optional<WorkerRun> known = Optional.ofNullable(run);
+        String label = known.flatMap(r -> r.taskFor(number)).map(WorkerTask::label).orElse("");
+        return known.flatMap(r -> r.resultFor(number))
                   .map(result -> switch (result.status()) {
                       case COMPLETED -> new Row(BackgroundPane.worker(number), Liveness.DONE,
                                                 "worker " + number, "done", label);

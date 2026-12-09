@@ -8,14 +8,21 @@ package com.eonmux.cadetcoder.harness.model;
  * leaves the agent predicting about a world it is not in, and everything downstream -- the ledger,
  * the certificate, the plan -- goes on looking healthy while it does.</p>
  */
-public class GroundingException extends ModelException {
+public final class GroundingException extends ModelException {
 
     private static final long serialVersionUID = 1L;
 
+    /**
+     * @param message what went wrong
+     */
     public GroundingException(String message) {
         super(message);
     }
 
+    /**
+     * @param message what went wrong
+     * @param cause   what it went wrong because of
+     */
     public GroundingException(String message, Throwable cause) {
         super(message, cause);
     }

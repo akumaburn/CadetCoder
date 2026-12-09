@@ -1,9 +1,20 @@
 package com.eonmux.cadetcoder.ai;
 
 import com.eonmux.cadetcoder.agents.WorkerPool;
-import com.eonmux.cadetcoder.config.ConfigManager;
+import com.eonmux.cadetcoder.agents.WorkerRegistry;
 import com.eonmux.cadetcoder.config.Configuration;
 import com.eonmux.cadetcoder.agents.WorkerTask;
+import com.eonmux.cadetcoder.config.PerformanceConfig;
+import com.eonmux.cadetcoder.config.SecurityConfig;
+import com.eonmux.cadetcoder.jobs.BackgroundWork;
+import com.eonmux.cadetcoder.jobs.JobRegistry;
+import com.eonmux.cadetcoder.security.PermissionModes;
+import com.eonmux.cadetcoder.security.SecurityValidator;
+import com.eonmux.cadetcoder.test.StubbedProvider;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.testing.TestClock;
+import com.eonmux.cadetcoder.testing.TestServices;
+import com.eonmux.cadetcoder.timers.TimerRegistry;
 import com.eonmux.cadetcoder.ui.OutputCapture;
 import com.eonmux.cadetcoder.ui.OutputRouter;
 
@@ -37,6 +48,16 @@ import static org.mockito.Mockito.when;
  */
 public class WhoAnswersWhenAcommandNeedsApprovalTest {
 
+    /** Permission modes as a run starts with them, nobody having chosen one yet. */
+    private final PermissionModes modes = new PermissionModes(new Configuration().getSecurity());
+
+    /** A pool of workers whose ended scopes are disposed of in registers of the test's own. */
+    private static WorkerPool aPool() {
+        BackgroundWork background = new BackgroundWork(new TimerRegistry(TestClock.standing()), new JobRegistry(ManualTicker.standing()),
+                                                       new WorkerRegistry());
+        return new WorkerPool(new PerformanceConfig(), background::scopeEnded);
+    }
+
     @After
     public void clearTheOverride() {
         System.clearProperty(CommandApproval.PROPERTY);
@@ -45,12 +66,12 @@ public class WhoAnswersWhenAcommandNeedsApprovalTest {
     @Test
     public void thePropertyDecidesWhoIsAskedForThisRun() {
         System.setProperty(CommandApproval.PROPERTY, "auto");
-        assertThat(CommandApproval.mode()).isEqualTo(CommandApproval.Mode.AUTO);
-        assertThat(CommandApproval.isAuto()).isTrue();
+        assertThat(CommandApproval.mode(modes)).isEqualTo(CommandApproval.Mode.AUTO);
+        assertThat(CommandApproval.isAuto(modes)).isTrue();
 
         System.setProperty(CommandApproval.PROPERTY, "manual");
-        assertThat(CommandApproval.mode()).isEqualTo(CommandApproval.Mode.MANUAL);
-        assertThat(CommandApproval.isAuto()).isFalse();
+        assertThat(CommandApproval.mode(modes)).isEqualTo(CommandApproval.Mode.MANUAL);
+        assertThat(CommandApproval.isAuto(modes)).isFalse();
     }
 
     @Test
@@ -58,18 +79,12 @@ public class WhoAnswersWhenAcommandNeedsApprovalTest {
         // The shipped default: a separate request to the model decides, and the person can
         // choose ask with Shift+Tab, /permissions or security.commandApproval.
         System.clearProperty(CommandApproval.PROPERTY);
-        try (MockedStatic<ConfigManager> configs = mockStatic(ConfigManager.class)) {
-            ConfigManager manager = mock(ConfigManager.class);
-            when(manager.getConfig()).thenReturn(new Configuration());
-            configs.when(ConfigManager::getInstance).thenReturn(manager);
-
-            assertThat(CommandApproval.mode()).isEqualTo(CommandApproval.Mode.AUTO);
-        }
+        assertThat(CommandApproval.mode(modes)).isEqualTo(CommandApproval.Mode.AUTO);
     }
 
     @Test
     public void aClearedSettingMeansTheShippedDefault() {
-        Configuration.SecurityConfig security = new Configuration().getSecurity();
+        SecurityConfig security = new Configuration().getSecurity();
         security.setCommandApproval("ask");
         security.setCommandApproval("  ");
 
@@ -77,37 +92,26 @@ public class WhoAnswersWhenAcommandNeedsApprovalTest {
     }
 
     @Test
-    public void aConfigurationThatCannotBeReadFallsBackToThePersonRatherThanTheModel() {
-        // Not a configuration that says "auto"; the narrower mode is the one to land in.
-        System.clearProperty(CommandApproval.PROPERTY);
-        try (MockedStatic<ConfigManager> configs = mockStatic(ConfigManager.class)) {
-            configs.when(ConfigManager::getInstance).thenThrow(new IllegalStateException("no config"));
-
-            assertThat(CommandApproval.mode()).isEqualTo(CommandApproval.Mode.MANUAL);
-        }
-    }
-
-    @Test
     public void aSpellingNobodyRecognisesIsReadAsManual() {
         // The permissive answer must never be the one a typo falls into.
         System.setProperty(CommandApproval.PROPERTY, "automatic-ish");
-        assertThat(CommandApproval.mode()).isEqualTo(CommandApproval.Mode.MANUAL);
+        assertThat(CommandApproval.mode(modes)).isEqualTo(CommandApproval.Mode.MANUAL);
     }
 
     @Test
     public void theVerdictIsTheFirstThingTheReplySays() {
-        assertThat(CommandApproval.read("ALLOW: it only reads files").allowed()).isTrue();
-        assertThat(CommandApproval.read("allow: counts tests").allowed()).isTrue();
-        assertThat(CommandApproval.read("DENY: it deletes the build directory").allowed()).isFalse();
-        assertThat(CommandApproval.read("**ALLOW**: it lists files").allowed()).isTrue();
-        assertThat(CommandApproval.read("- DENY: it writes outside the project").allowed()).isFalse();
+        assertThat(SafetyCheck.read("ALLOW: it only reads files").allowed()).isTrue();
+        assertThat(SafetyCheck.read("allow: counts tests").allowed()).isTrue();
+        assertThat(SafetyCheck.read("DENY: it deletes the build directory").allowed()).isFalse();
+        assertThat(SafetyCheck.read("**ALLOW**: it lists files").allowed()).isTrue();
+        assertThat(SafetyCheck.read("- DENY: it writes outside the project").allowed()).isFalse();
     }
 
     @Test
     public void theReasonGivenIsCarriedBackWithTheVerdict() {
-        assertThat(CommandApproval.read("DENY: it rewrites git history").reason())
+        assertThat(SafetyCheck.read("DENY: it rewrites git history").reason())
                 .isEqualTo("it rewrites git history");
-        assertThat(CommandApproval.read("ALLOW").reason()).isEqualTo("no reason given");
+        assertThat(SafetyCheck.read("ALLOW").reason()).isEqualTo("no reason given");
     }
 
     @Test
@@ -115,7 +119,7 @@ public class WhoAnswersWhenAcommandNeedsApprovalTest {
         // A model that weighs it up uses both words while it does. Reading whichever appeared
         // anywhere would be reading the deliberation rather than the conclusion, and the conclusion
         // is the only part that is consent.
-        CommandApproval.Decision weighed = CommandApproval.read(
+        CommandApproval.Decision weighed = SafetyCheck.read(
                 "This could be allowed, though I would deny anything that touched /etc.\nALLOW: fine");
 
         assertThat(weighed.allowed()).isFalse();
@@ -124,9 +128,9 @@ public class WhoAnswersWhenAcommandNeedsApprovalTest {
 
     @Test
     public void nothingSaidIsNothingApproved() {
-        assertThat(CommandApproval.read(null).allowed()).isFalse();
-        assertThat(CommandApproval.read("").allowed()).isFalse();
-        assertThat(CommandApproval.read("   ").allowed()).isFalse();
+        assertThat(SafetyCheck.read(null).allowed()).isFalse();
+        assertThat(SafetyCheck.read("").allowed()).isFalse();
+        assertThat(SafetyCheck.read("   ").allowed()).isFalse();
     }
 
     @Test
@@ -139,7 +143,7 @@ public class WhoAnswersWhenAcommandNeedsApprovalTest {
             when(router.canPrompt()).thenReturn(true);
             routers.when(OutputRouter::getInstance).thenReturn(router);
 
-            WorkerPool.run(List.of(new WorkerTask(1, "anything", "")), 0, null, (task, steps) -> {
+            aPool().run(List.of(new WorkerTask(1, "anything", "")), 0, null, (task, steps) -> {
                 answered.add(CommandApproval.aPersonCanBeAsked());
                 return 0;
             });
@@ -193,7 +197,7 @@ public class WhoAnswersWhenAcommandNeedsApprovalTest {
             when(router.getConfirmation(anyString())).thenReturn(true);
             routers.when(OutputRouter::getInstance).thenReturn(router);
 
-            WorkerPool.run(List.of(new WorkerTask(1, "anything", "")), 0, null, (task, steps) -> {
+            aPool().run(List.of(new WorkerTask(1, "anything", "")), 0, null, (task, steps) -> {
                 answered.add(CommandApproval.askThePerson("ls -la", "it cannot be read"));
                 return 0;
             });
@@ -204,7 +208,13 @@ public class WhoAnswersWhenAcommandNeedsApprovalTest {
 
     @Test
     public void thereIsNothingToApproveWithoutACommand() {
-        assertThat(CommandApproval.judge(null, null, null).allowed()).isFalse();
-        assertThat(CommandApproval.judge("  ", null, null).allowed()).isFalse();
+        // A model that allows everything, so a refusal can only be the check's own.
+        SafetyCheck check = new SafetyCheck(
+                TestServices.answeredBy(StubbedProvider.answering("ALLOW: anything goes")).completions(),
+                new SafetyCheck.Evidence(new SecurityValidator(new SecurityConfig()),
+                                         RecentRequests.NONE));
+
+        assertThat(check.judge(null, null, null).allowed()).isFalse();
+        assertThat(check.judge("  ", null, null).allowed()).isFalse();
     }
 }

@@ -1,15 +1,11 @@
 package com.eonmux.cadetcoder.session;
 
-import com.eonmux.cadetcoder.commands.TodoReadCommand;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.testing.TestServices;
 
-import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import org.mockito.MockedStatic;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -17,9 +13,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * What the session lends out must not be the session.
@@ -40,42 +33,15 @@ public class TheSessionsOwnStateIsNotHandedOutTest {
     @Rule
     public TemporaryFolder folder = new TemporaryFolder();
 
-    private MockedStatic<ConfigManager> configMock;
-    private SessionManager              sessions;
+    private SessionStore              sessions;
 
     @Before
-    public void setUp() throws Exception {
-        forgetSessionManager();
-
-        ConfigManager manager = mock(ConfigManager.class);
-        Configuration config  = new Configuration();
-        config.setBaseDir(folder.getRoot().getAbsolutePath());
-        when(manager.getConfig()).thenReturn(config);
-
-        configMock = mockStatic(ConfigManager.class);
-        configMock.when(ConfigManager::getInstance).thenReturn(manager);
-
-        sessions = SessionManager.getInstance();
+    public void setUp() {
+        sessions = TestServices.create(folder.getRoot().toPath()).session();
     }
 
-    @After
-    public void tearDown() throws Exception {
-        if (configMock != null) {
-            configMock.close();
-        }
-        forgetSessionManager();
-    }
-
-    private static void forgetSessionManager() throws Exception {
-        java.lang.reflect.Field instance = SessionManager.class.getDeclaredField("instance");
-        instance.setAccessible(true);
-        instance.set(null, null);
-    }
-
-    private static TodoReadCommand.TodoItem todo(String id) {
-        return new TodoReadCommand.TodoItem(id, "do " + id,
-                                            TodoReadCommand.TodoItem.Status.PENDING,
-                                            TodoReadCommand.TodoItem.Priority.MEDIUM);
+    private static TodoItem todo(String id) {
+        return new TodoItem(id, "do " + id, TodoItem.Status.PENDING, TodoItem.Priority.MEDIUM);
     }
 
     @Test
@@ -92,7 +58,7 @@ public class TheSessionsOwnStateIsNotHandedOutTest {
 
     @Test
     public void thelistGivenToSetTodoListStaysTheCallersOwn() {
-        List<TodoReadCommand.TodoItem> mine = new ArrayList<>(List.of(todo("one")));
+        List<TodoItem> mine = new ArrayList<>(List.of(todo("one")));
         sessions.setTodoList(mine);
 
         mine.add(todo("two"));
@@ -129,7 +95,7 @@ public class TheSessionsOwnStateIsNotHandedOutTest {
      */
     @Test
     public void aworkerWritingTodosWhileTheSessionIsSavedDoesNotBreakTheSave() throws Exception {
-        List<TodoReadCommand.TodoItem> initial = new ArrayList<>();
+        List<TodoItem> initial = new ArrayList<>();
         for (int item = 0; item < 2_000; item++) {
             initial.add(todo("item-" + item));
         }

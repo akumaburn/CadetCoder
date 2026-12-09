@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.security;
 
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Collection;
@@ -34,10 +35,18 @@ import java.util.function.Supplier;
  *       credential rule, because the person was shown the directory, not the file.</li>
  *   <li>Sandbox mode still applies, because the person set it.</li>
  * </ul>
+ *
+ * <p>Thread-safe: each thread has a scope of its own, and a scope reaches another thread only
+ * as a copy, through {@link #carrying}.</p>
  */
 public final class FileGrants {
 
-    /** The open scope's granted paths; {@code null} when no action is running on this thread. */
+    /**
+     * The open scope's granted paths; {@code null} when no action is running on this thread.
+     *
+     * <p>Per-thread context, not shared state: see the class comment on how a scope reaches another
+     * thread.</p>
+     */
     private static final ThreadLocal<Set<Path>> SCOPE = new ThreadLocal<>();
 
     private FileGrants() {
@@ -113,7 +122,7 @@ public final class FileGrants {
      * <p>A command is dispatched on a thread of its own, so an interrupt has a thread to land on.
      * Without this the person's yes stayed on the thread that asked, and the command that ran on
      * the new thread refused the file it had just been allowed. See
-     * {@link com.eonmux.cadetcoder.ThreadHandover}.</p>
+     * {@code ThreadHandover}.</p>
      *
      * @param body the work about to be handed to another thread
      * @return the same work, wrapped; {@code null} for {@code null}
@@ -187,14 +196,15 @@ public final class FileGrants {
      *         path
      */
     public static Path resolve(String filePath) {
-        if (filePath == null || filePath.isBlank()) {
+        String workingDirectory = System.getProperty("user.dir");
+        if (filePath == null || filePath.isBlank() || workingDirectory == null) {
             return null;
         }
         try {
             Path given = Paths.get(filePath);
-            Path root  = Paths.get(System.getProperty("user.dir")).toAbsolutePath();
+            Path root  = Paths.get(workingDirectory).toAbsolutePath();
             return (given.isAbsolute() ? given : root.resolve(given)).toAbsolutePath().normalize();
-        } catch (RuntimeException notAPath) {
+        } catch (InvalidPathException | SecurityException notAPath) {
             return null;
         }
     }

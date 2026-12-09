@@ -1,8 +1,8 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
-import com.eonmux.cadetcoder.InterruptSignal;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
+import com.eonmux.cadetcoder.util.InterruptSignal;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -25,21 +25,21 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class AmessageSentWhileACommandRunsWaitsItsTurnTest {
 
+    private final QueuedMessages queued = new QueuedMessages(request -> { });
+
     private TestOutputCapture output;
 
     @BeforeEach
     void setUp() {
-        QueuedMessages.clear();
         InterruptSignal.clear();
         output = new TestOutputCapture();
         output.startCapture();
-        QueuedMessages.ownedBy(Thread.currentThread());
+        queued.ownedBy(Thread.currentThread());
     }
 
     @AfterEach
     void tearDown() {
         output.stopCapture();
-        QueuedMessages.clear();
         InterruptSignal.clear();
     }
 
@@ -53,10 +53,10 @@ class AmessageSentWhileACommandRunsWaitsItsTurnTest {
 
     @Test
     void theConversationTakesTheMessagesAtTheFrontInOrder() {
-        QueuedMessages.add(message("also check the tests"));
-        QueuedMessages.add(message("and the docs"));
+        queued.add(message("also check the tests"));
+        queued.add(message("and the docs"));
 
-        try (QueuedMessages.Conversation conversation = QueuedMessages.open()) {
+        try (QueuedMessages.Conversation conversation = queued.open()) {
             assertThat(conversation.take()).containsExactly("also check the tests", "and the docs");
             assertThat(conversation.take()).as("each is taken once").isEmpty();
         }
@@ -66,25 +66,25 @@ class AmessageSentWhileACommandRunsWaitsItsTurnTest {
 
     @Test
     void aLineThatMustWaitHoldsBackEverythingAfterIt() {
-        QueuedMessages.add(message("first"));
-        QueuedMessages.add(command("/ls"));
-        QueuedMessages.add(message("after the listing"));
+        queued.add(message("first"));
+        queued.add(command("/ls"));
+        queued.add(message("after the listing"));
 
-        try (QueuedMessages.Conversation conversation = QueuedMessages.open()) {
+        try (QueuedMessages.Conversation conversation = queued.open()) {
             assertThat(conversation.take()).containsExactly("first");
             conversation.delivered();
         }
-        assertThat(QueuedMessages.next().typed()).isEqualTo("/ls");
-        assertThat(QueuedMessages.next().typed()).isEqualTo("after the listing");
-        assertThat(QueuedMessages.next()).isNull();
+        assertThat(queued.next().typed()).isEqualTo("/ls");
+        assertThat(queued.next().typed()).isEqualTo("after the listing");
+        assertThat(queued.next()).isNull();
     }
 
     @Test
     void aConversationOpenedInsideTheFirstTakesNothing() {
-        QueuedMessages.add(message("for the outer one"));
+        queued.add(message("for the outer one"));
 
-        try (QueuedMessages.Conversation outer = QueuedMessages.open();
-             QueuedMessages.Conversation inner = QueuedMessages.open()) {
+        try (QueuedMessages.Conversation outer = queued.open();
+             QueuedMessages.Conversation inner = queued.open()) {
             assertThat(inner.take()).isEmpty();
             assertThat(outer.take()).containsExactly("for the outer one");
         }
@@ -92,11 +92,11 @@ class AmessageSentWhileACommandRunsWaitsItsTurnTest {
 
     @Test
     void aConversationOnAnotherThreadTakesNothing() throws Exception {
-        QueuedMessages.add(message("for the shell's command"));
+        queued.add(message("for the shell's command"));
         AtomicReference<List<String>> taken = new AtomicReference<>();
 
         Thread worker = new Thread(() -> {
-            try (QueuedMessages.Conversation conversation = QueuedMessages.open()) {
+            try (QueuedMessages.Conversation conversation = queued.open()) {
                 taken.set(conversation.take());
             }
         });
@@ -104,29 +104,29 @@ class AmessageSentWhileACommandRunsWaitsItsTurnTest {
         worker.join();
 
         assertThat(taken.get()).isEmpty();
-        assertThat(QueuedMessages.size()).isEqualTo(1);
+        assertThat(queued.size()).isEqualTo(1);
     }
 
     @Test
     void nothingIsTakenOnceAStopIsAsked() {
-        QueuedMessages.add(message("too late"));
+        queued.add(message("too late"));
         InterruptSignal.request();
 
-        try (QueuedMessages.Conversation conversation = QueuedMessages.open()) {
+        try (QueuedMessages.Conversation conversation = queued.open()) {
             assertThat(conversation.take()).isEmpty();
         }
-        assertThat(QueuedMessages.takeAll()).extracting(QueuedMessages.Line::typed)
+        assertThat(queued.takeAll()).extracting(QueuedMessages.Line::typed)
                                             .containsExactly("too late");
     }
 
     @Test
     void aClosedConversationLetsTheNextOneTake() {
-        QueuedMessages.add(message("for the second run"));
-        try (QueuedMessages.Conversation first = QueuedMessages.open()) {
+        queued.add(message("for the second run"));
+        try (QueuedMessages.Conversation first = queued.open()) {
             assertThat(first).isNotSameAs(QueuedMessages.Conversation.NONE);
         }
 
-        try (QueuedMessages.Conversation second = QueuedMessages.open()) {
+        try (QueuedMessages.Conversation second = queued.open()) {
             assertThat(second.take()).containsExactly("for the second run");
         }
     }
@@ -137,13 +137,13 @@ class AmessageSentWhileACommandRunsWaitsItsTurnTest {
      */
     @Test
     void aMessageTheModelNeverReadIsReportedAndNotRunAgain() {
-        QueuedMessages.add(message("also check the tests"));
-        try (QueuedMessages.Conversation conversation = QueuedMessages.open()) {
+        queued.add(message("also check the tests"));
+        try (QueuedMessages.Conversation conversation = queued.open()) {
             assertThat(conversation.take()).containsExactly("also check the tests");
-            QueuedMessages.add(command("/ls"));
+            queued.add(command("/ls"));
         }
 
-        assertThat(QueuedMessages.takeAll()).extracting(QueuedMessages.Line::typed)
+        assertThat(queued.takeAll()).extracting(QueuedMessages.Line::typed)
                                             .containsExactly("/ls");
         assertThat(output.getAllOutput())
                 .contains("The run ended before the model read: also check the tests");
@@ -151,13 +151,13 @@ class AmessageSentWhileACommandRunsWaitsItsTurnTest {
 
     @Test
     void aMessageTheModelReceivedIsNotSentAgain() {
-        QueuedMessages.add(message("also check the tests"));
-        try (QueuedMessages.Conversation conversation = QueuedMessages.open()) {
+        queued.add(message("also check the tests"));
+        try (QueuedMessages.Conversation conversation = queued.open()) {
             conversation.take();
             conversation.delivered();
         }
 
-        assertThat(QueuedMessages.size()).isZero();
+        assertThat(queued.size()).isZero();
     }
 
     /**
@@ -166,9 +166,12 @@ class AmessageSentWhileACommandRunsWaitsItsTurnTest {
      */
     @Test
     void aConversationTheRegistryRunsOnAThreadOfItsOwnStillTakes() {
-        QueuedMessages.add(message("for the chat"));
+        TestServices   services = TestServices.create();
+        QueuedMessages shells   = services.services().queued();
+        shells.ownedBy(Thread.currentThread());
+        shells.add(message("for the chat"));
         AtomicReference<List<String>> taken = new AtomicReference<>();
-        CommandRegistry registry = new CommandRegistry();
+        CommandRegistry registry = services.registry();
         registry.register("probe", new CommandRegistry.InterruptibleCommand() {
             @Override
             public void setInterruptionContext(
@@ -177,7 +180,7 @@ class AmessageSentWhileACommandRunsWaitsItsTurnTest {
 
             @Override
             public int execute(String[] args) {
-                try (QueuedMessages.Conversation conversation = QueuedMessages.open()) {
+                try (QueuedMessages.Conversation conversation = shells.open()) {
                     taken.set(conversation.take());
                 }
                 return 0;
@@ -189,7 +192,7 @@ class AmessageSentWhileACommandRunsWaitsItsTurnTest {
             }
         });
 
-        assertThat(registry.executeCommand("probe", new String[0], false)).isZero();
+        assertThat(registry.executeRegistered("probe", new String[0])).isZero();
 
         assertThat(taken.get()).containsExactly("for the chat");
     }

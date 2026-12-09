@@ -1,81 +1,107 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.OutputFormatter;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.IndexingConfig;
 import com.eonmux.cadetcoder.context.ContextEngine;
+import com.eonmux.cadetcoder.context.ContextEngineSource;
 import com.eonmux.cadetcoder.context.ContextMatch;
-import com.eonmux.cadetcoder.error.ErrorHandler;
-import org.apache.lucene.queryparser.classic.ParseException;
+import com.eonmux.cadetcoder.error.FailureReporter;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
 import picocli.CommandLine.Command;
 
-import java.io.File;
-import java.nio.file.attribute.FileTime;
-import java.time.Instant;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
+import java.io.IOException;
+import java.time.DateTimeException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.regex.Pattern;
 
+/**
+ * Finds code by meaning, through the project's search index.
+ *
+ * <p>Given a query it prints what matched. Run iteratively, it asks for a query when none was
+ * given and offers to refine the search once the results are in.</p>
+ *
+ * <p>Not thread-safe: the registry reuses one instance, and a run keeps its logging state in
+ * fields.</p>
+ */
 @Command (name = "search", description = "Find code by meaning, using the project index")
-public class SearchCommand extends LoggingCommandSupport implements IterativeCommand {
+public final class SearchCommand extends LoggingCommandSupport implements IterativeCommand {
 
-    private static final DateTimeFormatter INDEX_TIME_FORMAT =
-            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault());
+    /** How many of the earlier results the refinement question quotes back. */
+    private static final int QUOTED_RESULTS = 3;
+
+    private static final Pattern DECLINED     = Pattern.compile(".*\\b(no|not|don't|do not|never)\\b.*");
+    private static final Pattern REFINE_ASKED = Pattern.compile(".*\\brefine\\b.*");
+
+    /** The model settings and permission modes the dialogue runs under. */
+    private final ConversationSettings         conversation;
+    /** The indexing settings, which say where the index is and how fresh it is. */
+    private final IndexingConfig indexing;
+    /** The reporter of a search that failed outright. */
+    private final FailureReporter              failures;
+    /** The project's search index, opened by the first search. */
+    private final ContextEngineSource          index;
+
+    /**
+     * @param conversation the model settings and permission modes the dialogue runs under
+     * @param indexing     the indexing settings, which say where the index is and how fresh it is
+     * @param failures     the reporter of a search that failed outright
+     * @param index        the project's search index, opened by the first search
+     */
+    public SearchCommand(ConversationSettings conversation, IndexingConfig indexing,
+                         FailureReporter failures, ContextEngineSource index) {
+        this.conversation = Objects.requireNonNull(conversation, "conversation");
+        this.indexing     = Objects.requireNonNull(indexing, "indexing");
+        this.failures     = Objects.requireNonNull(failures, "failures");
+        this.index        = Objects.requireNonNull(index, "index");
+    }
 
     @Override
     public int execute(String[] args) {
+        startCommandLogging("search", args);
+        logStep("Initializing search command");
+        if (args == null || args.length == 0) {
+            logStep("No query provided, starting iterative mode");
+            int result = new IterativeExecutor(conversation).execute(this, args);
+            completeCommandLogging(result);
+            return result;
+        }
+        String searchQuery = String.join(" ", args);
+        logStep("Direct search execution", String.format("Query: '%s'", searchQuery));
         try {
-            startCommandLogging("search", args);
-            logStep("Initializing search command");
-            
-            // Check if we should use iterative execution
-            if (args == null || args.length == 0) {
-                logStep("No query provided, starting iterative mode");
-                // No query provided, use iterative mode to ask for it
-                IterativeExecutor executor = new IterativeExecutor();
-                int result = executor.execute(this, args);
-                completeCommandLogging(result);
-                return result;
-            }
-
-            // Direct execution if query is provided and clear
-            String searchQuery = String.join(" ", args);
-            logStep("Direct search execution", String.format("Query: '%s'", searchQuery));
-
-            long searchStartTime = System.currentTimeMillis();
-            List<ContextMatch> matches = runSearch(searchQuery);
-            // The clock is stopped where the search stops. Read after the freshness report instead,
-            // the figure logged as "Context search" also carried a config read, a directory listing
-            // and a lastModified() per index file -- work the user did not ask this number about.
-            long searchDuration = System.currentTimeMillis() - searchStartTime;
-            // Reported AFTER the search, and only when it can say something true. The search itself
-            // brings the index up to date, so asking beforehand answered "Index not yet built;
-            // results may be incomplete" and then returned complete results.
-            printIndexFreshness();
-
-            logPerformance("Context search", searchDuration);
-            logDataProcessing("search", "results", matches.size(), searchDuration);
-
-            if (matches.isEmpty()) {
-                logWarning("No search results", String.format("No snippets found for query: '%s'", searchQuery));
-                OutputFormatter.printWarning("No relevant snippets found.");
-            } else {
-                logStep("Search completed successfully", String.format("Found %d matches", matches.size()));
-                SearchReport.show(matches);
-            }
-
-            completeCommandLogging(0);
-            return 0;
-        } catch (Exception e) {
-            logError("execute", "Search execution failed", e);
-            ErrorHandler.getInstance().handleException(e);
+            searchAndShow(searchQuery);
+        } catch (IndexSearchException e) {
+            logError("execute", "Search execution failed", e.failure());
+            failures.handleException(e.failure());
             completeCommandLogging(1);
             return 1;
         }
+        completeCommandLogging(0);
+        return 0;
     }
 
+    private void searchAndShow(String searchQuery) throws IndexSearchException {
+        long               searchStartTime = System.currentTimeMillis();
+        List<ContextMatch> matches         = runSearch(searchQuery);
+        // Stopped where the search stops, so the figure logged as "Context search" does not also
+        // carry the config read and directory listing of the freshness report.
+        long searchDuration = System.currentTimeMillis() - searchStartTime;
+        // Reported after the search, which brings the index up to date: asked beforehand, it said
+        // "results may be incomplete" and then returned complete results.
+        printIndexFreshness();
+
+        logPerformance("Context search", searchDuration);
+        logDataProcessing("search", "results", matches.size(), searchDuration);
+        if (matches.isEmpty()) {
+            logWarning("No search results", String.format("No snippets found for query: '%s'", searchQuery));
+            OutputFormatter.printWarning("No relevant snippets found.");
+        } else {
+            logStep("Search completed successfully", String.format("Found %d matches", matches.size()));
+            SearchReport.show(matches);
+        }
+    }
 
     @Override
     public String getUsage() {
@@ -85,105 +111,110 @@ public class SearchCommand extends LoggingCommandSupport implements IterativeCom
     @Override
     public StepResult executeStep(String[] args, Map<String, Object> context, String llmResponse) {
         String step = (String) context.getOrDefault("step", "initial");
-
         switch (step) {
             case "initial":
-                if (args == null || args.length == 0) {
-                    context.put("step", "get_query");
-                    return new StepResult(false, "No search query provided", context,
-                            "What would you like to search for in the codebase?");
-                }
-                // Perform initial search
-                return performSearch(String.join(" ", args), context);
-
+                return firstStep(args, context);
             case "get_query":
-                if (llmResponse != null && !llmResponse.trim().isEmpty()) {
-                    return performSearch(llmResponse.trim(), context);
-                }
-                return StepResult.failure("No query provided, search cancelled", context);
-
+                return searchAnswer(llmResponse, context, "No query provided, search cancelled");
             case "refine_search":
-                if (llmResponse != null) {
-                    String response = llmResponse.trim().toLowerCase();
-                    boolean negated = response.matches(".*\\b(no|not|don't|do not|never)\\b.*");
-                    boolean affirmative = response.equals("y") || response.equals("yes")
-                            || response.startsWith("yes")
-                            || response.matches(".*\\brefine\\b.*");
-                    if (affirmative && !negated) {
-                        context.put("step", "get_refined_query");
-                        Object resultsObj = context.get("results");
-                        StringBuilder promptBuilder = new StringBuilder();
-                        promptBuilder.append("Based on these results:\n");
-                        if (resultsObj instanceof List) {
-                            @SuppressWarnings("unchecked")
-                            List<String> previousResults = (List<String>) resultsObj;
-                            for (int i = 0; i < Math.min(3, previousResults.size()); i++) {
-                                promptBuilder.append("- ").append(previousResults.get(i)).append("\n");
-                            }
-                        }
-                        promptBuilder.append("\nWhat refined search query would help find more relevant results?");
-                        return new StepResult(false, "Refining search...", context, promptBuilder.toString());
-                    }
-                }
-                return StepResult.success("Search completed", context);
-
+                return refineStep(llmResponse, context);
             case "get_refined_query":
-                if (llmResponse != null && !llmResponse.trim().isEmpty()) {
-                    return performSearch(llmResponse.trim(), context);
-                }
-                return StepResult.failure("No refined query provided", context);
+                return searchAnswer(llmResponse, context, "No refined query provided");
+            default:
+                return StepResult.failure("Unknown step: " + step, context);
         }
+    }
 
-        return StepResult.failure("Unknown step: " + step, context);
+    private StepResult firstStep(String[] args, Map<String, Object> context) {
+        if (args == null || args.length == 0) {
+            context.put("step", "get_query");
+            return StepResult.continuing("No search query provided", context,
+                    "What would you like to search for in the codebase?");
+        }
+        return performSearch(String.join(" ", args), context);
+    }
+
+    private StepResult searchAnswer(String llmResponse, Map<String, Object> context, String noAnswer) {
+        if (llmResponse != null && !llmResponse.trim().isEmpty()) {
+            return performSearch(llmResponse.trim(), context);
+        }
+        return StepResult.failure(noAnswer, context);
+    }
+
+    private StepResult refineStep(String llmResponse, Map<String, Object> context) {
+        if (!asksToRefine(llmResponse)) {
+            return StepResult.success("Search completed", context);
+        }
+        context.put("step", "get_refined_query");
+        return StepResult.continuing("Refining search...", context, refinementPrompt(context.get("results")));
+    }
+
+    /** Whether an answer to "refine your search?" says yes and nothing that takes it back. */
+    private static boolean asksToRefine(String llmResponse) {
+        if (llmResponse == null) {
+            return false;
+        }
+        String  response    = llmResponse.trim().toLowerCase();
+        boolean affirmative = "y".equals(response) || response.startsWith("yes")
+                              || REFINE_ASKED.matcher(response).matches();
+        return affirmative && !DECLINED.matcher(response).matches();
+    }
+
+    private static String refinementPrompt(Object earlierResults) {
+        StringBuilder prompt = new StringBuilder("Based on these results:\n");
+        if (earlierResults instanceof List<?> previous) {
+            for (int i = 0; i < Math.min(QUOTED_RESULTS, previous.size()); i++) {
+                prompt.append("- ").append(previous.get(i)).append("\n");
+            }
+        }
+        return prompt.append("\nWhat refined search query would help find more relevant results?").toString();
     }
 
     private StepResult performSearch(String query, Map<String, Object> context) {
+        logStep("Performing iterative search", String.format("Query: '%s'", query));
+        long               searchStartTime = System.currentTimeMillis();
+        List<ContextMatch> matches;
         try {
-            logStep("Performing iterative search", String.format("Query: '%s'", query));
-            
-            long searchStartTime = System.currentTimeMillis();
-            List<ContextMatch> matches = runSearch(query);
-            long searchDuration = System.currentTimeMillis() - searchStartTime;
-
-            logPerformance("Iterative context search", searchDuration);
-            logDataProcessing("iterative_search", "results", matches.size(), searchDuration);
-
-            if (matches.isEmpty()) {
-                logWarning("No iterative search results", String.format("No snippets found for query: '%s'", query));
-                context.put("step", "refine_search");
-                context.put("lastQuery", query);
-                context.put("results", java.util.Collections.<String>emptyList());
-                return new StepResult(false, "No results found for: " + query, context,
-                        "No snippets found. Would you like to refine your search query?");
-            }
-
-            // Store results for potential refinement. Rendered for the model here, because the
-            // refinement step quotes them back and a ContextMatch is not what that prompt carries.
-            List<String> rendered = new ArrayList<>();
-            for (ContextMatch match : matches) {
-                rendered.add(match.forPrompt());
-            }
-            context.put("results", rendered);
-            context.put("lastQuery", query);
-            context.put("step", "refine_search");
-
-            logStep("Iterative search completed", String.format("Found %d matches", matches.size()));
-
-            StringBuilder output = new StringBuilder();
-            output.append("Found ").append(matches.size())
-                  .append(matches.size() == 1 ? " result:\n\n" : " results:\n\n");
-            for (String snippet : rendered) {
-                output.append(snippet).append("\n");
-            }
-
-            return new StepResult(false, output.toString(), context,
-                    "Found " + matches.size() + (matches.size() == 1 ? " result." : " results.")
-                    + " Would you like to refine your search?");
-
-        } catch (Exception e) {
-            logError("performSearch", "Iterative search failed", e);
-            return StepResult.failure("Search error: " + e.getMessage(), context);
+            matches = runSearch(query);
+        } catch (IndexSearchException e) {
+            logError("performSearch", "Iterative search failed", e.failure());
+            return StepResult.failure("Search error: " + e.failure().getMessage(), context);
         }
+        long searchDuration = System.currentTimeMillis() - searchStartTime;
+        logPerformance("Iterative context search", searchDuration);
+        logDataProcessing("iterative_search", "results", matches.size(), searchDuration);
+        return matches.isEmpty() ? noResultsStep(query, context) : resultsStep(query, matches, context);
+    }
+
+    private StepResult noResultsStep(String query, Map<String, Object> context) {
+        logWarning("No iterative search results", String.format("No snippets found for query: '%s'", query));
+        context.put("step", "refine_search");
+        context.put("lastQuery", query);
+        context.put("results", Collections.<String>emptyList());
+        return StepResult.continuing("No results found for: " + query, context,
+                "No snippets found. Would you like to refine your search query?");
+    }
+
+    private StepResult resultsStep(String query, List<ContextMatch> matches, Map<String, Object> context) {
+        // Rendered for the model here, because the refinement step quotes them back and a
+        // ContextMatch is not what that prompt carries.
+        List<String> rendered = new ArrayList<>();
+        for (ContextMatch match : matches) {
+            rendered.add(match.forPrompt());
+        }
+        context.put("results", rendered);
+        context.put("lastQuery", query);
+        context.put("step", "refine_search");
+        logStep("Iterative search completed", String.format("Found %d matches", matches.size()));
+
+        StringBuilder output = new StringBuilder("Found ").append(matches.size())
+                .append(matches.size() == 1 ? " result:\n\n" : " results:\n\n");
+        for (String snippet : rendered) {
+            output.append(snippet).append("\n");
+        }
+        return StepResult.continuing(output.toString(), context,
+                "Found " + matches.size() + (matches.size() == 1 ? " result." : " results.")
+                + " Would you like to refine your search?");
     }
 
     /**
@@ -192,78 +223,27 @@ public class SearchCommand extends LoggingCommandSupport implements IterativeCom
      * <p>The query goes in as the user typed it. {@link ContextEngine} builds the query from the
      * words the analyzer finds in the text and never hands it to a query parser, so no character in
      * it is syntax. Escaping here would put backslashes into the text that the analyzer would then
-     * have to make terms of.</p>
-     *
-     * <p>A query that still cannot be parsed is reported as no results rather than as an error. The
-     * command's answer to "nothing matched" is already a sentence the user can act on, and a parser
-     * message is not.</p>
+     * have to make terms of. A query with no words in it matches nothing.</p>
      *
      * @param rawQuery the query text, as the user typed it
-     * @return the matching files and the lines that matched, or an empty list when the query
-     *         cannot be parsed
-     * @throws Exception if the search fails for a reason unrelated to query parsing
+     * @return the matching files and the lines that matched, empty when nothing matched
+     * @throws IndexSearchException if the index cannot be opened or read
      */
-    private List<ContextMatch> runSearch(String rawQuery) throws Exception {
+    private List<ContextMatch> runSearch(String rawQuery) throws IndexSearchException {
         try {
-            return ContextEngine.getInstance().find(rawQuery == null ? "" : rawQuery);
-        } catch (ParseException e) {
-            logWarning("Unparseable search query",
-                    String.format("Query could not be parsed: '%s'", rawQuery));
-            return java.util.Collections.emptyList();
+            return index.open().find(rawQuery == null ? "" : rawQuery);
+        } catch (IOException | IllegalStateException e) {
+            throw new IndexSearchException(e);
         }
     }
 
-    /**
-     * Surfaces when the on-disk index was last built (index-search-4) so the caller can judge the
-     * freshness of the results. This is best-effort: any failure to read the index location is
-     * swallowed so it never blocks a search.
-     */
+    /** The freshness note is advisory, so a failure to work it out never fails the search. */
     private void printIndexFreshness() {
         try {
-            Configuration.IndexingConfig indexing =
-                    ConfigManager.getInstance().getConfig().getIndexing();
-            if (indexing.isEnabled()) {
-                // The search refreshed the index on the way in, so there is no staleness to warn
-                // about and a build time would only invite the reader to wonder whether it matters.
-                return;
-            }
-            String indexLocation = indexing.getIndexLocation();
-            if (indexLocation == null || indexLocation.trim().isEmpty()) {
-                return;
-            }
-            File indexDir = new File(indexLocation);
-            if (!indexDir.exists()) {
-                OutputFormatter.printInfo("No index has been built, and automatic indexing is off; "
-                        + "run '" + CommandUsage.prefix() + "index' to build one.");
-                return;
-            }
-            FileTime lastBuilt = newestModified(indexDir);
-            if (lastBuilt != null) {
-                OutputFormatter.printInfo("Automatic indexing is off; these results are from the "
-                        + "index built at "
-                        + INDEX_TIME_FORMAT.format(Instant.ofEpochMilli(lastBuilt.toMillis())) + ".");
-            }
-        } catch (Exception e) {
-            // Freshness reporting is advisory only; never fail the search because of it.
-            logWarning("Index freshness", "Could not determine index build time");
+            IndexFreshness.report(indexing, conversation.clock());
+        } catch (SecurityException | DateTimeException e) {
+            logWarning("Index freshness", "Could not determine index build time: " + e.getMessage());
         }
-    }
-
-    /**
-     * Finds the most recent last-modified time across an index directory and its immediate files.
-     *
-     * @param indexDir the index directory (or file) to inspect
-     * @return the newest modification time found, or {@code null} if none could be read
-     */
-    private FileTime newestModified(File indexDir) {
-        long newest = indexDir.lastModified();
-        File[] children = indexDir.listFiles();
-        if (children != null) {
-            for (File child : children) {
-                newest = Math.max(newest, child.lastModified());
-            }
-        }
-        return newest > 0 ? FileTime.fromMillis(newest) : null;
     }
 
     @Override
@@ -276,7 +256,7 @@ public class SearchCommand extends LoggingCommandSupport implements IterativeCom
 
     @Override
     public boolean supportsIterativeExecution(String[] args) {
-        // Support iterative execution if no query provided or for refinement
+        // Iterative whether or not a query was given, so that results can be refined.
         return true;
     }
 }

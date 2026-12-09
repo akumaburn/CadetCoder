@@ -1,6 +1,5 @@
 package com.eonmux.cadetcoder.logging;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
 import com.eonmux.cadetcoder.security.SecretRedactor;
 import org.slf4j.Logger;
@@ -14,15 +13,13 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * Custom logger implementation that sends errors to console and everything else to file.
  * This wraps SLF4J logger and adds file logging capability.
- */
-/**
- * Custom logger implementation that sends errors to console and everything else to file.
- * This wraps SLF4J logger and adds file logging capability.
  *
  * <p>The file itself belongs to {@link LogFileWriter}, which there is exactly one of: a logger is a
  * named front end onto the shared log, not an owner of it.</p>
+ *
+ * <p>Thread-safe: instances are shared through a concurrent cache and hold no mutable state.</p>
  */
-public class CadetLogger {
+public final class CadetLogger {
 
     private static final ConcurrentHashMap<String, CadetLogger> loggerCache = new ConcurrentHashMap<>();
 
@@ -47,11 +44,23 @@ public class CadetLogger {
         LogFileWriter.reopen();
     }
 
+    /**
+     * The logger named for a class, shared by every caller that asks for the same class.
+     *
+     * @param clazz the class whose name the logger carries
+     * @return the logger
+     */
     public static CadetLogger getLogger(Class<?> clazz) {
         String key = clazz.getName();
         return loggerCache.computeIfAbsent(key, k -> new CadetLogger(clazz));
     }
 
+    /**
+     * The logger of a given name, shared by every caller that asks for the same name.
+     *
+     * @param name the name the logger carries
+     * @return the logger
+     */
     public static CadetLogger getLogger(String name) {
         return loggerCache.computeIfAbsent(name, k -> new CadetLogger(name));
     }
@@ -59,9 +68,9 @@ public class CadetLogger {
     /**
      * Reports an error: one line on the console, and the full record in the log file.
      *
-     * <p>The SLF4J call this used to make first is gone. SimpleLogger has no file appender here, so
-     * its only effect was a second console line in a different format ({@code [ERROR] Grep - msg}),
-     * printed immediately before this method printed its own. The file copy below is this logger's
+     * <p>No SLF4J call is made. SimpleLogger has no file appender here, so its only effect would be
+     * a second console line in a different format ({@code [ERROR] Grep - msg}), printed
+     * immediately before this method prints its own. The file copy below is this logger's
      * own, and the console copy goes through the shared formatter so it is themed and classified
      * like every other error the user sees.</p>
      *
@@ -71,24 +80,29 @@ public class CadetLogger {
         // Errors belong in the log file too; without this the rotating log would
         // contain every level except the one worth diagnosing a failure with.
         logToFile("ERROR", message);
-        com.eonmux.cadetcoder.ui.ThemedOutputFormatter.printErrorLine(message);
+        LoggingConfiguration.console().error(message);
     }
 
+    /**
+     * Reports an error and the exception behind it: one line on the console naming the exception
+     * type, and the message with the whole stack trace in the log file.
+     *
+     * <p>The stack trace goes to the log file, and ONLY to the log file. Dumping it to the console
+     * turned a mistyped flag into forty lines of Java frames above the one line that actually said
+     * what was wrong. The exception type stays on the console line, because that is the part of a
+     * trace a user can act on.</p>
+     *
+     * @param message   the error message
+     * @param throwable the cause; {@code null} reports the message alone, as {@link #error(String)}
+     */
     public void error(String message, Throwable throwable) {
-        // A null throwable is a valid call (e.g. logging an error condition that
-        // is not backed by an exception). Delegate to the message-only variant so
-        // we never dereference a null throwable below.
         if (throwable == null) {
             error(message);
             return;
         }
-        // The stack trace goes to the log file, and ONLY to the log file. Dumping it to the console
-        // turned a mistyped flag into forty lines of Java frames -- twice over, since SLF4J printed
-        // its own copy first -- above the one line that actually said what was wrong. The exception
-        // type stays on the console line, because that is the part of a trace a user can act on.
         logToFile("ERROR", message + ": " + throwable.getMessage() +
                            System.lineSeparator() + stackTraceToString(throwable));
-        com.eonmux.cadetcoder.ui.ThemedOutputFormatter.printErrorLine(
+        LoggingConfiguration.console().error(
                 message + ": " + throwable.getMessage()
                 + " (" + throwable.getClass().getSimpleName() + ")");
     }
@@ -117,7 +131,7 @@ public class CadetLogger {
      */
     public void warn(String message) {
         logToFile("WARN", message);
-        com.eonmux.cadetcoder.ui.ThemedOutputFormatter.printWarningLine(message);
+        LoggingConfiguration.console().warning(message);
     }
 
     /**
@@ -125,7 +139,9 @@ public class CadetLogger {
      * <p>
      * Intended for callers that have already rendered the user-facing line themselves
      * (e.g. {@code ThemedOutputFormatter}). Those callers must not use {@link #error(String)},
-     * which would re-echo the same text via SLF4J's console appender and the "✗" line.
+     * which would print the same text a second time.
+     *
+     * @param message the error
      */
     public void errorToFile(String message) {
         logToFile("ERROR", message);
@@ -134,6 +150,7 @@ public class CadetLogger {
     /**
      * Logs a warning to the rotating log file only, without any console output.
      *
+     * @param message the warning
      * @see #errorToFile(String)
      */
     public void warnToFile(String message) {
@@ -143,6 +160,7 @@ public class CadetLogger {
     /**
      * Logs an informational message to the rotating log file only, without any console output.
      *
+     * @param message the message
      * @see #errorToFile(String)
      */
     public void infoToFile(String message) {
@@ -171,20 +189,16 @@ public class CadetLogger {
             // rather than lose it silently. Only a full queue is a loss: when no log file is
             // configured there is nothing to lose, and echoing here would print a second copy of
             // every message the program logs -- beside the one its caller already rendered.
-            if (isOutputRouterActive()) {
-                com.eonmux.cadetcoder.ui.UnifiedOutput.printlnErr("[LOG QUEUE FULL] " + level + ": " + recorded);
-            } else {
-                System.err.println("[LOG QUEUE FULL] " + level + ": " + recorded);
-            }
+            StandardError.printLine("[LOG QUEUE FULL] " + level + ": " + recorded);
         }
     }
 
     /**
      * Records an informational message in the log file.
      *
-     * <p>File only. The SLF4J call this used to make first had no file appender behind it, so its
-     * sole effect was to print {@code [INFO] OpenAIBackend - Sending request to ...} on the console
-     * -- on every request, in the retired bracketed vocabulary, naming the Java class. Everything
+     * <p>File only. An SLF4J call has no file appender behind it, so its sole effect would be to
+     * print {@code [INFO] OpenAIBackend - Sending request to ...} on the console -- on every
+     * request, in the retired bracketed vocabulary, naming the Java class. Everything
      * here is diagnostic; information meant for the user goes through
      * {@code OutputFormatter.printInfo}, which is themed, classified and verbosity-gated.</p>
      *
@@ -194,61 +208,55 @@ public class CadetLogger {
         logToFile("INFO", message);
     }
 
+    /**
+     * Records a diagnostic message in the log file, and on the console when debugging, console
+     * logging and verbose output are all switched on.
+     *
+     * <p>Every copy is masked like the file copy, the SLF4J one included: one message rendered
+     * several times must not be safe in one rendering and not another.</p>
+     *
+     * @param message the message
+     */
     public void debug(String message) {
-        logger.debug(message);
-        logToFile("DEBUG", message);
-
-        // Also log to console if debug is enabled and verbose mode is on. Masked like the file
-        // copy: one message rendered twice must not be safe in one rendering and not the other.
         String recorded = SecretRedactor.redact(message);
-        try {
-            Configuration               config        = ConfigManager.getInstance().getConfig();
-            Configuration.LoggingConfig loggingConfig = config.getLogging();
-            Configuration.UiConfig      uiConfig      = config.getUi();
-            if (loggingConfig != null && uiConfig != null &&
-                loggingConfig.isDebugEnabled() &&
-                loggingConfig.isConsoleLoggingEnabled() &&
-                uiConfig.getVerbosityLevel() >= Configuration.UiConfig.VERBOSITY.VERBOSE.ordinal()) {
-                // Use UnifiedOutput to respect OutputRouter if active
-                if (isOutputRouterActive()) {
-                    com.eonmux.cadetcoder.ui.UnifiedOutput.printlnErr("[DEBUG] " + logger.getName() + " - " + recorded);
-                } else {
-                    System.err.println("[DEBUG] " + logger.getName() + " - " + recorded);
-                }
-            }
-        } catch (Exception e) {
-            // Log to standard error to avoid recursive logging
-            // Use UnifiedOutput to respect OutputRouter if active
-            if (isOutputRouterActive()) {
-                com.eonmux.cadetcoder.ui.UnifiedOutput.printlnErr("[ERROR] Failed to log to console: " + e.getMessage());
-            } else {
-                System.err.println("[ERROR] Failed to log to console: " + e.getMessage());
-            }
+        logger.debug(recorded);
+        logToFile("DEBUG", message);
+        if (echoesDebugToConsole()) {
+            StandardError.printLine("[DEBUG] " + logger.getName() + " - " + recorded);
         }
     }
 
+    /**
+     * @return whether the configuration asks for debug lines on the console; no while it has not
+     *         been read
+     */
+    private static boolean echoesDebugToConsole() {
+        return LoggingConfiguration.current()
+                                   .map(CadetLogger::asksForDebugOnConsole)
+                                   .orElse(false);
+    }
+
+    private static boolean asksForDebugOnConsole(Configuration config) {
+        return LoggingConfiguration.echoesToConsole(config) && LoggingConfiguration.asksForDebug(config);
+    }
+
+    /**
+     * Records a trace-level message in the log file, masked in every copy as {@link #debug} is.
+     *
+     * @param message the message
+     */
     public void trace(String message) {
-        logger.trace(message);
+        logger.trace(SecretRedactor.redact(message));
         logToFile("TRACE", message);
     }
 
+    /** @return whether the underlying SLF4J logger has debug output enabled */
     public boolean isDebugEnabled() {
         return logger.isDebugEnabled();
     }
 
+    /** @return whether the underlying SLF4J logger has trace output enabled */
     public boolean isTraceEnabled() {
         return logger.isTraceEnabled();
-    }
-
-    /**
-     * Helper method to check if OutputRouter is active to avoid interfering with interactive shell
-     */
-    private boolean isOutputRouterActive() {
-        try {
-            return com.eonmux.cadetcoder.ui.OutputRouter.getInstance().isRouting();
-        } catch (Exception e) {
-            // If we can't determine routing status, assume not active
-            return false;
-        }
     }
 }

@@ -1,7 +1,7 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
-import com.eonmux.cadetcoder.commands.ChatCommand;
 import com.eonmux.cadetcoder.commands.MultiEditCommand;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Test;
 
 import java.lang.reflect.Field;
@@ -27,23 +27,23 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class DeterministicEditReachesTheEditorTest {
 
-    private static Object fieldOf(ChatCommand.AIAction action, String name) throws Exception {
-        Field field = ChatCommand.AIAction.class.getDeclaredField(name);
+    private static Object fieldOf(AIAction action, String name) throws Exception {
+        Field field = AIAction.class.getDeclaredField(name);
         field.setAccessible(true);
         return field.get(action);
     }
 
-    private static String commandOf(ChatCommand.AIAction action) throws Exception {
+    private static String commandOf(AIAction action) throws Exception {
         return (String) fieldOf(action, "command");
     }
 
-    private static List<String> argsOf(ChatCommand.AIAction action) throws Exception {
+    private static List<String> argsOf(AIAction action) throws Exception {
         return Arrays.asList((String[]) fieldOf(action, "arguments"));
     }
 
     /** Parses the emitted instruction with the command that will actually receive it. */
     private static List<?> operationsFrom(String instruction) throws Exception {
-        MultiEditCommand command = new MultiEditCommand();
+        MultiEditCommand command = TestServices.create().command(MultiEditCommand.class);
         Method contains = MultiEditCommand.class.getDeclaredMethod(
                 "containsStructuredEditBlocks", String.class);
         contains.setAccessible(true);
@@ -71,7 +71,7 @@ public class DeterministicEditReachesTheEditorTest {
 
     @Test
     public void anEditNamingTheTextToReplaceIsAppliedRatherThanReDerived() throws Exception {
-        ChatCommand.AIAction legacy = new ParsedAction.Builder("edit")
+        AIAction legacy = new ParsedAction.Builder("edit")
                 .addParameter("file_path", "src/Main.java")
                 .addParameter("old_string", "oldName")
                 .addParameter("new_string", "newName")
@@ -94,7 +94,7 @@ public class DeterministicEditReachesTheEditorTest {
     /** The direction of a replacement is the whole of its meaning. */
     @Test
     public void theReplacementIsNotStatedBackwards() throws Exception {
-        ChatCommand.AIAction legacy = new ParsedAction.Builder("edit")
+        AIAction legacy = new ParsedAction.Builder("edit")
                 .addParameter("file_path", "src/Main.java")
                 // Declared new-before-old, and alphabetically new sorts first either way: neither
                 // order may decide which string is searched for.
@@ -111,7 +111,7 @@ public class DeterministicEditReachesTheEditorTest {
 
     @Test
     public void aReplaceAllFlagSurvives() throws Exception {
-        ChatCommand.AIAction legacy = new ParsedAction.Builder("edit")
+        AIAction legacy = new ParsedAction.Builder("edit")
                 .addParameter("file_path", "src/Main.java")
                 .addParameter("old_string", "a")
                 .addParameter("new_string", "b")
@@ -128,7 +128,7 @@ public class DeterministicEditReachesTheEditorTest {
 
     @Test
     public void theCamelCaseSpellingWorksToo() throws Exception {
-        ChatCommand.AIAction legacy = new ParsedAction.Builder("edit")
+        AIAction legacy = new ParsedAction.Builder("edit")
                 .addParameter("filePath", "src/Main.java")
                 .addParameter("oldText", "alpha")
                 .addParameter("newText", "beta")
@@ -145,7 +145,7 @@ public class DeterministicEditReachesTheEditorTest {
     /** A multi-line replacement is the common case for real code. */
     @Test
     public void aMultiLineReplacementSurvives() throws Exception {
-        ChatCommand.AIAction legacy = new ParsedAction.Builder("edit")
+        AIAction legacy = new ParsedAction.Builder("edit")
                 .addParameter("file_path", "src/Main.java")
                 .addParameter("old_string", "if (a) {\n  b();\n}")
                 .addParameter("new_string", "if (a) {\n  c();\n}")
@@ -161,7 +161,7 @@ public class DeterministicEditReachesTheEditorTest {
     /** An edit that only describes what it wants is still the AI editor's job. */
     @Test
     public void aProseEditRequestStillGoesToTheAiEditor() throws Exception {
-        ChatCommand.AIAction legacy = new ParsedAction.Builder("edit")
+        AIAction legacy = new ParsedAction.Builder("edit")
                 .addParameter("file_path", "src/Main.java")
                 .addParameter("request", "add null checks to the constructor")
                 .setReasoning("harden it")
@@ -178,7 +178,7 @@ public class DeterministicEditReachesTheEditorTest {
     /** An edit with no old text names no replacement, however the new text is spelled. */
     @Test
     public void newTextWithoutOldTextIsNotADeterministicEdit() throws Exception {
-        ChatCommand.AIAction legacy = new ParsedAction.Builder("edit")
+        AIAction legacy = new ParsedAction.Builder("edit")
                 .addParameter("file_path", "src/Main.java")
                 .addParameter("new_string", "b")
                 .setReasoning("no idea what to replace")
@@ -191,7 +191,7 @@ public class DeterministicEditReachesTheEditorTest {
     /** The sibling verbs sharing the arm keep their own shape. */
     @Test
     public void refactorIsUnaffected() throws Exception {
-        ChatCommand.AIAction legacy = new ParsedAction.Builder("refactor")
+        AIAction legacy = new ParsedAction.Builder("refactor")
                 .addParameter("file_path", "src/Main.java")
                 .addParameter("instructions", "extract a method")
                 .setReasoning("tidy it")

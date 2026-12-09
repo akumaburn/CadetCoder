@@ -182,7 +182,7 @@ public final class Expect {
 
     /** What each belief is called. */
     public List<String> names() {
-        return constraints.stream().map(Constraint::name).collect(Collectors.toList());
+        return constraints.stream().map(Constraint::name).toList();
     }
 
     /** How many beliefs this expectation states. */

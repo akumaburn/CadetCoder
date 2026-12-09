@@ -1,8 +1,8 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
-import com.eonmux.cadetcoder.commands.CommandAliases;
 import com.eonmux.cadetcoder.security.DangerousCommands;
 import com.eonmux.cadetcoder.test.SandboxedShell;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Test;
 
 import java.util.Arrays;
@@ -32,7 +32,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class OneShellCommandQuestionTest {
 
-    private final SecurityValidator validator = new SecurityValidator();
+    private final TestServices      services  = TestServices.create();
+    private final SecurityValidator validator = new SecurityValidator(services.services().safeguards());
 
     private ParsingContext context() {
         return new ParsingContext.Builder("do some work")
@@ -138,14 +139,14 @@ public class OneShellCommandQuestionTest {
     /** The argv the action is dispatched with; {@code AIAction} exposes its fields to its own package only. */
     private static String[] dispatchedArguments(ParsedAction proposed) throws Exception {
         java.lang.reflect.Field field =
-                com.eonmux.cadetcoder.commands.ChatCommand.AIAction.class.getDeclaredField("arguments");
+                AIAction.class.getDeclaredField("arguments");
         field.setAccessible(true);
         return (String[]) field.get(proposed.toLegacyAction());
     }
 
     private ParsedAction.ValidationResult jsonVerdict(String verb, String commandLine) {
         // The validation the JSON strategy performs, reached the way the strategy reaches it.
-        return new JSONSchemaParser().parse(
+        return new JSONSchemaParser(services.services().safeguards().rules()).parse(
                 "{\"action\":\"" + verb + "\",\"parameters\":{\"command\":\"" + commandLine + "\"}}",
                 new ParsingContext.Builder("do some work").build())
                 .getActions().get(0).getValidation();
@@ -154,7 +155,7 @@ public class OneShellCommandQuestionTest {
     /** The JSON strategy asks the gate rather than keeping a list of its own. */
     @Test
     public void theJsonStrategyAsksTheGate() {
-        try (SandboxedShell sandbox = SandboxedShell.allowing("git")) {
+        try (SandboxedShell sandbox = SandboxedShell.allowing(services.settings().getSecurity(), "git")) {
             assertThat(jsonVerdict("bash", "dd if=/dev/zero of=/dev/sda"))
                     .as("sandbox mode refuses dd outright, so the action is a security risk")
                     .isEqualTo(ParsedAction.ValidationResult.SECURITY_RISK);

@@ -10,7 +10,7 @@ import picocli.CommandLine.IVersionProvider;
  * commit they were built from, and that difference is the whole subject of {@code update check},
  * so the line it prints and the line {@code --version} prints name the same facts.</p>
  */
-public class BuildVersionProvider implements IVersionProvider {
+public final class BuildVersionProvider implements IVersionProvider {
 
     @Override
     public String[] getVersion() {

@@ -186,23 +186,27 @@ final class RunOnlySettings {
     /** Walks two objects together, recording each leaf that differs. */
     private static void collect(JsonPointer at, JsonNode before, JsonNode after, List<Change> found) {
         if (before != null && after != null && before.isObject() && after.isObject()) {
-            Iterator<Map.Entry<String, JsonNode>> fields = after.fields();
-            while (fields.hasNext()) {
-                Map.Entry<String, JsonNode> field = fields.next();
-                collect(at.appendProperty(field.getKey()), before.get(field.getKey()),
-                        field.getValue(), found);
-            }
-            Iterator<String> names = before.fieldNames();
-            while (names.hasNext()) {
-                String name = names.next();
-                if (!after.has(name)) {
-                    found.add(new Change(at.appendProperty(name), before.get(name), null));
-                }
-            }
+            collectFields(at, before, after, found);
             return;
         }
         if (before == null ? after != null : !before.equals(after)) {
             found.add(new Change(at, before, after));
+        }
+    }
+
+    /** Walks the fields of two objects together: each field of either, compared with its pair. */
+    private static void collectFields(JsonPointer at, JsonNode before, JsonNode after, List<Change> found) {
+        Iterator<Map.Entry<String, JsonNode>> fields = after.fields();
+        while (fields.hasNext()) {
+            Map.Entry<String, JsonNode> field = fields.next();
+            collect(at.appendProperty(field.getKey()), before.get(field.getKey()), field.getValue(), found);
+        }
+        Iterator<String> names = before.fieldNames();
+        while (names.hasNext()) {
+            String name = names.next();
+            if (!after.has(name)) {
+                found.add(new Change(at.appendProperty(name), before.get(name), null));
+            }
         }
     }
 

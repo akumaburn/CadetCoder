@@ -1,11 +1,12 @@
 package com.eonmux.cadetcoder.context;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.ContextConfig;
+import com.eonmux.cadetcoder.config.IndexingConfig;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
-import org.mockito.MockedStatic;
 
 import java.io.File;
 import java.io.IOException;
@@ -13,7 +14,6 @@ import java.nio.file.Files;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.*;
 
 /**
  * Test class for ContextEngine
@@ -33,6 +33,8 @@ public class ContextEngineTest {
      * walks {@code user.dir} to register a file watch and fails when it cannot.
      */
     private String originalWorkingDir;
+
+    private final OpenedEngines engines = new OpenedEngines();
 
     @Before
     public void setUp() throws Exception {
@@ -56,183 +58,132 @@ public class ContextEngineTest {
         if (originalWorkingDir != null) {
             System.setProperty("user.dir", originalWorkingDir);
         }
-        // Reset the singleton to avoid cross-test contamination
-        ContextEngine.resetInstance();
+        engines.close();
     }
 
     @Test
     public void testContextEngine_Construction() throws Exception {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            // Mock config
-            ConfigManager                mockConfigManager = mock(ConfigManager.class);
-            Configuration                mockConfig        = new Configuration();
-            Configuration.IndexingConfig indexingConfig    = new Configuration.IndexingConfig();
-            indexingConfig.setEnabled(false); // Disable indexing to avoid complexity
-            indexingConfig.setIndexLocation(tempFolder.newFolder("index-" + System.nanoTime()).getAbsolutePath());
-            mockConfig.setIndexing(indexingConfig);
+        Configuration                config         = TestServices.create(tempFolder.newFolder().toPath()).settings();
+        IndexingConfig indexingConfig    = config.getIndexing();
+        indexingConfig.setEnabled(false); // Disable indexing to avoid complexity
+        indexingConfig.setIndexLocation(tempFolder.newFolder("index-" + System.nanoTime()).getAbsolutePath());
 
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
+        ContextEngine engine = engines.open(config);
 
-            ContextEngine engine = ContextEngine.getInstance();
-
-            assertThat(engine).isNotNull();
-        }
+        assertThat(engine).isNotNull();
     }
 
     @Test
-    public void testContextEngine_Singleton() throws Exception {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            // Mock config
-            ConfigManager                mockConfigManager = mock(ConfigManager.class);
-            Configuration                mockConfig        = new Configuration();
-            Configuration.IndexingConfig indexingConfig    = new Configuration.IndexingConfig();
-            indexingConfig.setEnabled(false);
-            indexingConfig.setIndexLocation(tempFolder.newFolder("index-" + System.nanoTime()).getAbsolutePath());
-            mockConfig.setIndexing(indexingConfig);
+    public void testContextEngine_OnePerRun() throws Exception {
+        TestServices                 services       = TestServices.create(tempFolder.newFolder().toPath());
+        IndexingConfig indexingConfig = services.settings().getIndexing();
+        indexingConfig.setEnabled(false);
+        indexingConfig.setIndexLocation(tempFolder.newFolder("index-" + System.nanoTime()).getAbsolutePath());
 
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-
-            ContextEngine engine1 = ContextEngine.getInstance();
-            ContextEngine engine2 = ContextEngine.getInstance();
-
-            assertThat(engine1).isSameAs(engine2);
+        ContextEngineSource index   = services.services().index();
+        ContextEngine       engine1 = index.open();
+        try {
+            assertThat(index.open()).isSameAs(engine1);
+        } finally {
+            engine1.close();
         }
     }
 
     @Test
     public void testIndexFile() throws Exception {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            // Mock config
-            ConfigManager                mockConfigManager = mock(ConfigManager.class);
-            Configuration                mockConfig        = new Configuration();
-            Configuration.IndexingConfig indexingConfig    = new Configuration.IndexingConfig();
-            indexingConfig.setEnabled(false);
-            indexingConfig.setIndexLocation(tempFolder.newFolder("index-" + System.nanoTime()).getAbsolutePath());
-            mockConfig.setIndexing(indexingConfig);
+        Configuration                config         = TestServices.create(tempFolder.newFolder().toPath()).settings();
+        IndexingConfig indexingConfig    = config.getIndexing();
+        indexingConfig.setEnabled(false);
+        indexingConfig.setIndexLocation(tempFolder.newFolder("index-" + System.nanoTime()).getAbsolutePath());
 
-            Configuration.ContextConfig contextConfig = new Configuration.ContextConfig();
-            contextConfig.setMaxFiles(10);
-            mockConfig.setContext(contextConfig);
+        ContextConfig contextConfig = config.getContext();
+        contextConfig.setMaxFiles(10);
 
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
+        ContextEngine engine   = engines.open(config);
+        File          testFile = new File(testDir, "test.txt");
+        Files.writeString(testFile.toPath(), "Test content for indexing");
 
-            ContextEngine engine   = ContextEngine.getInstance();
-            File          testFile = new File(testDir, "test.txt");
-            Files.writeString(testFile.toPath(), "Test content for indexing");
+        engine.indexFile(testFile);
 
-            engine.indexFile(testFile);
-
-            // Asserted by what the index can now answer, not by a console line. The engine used to
-            // announce every file it touched, which is one line per file in the middle of whatever
-            // the user had actually asked for.
-            assertThat(engine.search("indexing")).isNotEmpty();
-            assertThat(outputCapture.getAllOutput())
-                    .as("indexing a file is not news")
-                    .doesNotContain("Indexed file");
-        }
+        // Asserted by what the index can now answer, not by a console line. The engine used to
+        // announce every file it touched, which is one line per file in the middle of whatever
+        // the user had actually asked for.
+        assertThat(engine.search("indexing")).isNotEmpty();
+        assertThat(outputCapture.getAllOutput())
+                .as("indexing a file is not news")
+                .doesNotContain("Indexed file");
     }
 
     @Test
     public void testSearch() throws Exception {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            // Mock config
-            ConfigManager                mockConfigManager = mock(ConfigManager.class);
-            Configuration                mockConfig        = new Configuration();
-            Configuration.IndexingConfig indexingConfig    = new Configuration.IndexingConfig();
-            indexingConfig.setEnabled(false);
-            indexingConfig.setIndexLocation(tempFolder.newFolder("index-" + System.nanoTime()).getAbsolutePath());
-            mockConfig.setIndexing(indexingConfig);
+        Configuration                config         = TestServices.create(tempFolder.newFolder().toPath()).settings();
+        IndexingConfig indexingConfig    = config.getIndexing();
+        indexingConfig.setEnabled(false);
+        indexingConfig.setIndexLocation(tempFolder.newFolder("index-" + System.nanoTime()).getAbsolutePath());
 
-            Configuration.ContextConfig contextConfig = new Configuration.ContextConfig();
-            contextConfig.setMaxFiles(10);
-            mockConfig.setContext(contextConfig);
+        ContextConfig contextConfig = config.getContext();
+        contextConfig.setMaxFiles(10);
 
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
+        ContextEngine engine = engines.open(config);
 
-            ContextEngine engine = ContextEngine.getInstance();
+        // Index a file with searchable content
+        File testFile = new File(testDir, "searchable.java");
+        Files.writeString(testFile.toPath(), "public class SearchableClass { private String searchTerm; }");
+        engine.indexFile(testFile);
 
-            // Index a file with searchable content
-            File testFile = new File(testDir, "searchable.java");
-            Files.writeString(testFile.toPath(), "public class SearchableClass { private String searchTerm; }");
-            engine.indexFile(testFile);
+        // Search for content
+        List<String> results = engine.search("searchTerm");
 
-            // Search for content
-            List<String> results = engine.search("searchTerm");
-
-            assertThat(results).isNotEmpty();
-            // Since ContextEngine is a singleton, verify search functionality works
-            boolean foundSearchTerm = results.stream()
-                                             .anyMatch(result -> result.toLowerCase().contains("searchterm"));
-            assertThat(foundSearchTerm).isTrue();
-        }
+        assertThat(results).isNotEmpty();
+        boolean foundSearchTerm = results.stream()
+                                         .anyMatch(result -> result.toLowerCase().contains("searchterm"));
+        assertThat(foundSearchTerm).isTrue();
     }
 
     @Test
     public void testSearchRelevantSnippets() throws Exception {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            // Mock config
-            ConfigManager                mockConfigManager = mock(ConfigManager.class);
-            Configuration                mockConfig        = new Configuration();
-            Configuration.IndexingConfig indexingConfig    = new Configuration.IndexingConfig();
-            indexingConfig.setEnabled(false);
-            indexingConfig.setIndexLocation(tempFolder.newFolder("index-" + System.nanoTime()).getAbsolutePath());
-            mockConfig.setIndexing(indexingConfig);
+        Configuration                config         = TestServices.create(tempFolder.newFolder().toPath()).settings();
+        IndexingConfig indexingConfig    = config.getIndexing();
+        indexingConfig.setEnabled(false);
+        indexingConfig.setIndexLocation(tempFolder.newFolder("index-" + System.nanoTime()).getAbsolutePath());
 
-            Configuration.ContextConfig contextConfig = new Configuration.ContextConfig();
-            contextConfig.setMaxFiles(5);
-            mockConfig.setContext(contextConfig);
+        ContextConfig contextConfig = config.getContext();
+        contextConfig.setMaxFiles(5);
 
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
+        ContextEngine engine = engines.open(config);
 
-            ContextEngine engine = ContextEngine.getInstance();
+        // Index a file
+        File testFile = new File(testDir, "relevant.txt");
+        Files.writeString(testFile.toPath(), "This file contains relevant information about the project");
+        engine.indexFile(testFile);
 
-            // Index a file
-            File testFile = new File(testDir, "relevant.txt");
-            Files.writeString(testFile.toPath(), "This file contains relevant information about the project");
-            engine.indexFile(testFile);
+        // Search using natural language
+        List<String> snippets = engine.searchRelevantSnippets("relevant information");
 
-            // Search using natural language
-            List<String> snippets = engine.searchRelevantSnippets("relevant information");
-
-            assertThat(snippets).isNotEmpty();
-            // Since ContextEngine is a singleton, it may index other project files too
-            // Just verify that search functionality works
-            boolean foundRelevantContent = snippets.stream()
-                                                   .anyMatch(snippet -> snippet.toLowerCase().contains("relevant"));
-            assertThat(foundRelevantContent).isTrue();
-        }
+        assertThat(snippets).isNotEmpty();
+        // The search may find other project files too; what matters is that it finds this one
+        boolean foundRelevantContent = snippets.stream()
+                                               .anyMatch(snippet -> snippet.toLowerCase().contains("relevant"));
+        assertThat(foundRelevantContent).isTrue();
     }
 
     @Test
     public void testReindex() throws Exception {
         String oldWorkingDir = System.getProperty("user.dir");
-
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
+        try {
             // Set working directory to our test directory
             System.setProperty("user.dir", testDir.getAbsolutePath());
 
-            // Mock config
-            ConfigManager                mockConfigManager = mock(ConfigManager.class);
-            Configuration                mockConfig        = new Configuration();
-            Configuration.IndexingConfig indexingConfig    = new Configuration.IndexingConfig();
+            Configuration                config         = TestServices.create(tempFolder.newFolder().toPath()).settings();
+            IndexingConfig indexingConfig    = config.getIndexing();
             indexingConfig.setEnabled(true); // Enable indexing for this test
             indexingConfig.setIndexLocation(tempFolder.newFolder("index-" + System.nanoTime()).getAbsolutePath());
             indexingConfig.setExcludePatterns(new String[] {".git", "node_modules"});
-            mockConfig.setIndexing(indexingConfig);
 
-            Configuration.ContextConfig contextConfig = new Configuration.ContextConfig();
+            ContextConfig contextConfig = config.getContext();
             contextConfig.setMaxFiles(10);
-            mockConfig.setContext(contextConfig);
 
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-
-            ContextEngine engine = ContextEngine.getInstance();
+            ContextEngine engine = engines.open(config);
 
             // Call reindex explicitly since we disabled auto-indexing
             ContextEngine.ReindexSummary summary = engine.reindex();
@@ -251,8 +202,7 @@ public class ContextEngineTest {
     @Test
     public void testReindex_WithExcludedDirectories() throws Exception {
         String oldWorkingDir = System.getProperty("user.dir");
-
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
+        try {
             // Create excluded directories
             new File(testDir, ".git").mkdirs();
             new File(testDir, "node_modules").mkdirs();
@@ -261,21 +211,14 @@ public class ContextEngineTest {
             // Set working directory to our test directory
             System.setProperty("user.dir", testDir.getAbsolutePath());
 
-            // Mock config
-            ConfigManager                mockConfigManager = mock(ConfigManager.class);
-            Configuration                mockConfig        = new Configuration();
-            Configuration.IndexingConfig indexingConfig    = new Configuration.IndexingConfig();
+            Configuration                config         = TestServices.create(tempFolder.newFolder().toPath()).settings();
+            IndexingConfig indexingConfig    = config.getIndexing();
             indexingConfig.setEnabled(false); // We'll call reindex manually
             indexingConfig.setIndexLocation(tempFolder.newFolder("index-" + System.nanoTime()).getAbsolutePath());
             indexingConfig.setExcludePatterns(new String[] {".git", "node_modules"});
-            mockConfig.setIndexing(indexingConfig);
 
-            Configuration.ContextConfig contextConfig = new Configuration.ContextConfig();
+            ContextConfig contextConfig = config.getContext();
             contextConfig.setMaxFiles(10);
-            mockConfig.setContext(contextConfig);
-
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
 
             // Content the exclusions must keep out, asserted against the index itself rather than
             // against a per-file console line that no longer exists (and that only ever proved
@@ -284,7 +227,7 @@ public class ContextEngineTest {
             Files.writeString(new File(testDir, "node_modules/pkg.js").toPath(), "excludednodemarker");
             Files.writeString(new File(testDir, ".cadet/notes.txt").toPath(), "excludedcadetmarker");
 
-            ContextEngine engine  = ContextEngine.getInstance();
+            ContextEngine engine  = engines.open(config);
             ContextEngine.ReindexSummary summary = engine.reindex();
 
             assertThat(summary.getTotal()).isGreaterThan(0);
@@ -299,38 +242,29 @@ public class ContextEngineTest {
 
     @Test
     public void testIndexFile_LargeFile() throws Exception {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            // Mock config
-            ConfigManager                mockConfigManager = mock(ConfigManager.class);
-            Configuration                mockConfig        = new Configuration();
-            Configuration.IndexingConfig indexingConfig    = new Configuration.IndexingConfig();
-            indexingConfig.setEnabled(false);
-            indexingConfig.setIndexLocation(tempFolder.newFolder("index-" + System.nanoTime()).getAbsolutePath());
-            mockConfig.setIndexing(indexingConfig);
+        Configuration                config         = TestServices.create(tempFolder.newFolder().toPath()).settings();
+        IndexingConfig indexingConfig    = config.getIndexing();
+        indexingConfig.setEnabled(false);
+        indexingConfig.setIndexLocation(tempFolder.newFolder("index-" + System.nanoTime()).getAbsolutePath());
 
-            Configuration.ContextConfig contextConfig = new Configuration.ContextConfig();
-            contextConfig.setMaxFiles(10);
-            mockConfig.setContext(contextConfig);
+        ContextConfig contextConfig = config.getContext();
+        contextConfig.setMaxFiles(10);
 
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
+        ContextEngine engine = engines.open(config);
 
-            ContextEngine engine = ContextEngine.getInstance();
-
-            // Create a large file (will be skipped in discovery but can be manually indexed)
-            File          largeFile = new File(testDir, "large.txt");
-            StringBuilder content   = new StringBuilder();
-            for (int i = 0; i < 10000; i++) {
-                content.append("This is line ").append(i).append(" of a large file.\n");
-            }
-            Files.writeString(largeFile.toPath(), content.toString());
-
-            // Index it manually (should work even if large)
-            engine.indexFile(largeFile);
-
-            assertThat(engine.search("large")).isNotEmpty();
-            assertThat(outputCapture.getAllOutput()).doesNotContain("Indexed file");
+        // Create a large file (will be skipped in discovery but can be manually indexed)
+        File          largeFile = new File(testDir, "large.txt");
+        StringBuilder content   = new StringBuilder();
+        for (int i = 0; i < 10000; i++) {
+            content.append("This is line ").append(i).append(" of a large file.\n");
         }
+        Files.writeString(largeFile.toPath(), content.toString());
+
+        // Index it manually (should work even if large)
+        engine.indexFile(largeFile);
+
+        assertThat(engine.search("large")).isNotEmpty();
+        assertThat(outputCapture.getAllOutput()).doesNotContain("Indexed file");
     }
 
     /**
@@ -339,82 +273,61 @@ public class ContextEngineTest {
      */
     @Test
     public void constructionDoesNotIndexAnything() throws Exception {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            System.setProperty("user.dir", testDir.getAbsolutePath());
-            ConfigManager mockConfigManager = mock(ConfigManager.class);
-            Configuration mockConfig        = new Configuration();
-            Configuration.IndexingConfig indexingConfig = new Configuration.IndexingConfig();
-            indexingConfig.setEnabled(true);
-            indexingConfig.setIndexLocation(tempFolder.newFolder("index-" + System.nanoTime()).getAbsolutePath());
-            indexingConfig.setExcludePatterns(new String[] {".git", "node_modules"});
-            mockConfig.setIndexing(indexingConfig);
-            mockConfig.setContext(new Configuration.ContextConfig());
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
+        System.setProperty("user.dir", testDir.getAbsolutePath());
+        Configuration config            = TestServices.create(tempFolder.newFolder().toPath()).settings();
+        IndexingConfig indexingConfig = config.getIndexing();
+        indexingConfig.setEnabled(true);
+        indexingConfig.setIndexLocation(tempFolder.newFolder("index-" + System.nanoTime()).getAbsolutePath());
+        indexingConfig.setExcludePatterns(new String[] {".git", "node_modules"});
 
-            ContextEngine engine = ContextEngine.getInstance();
+        ContextEngine engine = engines.open(config);
 
-            // If construction had indexed the project, this first explicit pass would find every
-            // file already current and report it as unchanged -- which is exactly what `index` used
-            // to do, scanning the whole project twice for one command.
-            ContextEngine.ReindexSummary first = engine.reindex();
-            assertThat(first.getIndexed()).as("the caller's reindex is the first one").isGreaterThan(0);
-            assertThat(first.getUnchanged()).isZero();
-        }
+        // If construction had indexed the project, this first explicit pass would find every
+        // file already current and report it as unchanged -- which is exactly what `index` used
+        // to do, scanning the whole project twice for one command.
+        ContextEngine.ReindexSummary first = engine.reindex();
+        assertThat(first.getIndexed()).as("the caller's reindex is the first one").isGreaterThan(0);
+        assertThat(first.getUnchanged()).isZero();
     }
 
     /** A command that only wants to search still gets an up-to-date index, without asking. */
     @Test
     public void aSearchIndexesOnceByItself() throws Exception {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            System.setProperty("user.dir", testDir.getAbsolutePath());
-            ConfigManager mockConfigManager = mock(ConfigManager.class);
-            Configuration mockConfig        = new Configuration();
-            Configuration.IndexingConfig indexingConfig = new Configuration.IndexingConfig();
-            indexingConfig.setEnabled(true);
-            indexingConfig.setIndexLocation(tempFolder.newFolder("index-" + System.nanoTime()).getAbsolutePath());
-            indexingConfig.setExcludePatterns(new String[] {".git", "node_modules"});
-            mockConfig.setIndexing(indexingConfig);
-            mockConfig.setContext(new Configuration.ContextConfig());
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
+        System.setProperty("user.dir", testDir.getAbsolutePath());
+        Configuration config            = TestServices.create(tempFolder.newFolder().toPath()).settings();
+        IndexingConfig indexingConfig = config.getIndexing();
+        indexingConfig.setEnabled(true);
+        indexingConfig.setIndexLocation(tempFolder.newFolder("index-" + System.nanoTime()).getAbsolutePath());
+        indexingConfig.setExcludePatterns(new String[] {".git", "node_modules"});
 
-            ContextEngine engine = ContextEngine.getInstance();
+        ContextEngine engine = engines.open(config);
 
-            assertThat(engine.search("Main")).as("indexed on demand").isNotEmpty();
-            // Once, though: a second search does not scan the project again.
-            assertThat(engine.reindex().getIndexed()).isZero();
-        }
+        assertThat(engine.search("Main")).as("indexed on demand").isNotEmpty();
+        // Once, though: a second search does not scan the project again.
+        assertThat(engine.reindex().getIndexed()).isZero();
     }
 
     /** A second pass finds nothing to do, so a caller can tell a real reindex from a no-op. */
     @Test
     public void reindexReportsWhatItDid() throws Exception {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            System.setProperty("user.dir", testDir.getAbsolutePath());
-            ConfigManager mockConfigManager = mock(ConfigManager.class);
-            Configuration mockConfig        = new Configuration();
-            Configuration.IndexingConfig indexingConfig = new Configuration.IndexingConfig();
-            indexingConfig.setEnabled(true);
-            indexingConfig.setIndexLocation(tempFolder.newFolder("index-" + System.nanoTime()).getAbsolutePath());
-            indexingConfig.setExcludePatterns(new String[] {".git", "node_modules"});
-            mockConfig.setIndexing(indexingConfig);
-            mockConfig.setContext(new Configuration.ContextConfig());
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
+        System.setProperty("user.dir", testDir.getAbsolutePath());
+        Configuration config            = TestServices.create(tempFolder.newFolder().toPath()).settings();
+        IndexingConfig indexingConfig = config.getIndexing();
+        indexingConfig.setEnabled(true);
+        indexingConfig.setIndexLocation(tempFolder.newFolder("index-" + System.nanoTime()).getAbsolutePath());
+        indexingConfig.setExcludePatterns(new String[] {".git", "node_modules"});
 
-            ContextEngine engine = ContextEngine.getInstance();
+        ContextEngine engine = engines.open(config);
 
-            ContextEngine.ReindexSummary first = engine.reindex();
-            assertThat(first.getIndexed()).isGreaterThan(0);
-            assertThat(first.getUnchanged()).isZero();
-            assertThat(first.describe()).contains("indexed");
+        ContextEngine.ReindexSummary first = engine.reindex();
+        assertThat(first.getIndexed()).isGreaterThan(0);
+        assertThat(first.getUnchanged()).isZero();
+        assertThat(first.describe()).contains("indexed");
 
-            ContextEngine.ReindexSummary second = engine.reindex();
-            assertThat(second.getIndexed()).isZero();
-            assertThat(second.getUnchanged()).isEqualTo(first.getIndexed());
-            assertThat(second.describe()).contains("all unchanged");
-        }
+        ContextEngine.ReindexSummary second = engine.reindex();
+        assertThat(second.getIndexed()).isZero();
+        assertThat(second.getUnchanged()).isEqualTo(first.getIndexed());
+        assertThat(second.describe()).contains("all unchanged");
     }
 
     /**
@@ -428,24 +341,17 @@ public class ContextEngineTest {
         Files.writeString(new File(indexDir, "segments_1").toPath(), "not a lucene segments file");
         Files.writeString(new File(indexDir, "_0.cfs").toPath(), "rubbish");
 
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            System.setProperty("user.dir", testDir.getAbsolutePath());
-            ConfigManager mockConfigManager = mock(ConfigManager.class);
-            Configuration mockConfig        = new Configuration();
-            Configuration.IndexingConfig indexingConfig = new Configuration.IndexingConfig();
-            indexingConfig.setEnabled(true);
-            indexingConfig.setIndexLocation(indexDir.getAbsolutePath());
-            indexingConfig.setExcludePatterns(new String[] {".git", "node_modules"});
-            mockConfig.setIndexing(indexingConfig);
-            mockConfig.setContext(new Configuration.ContextConfig());
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
+        System.setProperty("user.dir", testDir.getAbsolutePath());
+        Configuration config            = TestServices.create(tempFolder.newFolder().toPath()).settings();
+        IndexingConfig indexingConfig = config.getIndexing();
+        indexingConfig.setEnabled(true);
+        indexingConfig.setIndexLocation(indexDir.getAbsolutePath());
+        indexingConfig.setExcludePatterns(new String[] {".git", "node_modules"});
 
-            ContextEngine engine = ContextEngine.getInstance();
+        ContextEngine engine = engines.open(config);
 
-            assertThat(engine.wasIndexRebuilt()).isTrue();
-            assertThat(engine.reindex().getIndexed()).isGreaterThan(0);
-            assertThat(engine.search("Main")).isNotEmpty();
-        }
+        assertThat(engine.wasIndexRebuilt()).isTrue();
+        assertThat(engine.reindex().getIndexed()).isGreaterThan(0);
+        assertThat(engine.search("Main")).isNotEmpty();
     }
 }

@@ -2,8 +2,8 @@ package com.eonmux.cadetcoder.agents;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -24,6 +24,9 @@ import java.util.concurrent.TimeUnit;
  *
  * <p>Results are exposed as they arrive rather than only at the end, so progress means something
  * before the run is over.</p>
+ *
+ * <p>Thread-safe: worker threads append and record while the shell and commands read. Results and
+ * transcripts are held in concurrent collections, and the run's state flags are volatile.</p>
  */
 public final class WorkerRun {
 
@@ -34,9 +37,9 @@ public final class WorkerRun {
      * Each worker's transcript, appended to as it works.
      *
      * <p>A worker's output is collected rather than streamed, which is what keeps concurrent runs
-     * attributable — and it used to mean the lines existed nowhere anything else could reach until
-     * the worker finished. For a run measured in minutes that is the whole of it: the only thing to
-     * look at was a counter. These are the same lines, readable while they are still arriving.</p>
+     * attributable. Kept only by the worker until it finished, the lines would exist nowhere anything
+     * else could reach, and for a run measured in minutes the only thing to look at would be a
+     * counter. These are the same lines, readable while they are still arriving.</p>
      *
      * <p>Copy-on-write: one worker thread appends while the render thread walks it.</p>
      */
@@ -119,19 +122,8 @@ public final class WorkerRun {
         return Optional.empty();
     }
 
-    /**
-     * Marks the run over, and stops the status line mentioning workers.
-     *
-     * <p>The activity counter is cleared HERE rather than by whoever finished the run, because there
-     * is more than one way for a run to end and they do not all reach the same code. The coordinator
-     * clears it in its own finally, which never runs if the coordinator was cancelled before it was
-     * ever scheduled — a cancel immediately after start does exactly that — and the header then
-     * claimed workers were running for the rest of the session. Every ending goes through this
-     * method, so tying the two together makes them one event rather than two that must be kept in
-     * step.</p>
-     */
+    /** Marks the run over, however it ended, which also ends its progress on the status line. */
     void complete() {
-        WorkerActivity.end();
         done.countDown();
     }
 

@@ -15,8 +15,7 @@ import java.util.List;
  * on top of half of it.</p>
  *
  * <p>So the loop asks, at the two moments it can act on an answer, and takes silence for the usual
- * case. A run built with {@link #none()} behaves exactly as it did before there was anything to
- * ask.</p>
+ * case. A run built with {@link #none()} behaves exactly as though there were nothing to ask.</p>
  *
  * <h2>Why an implementation may remember things</h2>
  *

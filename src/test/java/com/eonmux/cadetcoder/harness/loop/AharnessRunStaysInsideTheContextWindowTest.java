@@ -8,6 +8,8 @@ import com.eonmux.cadetcoder.harness.env.Environment;
 import com.eonmux.cadetcoder.harness.env.Reversibility;
 import com.eonmux.cadetcoder.harness.env.StepOutcome;
 import com.eonmux.cadetcoder.harness.tools.ToolSession;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.testing.TestClock;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -16,6 +18,7 @@ import org.junit.rules.TemporaryFolder;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -55,7 +58,8 @@ public class AharnessRunStaysInsideTheContextWindowTest {
 
     private ToolSession opened() throws java.io.IOException {
         return ToolSession.open(new Verbose(), folder.newFolder().toPath(),
-                                new Budget(BudgetLimits.unlimited()), CommitPolicy.standard());
+                                new Budget(BudgetLimits.unlimited(), TestClock.standing(), ManualTicker.standing()),
+                                CommitPolicy.standard());
     }
 
     /** A corridor that describes what it sees at length, as a real tool's output does. */
@@ -81,7 +85,7 @@ public class AharnessRunStaysInsideTheContextWindowTest {
         }
 
         @Override
-        public List<Object> actionSpace(Object observation) {
+        public Optional<List<Object>> actionSpace(Object observation) {
             return corridor.actionSpace(observation);
         }
 

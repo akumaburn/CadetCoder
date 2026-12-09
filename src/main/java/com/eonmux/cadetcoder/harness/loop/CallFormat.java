@@ -103,67 +103,131 @@ public final class CallFormat {
         if (reply == null || reply.isEmpty()) {
             return new CallReading(List.of(), List.of());
         }
-        List<ToolRequest> calls      = new ArrayList<>();
-        List<String>      complaints = new ArrayList<>();
-        int               at         = 0;
-        int               prose      = 0;
-        while (at < reply.length()) {
-            int open = reply.indexOf(CALL_OPEN, at);
-            if (open < 0) {
-                break;
+        return new Reading(reply).all();
+    }
+
+    /**
+     * One pass over a reply, from the first call to the last.
+     *
+     * <p>{@code prose} is where the stretch of reply that belongs to no call began, which is where
+     * a stray close would be.</p>
+     */
+    private static final class Reading {
+
+        private final String            reply;
+        private final List<ToolRequest> calls      = new ArrayList<>();
+        private final List<String>      complaints = new ArrayList<>();
+
+        private int at;
+        private int prose;
+
+        Reading(String reply) {
+            this.reply = reply;
+        }
+
+        CallReading all() {
+            while (at < reply.length()) {
+                int open = reply.indexOf(CALL_OPEN, at);
+                if (open < 0) {
+                    break;
+                }
+                if (!callAt(open)) {
+                    return new CallReading(calls, complaints);
+                }
             }
+            strayClose(reply.substring(Math.min(prose, reply.length())));
+            return new CallReading(calls, complaints);
+        }
+
+        /**
+         * Reads the call whose tag opens at {@code open}.
+         *
+         * @return whether there is any more of the reply worth reading
+         */
+        private boolean callAt(int open) {
             int tagEnd = reply.indexOf('>', open);
             if (tagEnd < 0) {
                 complaints.add("a call was opened and never finished; a call is written "
                                + "<call tool=\"name\"> ... " + CALL_CLOSE);
-                return new CallReading(calls, complaints);
+                return false;
             }
             String tag  = reply.substring(open + CALL_OPEN.length(), tagEnd);
             String tool = attribute(tag, TOOL_ATTRIBUTE);
             if (tool == null) {
                 at = open + CALL_OPEN.length();
-                continue;
+                return true;
             }
-            strayClose(reply.substring(prose, open), complaints);
+            strayClose(reply.substring(prose, open));
             if (selfClosing(tag)) {
                 calls.add(new ToolRequest(tool, Map.of()));
-                at = tagEnd + 1;
-                prose = at;
-                continue;
+                resumeAt(tagEnd + 1);
+                return true;
             }
+            return closedCall(tool, tagEnd);
+        }
+
+        /** Reads a call that has a body, up to its close. */
+        private boolean closedCall(String tool, int tagEnd) {
             int close = reply.indexOf(CALL_CLOSE, tagEnd);
             if (close < 0) {
                 complaints.add("the call to " + tool + " was never closed with " + CALL_CLOSE
                                + "; if your reply ran out of room, write it again and shorter");
-                return new CallReading(calls, complaints);
+                return false;
             }
-            ToolRequest call = body(tool, reply.substring(tagEnd + 1, close), complaints);
+            ToolRequest call = body(tool, reply.substring(tagEnd + 1, close));
             if (call != null) {
                 calls.add(call);
             }
-            at    = close + CALL_CLOSE.length();
-            prose = at;
+            resumeAt(close + CALL_CLOSE.length());
+            return true;
         }
-        strayClose(reply.substring(Math.min(prose, reply.length())), complaints);
-        return new CallReading(calls, complaints);
-    }
 
-    /**
-     * Reads the arguments of one call.
-     *
-     * @param tool       the tool the call names
-     * @param body       everything between the call's tags
-     * @param complaints where anything unreadable is reported
-     * @return the call, or {@code null} when part of it could not be read
-     */
-    private static ToolRequest body(String tool, String body, List<String> complaints) {
-        Map<String, Object> arguments = new LinkedHashMap<>();
-        int                 at        = 0;
-        while (at < body.length()) {
-            int open = body.indexOf(ARG_OPEN, at);
-            if (open < 0) {
-                break;
+        private void resumeAt(int position) {
+            at    = position;
+            prose = position;
+        }
+
+        /** One argument as it was written, and where the text after it starts. */
+        private record Argument(String name, String value, int end) {
+        }
+
+        /**
+         * Reads the arguments of one call.
+         *
+         * @param tool the tool the call names
+         * @param body everything between the call's tags
+         * @return the call, or {@code null} when part of it could not be read
+         */
+        private ToolRequest body(String tool, String body) {
+            Map<String, Object> arguments = new LinkedHashMap<>();
+            int                 next      = 0;
+            while (next < body.length()) {
+                int open = body.indexOf(ARG_OPEN, next);
+                if (open < 0) {
+                    break;
+                }
+                Argument argument = argumentAt(tool, body, open);
+                if (argument == null) {
+                    return null;
+                }
+                if (arguments.containsKey(argument.name())) {
+                    complaints.add("the call to " + tool + " gives " + argument.name()
+                                   + " twice, so there is no telling which one you meant; write it"
+                                   + " once");
+                    return null;
+                }
+                arguments.put(argument.name(), typed(tool, argument.name(), argument.value()));
+                next = argument.end();
             }
+            return new ToolRequest(tool, arguments);
+        }
+
+        /**
+         * Reads the argument whose tag opens at {@code open}.
+         *
+         * @return the argument, or {@code null} when it could not be read and a complaint says why
+         */
+        private Argument argumentAt(String tool, String body, int open) {
             int tagEnd = body.indexOf('>', open);
             if (tagEnd < 0) {
                 complaints.add("an argument of the call to " + tool + " was opened and never "
@@ -184,15 +248,22 @@ public final class CallFormat {
                                + "closed with " + ARG_CLOSE);
                 return null;
             }
-            if (arguments.containsKey(name)) {
-                complaints.add("the call to " + tool + " gives " + name + " twice, so there is no "
-                               + "telling which one you meant; write it once");
-                return null;
-            }
-            arguments.put(name, typed(tool, name, body.substring(tagEnd + 1, close).strip()));
-            at = close + ARG_CLOSE.length();
+            return new Argument(name, body.substring(tagEnd + 1, close).strip(),
+                                close + ARG_CLOSE.length());
         }
-        return new ToolRequest(tool, arguments);
+
+        /**
+         * Reports a close that shuts nothing, which is the shape a call that named no tool leaves
+         * behind.
+         *
+         * @param text a stretch of the reply that belongs to no call
+         */
+        private void strayClose(String text) {
+            if (text.contains(CALL_CLOSE)) {
+                complaints.add("a " + CALL_CLOSE + " here closes nothing; a call opens with "
+                               + "<call tool=\"name\">, naming the tool it is for");
+            }
+        }
     }
 
     /**
@@ -222,20 +293,6 @@ public final class CallFormat {
     /** Whether a call's opening tag is the whole call, as {@code <call tool="observe"/>} is. */
     private static boolean selfClosing(String tag) {
         return tag.stripTrailing().endsWith("/");
-    }
-
-    /**
-     * Reports a close that shuts nothing, which is the shape a call that named no tool leaves
-     * behind.
-     *
-     * @param text       a stretch of the reply that belongs to no call
-     * @param complaints where it is reported
-     */
-    private static void strayClose(String text, List<String> complaints) {
-        if (text.contains(CALL_CLOSE)) {
-            complaints.add("a " + CALL_CLOSE + " here closes nothing; a call opens with "
-                           + "<call tool=\"name\">, naming the tool it is for");
-        }
     }
 
     /**

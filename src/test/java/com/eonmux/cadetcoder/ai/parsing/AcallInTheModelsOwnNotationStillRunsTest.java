@@ -1,7 +1,8 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
-import com.eonmux.cadetcoder.CommandRegistry;
-import com.eonmux.cadetcoder.commands.ChatCommand;
+import com.eonmux.cadetcoder.commands.CommandRegistry;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Test;
 
 import java.lang.reflect.Field;
@@ -25,12 +26,14 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class AcallInTheModelsOwnNotationStillRunsTest {
 
+    private final TestServices services = TestServices.create();
+
     private final ToolCallParser parser = new ToolCallParser();
 
     /** The context a real run hands the parser: it knows which commands exist. */
     private ParsingContext context() {
         return new ParsingContext.Builder("read the main class")
-                .setAvailableCommands(new CommandRegistry().getCommands().keySet())
+                .setAvailableCommands(services.registry().getCommands().keySet())
                 .build();
     }
 
@@ -46,8 +49,8 @@ public class AcallInTheModelsOwnNotationStillRunsTest {
     }
 
     private List<String> dispatchedArguments(ParsedAction action) throws Exception {
-        ChatCommand.AIAction legacy    = action.toLegacyAction();
-        Field                arguments = ChatCommand.AIAction.class.getDeclaredField("arguments");
+        AIAction legacy    = action.toLegacyAction();
+        Field                arguments = AIAction.class.getDeclaredField("arguments");
         arguments.setAccessible(true);
         return Arrays.asList((String[]) arguments.get(legacy));
     }
@@ -383,7 +386,7 @@ public class AcallInTheModelsOwnNotationStillRunsTest {
     /** The engine has to reach the same conclusion the parser does, or nothing downstream sees it. */
     @Test
     public void theEngineReadsAcallAsAstructuredAction() {
-        ParsedResponse parsed = new ResponseParsingEngine().parseResponse(
+        ParsedResponse parsed = new ResponseParsingEngine(services.commandNames(), services.services().safeguards(), ManualTicker.standing()).parseResponse(
                 "<\uFF5CDSML\uFF5C invoke name=\"read\">\n"
                 + "<\uFF5CDSML\uFF5C parameter name=\"file_path\">src/Main.java"
                 + "</\uFF5CDSML\uFF5C parameter>\n"
@@ -404,7 +407,7 @@ public class AcallInTheModelsOwnNotationStillRunsTest {
      */
     @Test
     public void anactionBlockBesideAcallIsWhatWins() {
-        ParsedResponse parsed = new ResponseParsingEngine().parseResponse(
+        ParsedResponse parsed = new ResponseParsingEngine(services.commandNames(), services.services().safeguards(), ManualTicker.standing()).parseResponse(
                 "ACTION_START\nCOMMAND: ls\nARGS: \nREASON: check the tree\nACTION_END\n"
                 + "<tool_call>{\"name\": \"read\", \"arguments\": {\"file_path\": \"a.txt\"}}"
                 + "</tool_call>",

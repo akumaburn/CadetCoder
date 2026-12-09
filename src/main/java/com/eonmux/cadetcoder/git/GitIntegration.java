@@ -1,11 +1,14 @@
 package com.eonmux.cadetcoder.git;
 
-import com.eonmux.cadetcoder.util.TextFiles;
-import com.eonmux.cadetcoder.OutputFormatter;
+import com.eonmux.cadetcoder.logging.DebugLogger;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.ui.UnifiedOutput;
+import com.eonmux.cadetcoder.util.TextFiles;
 import org.eclipse.jgit.api.*;
 import org.eclipse.jgit.api.errors.GitAPIException;
+import org.eclipse.jgit.api.errors.JGitInternalException;
 import org.eclipse.jgit.api.errors.NoHeadException;
+import org.eclipse.jgit.errors.NoWorkTreeException;
 import org.eclipse.jgit.errors.RepositoryNotFoundException;
 import org.eclipse.jgit.lib.Repository;
 import org.eclipse.jgit.revwalk.RevCommit;
@@ -13,9 +16,16 @@ import org.eclipse.jgit.storage.file.FileRepositoryBuilder;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.InvalidPathException;
 import java.util.Iterator;
 
-public class GitIntegration {
+/**
+ * The git operations the tool performs on the repository it runs in, through JGit.
+ *
+ * <p>Not thread-safe: each operation reads and writes the repository's index and configuration,
+ * so callers run one at a time.</p>
+ */
+public final class GitIntegration {
     private final Repository repository;
     private final Git        git;
 
@@ -30,10 +40,10 @@ public class GitIntegration {
      * <h2>Why the directory is resolved before the builder sees it</h2>
      *
      * <p>The builder works out where the working tree is from the parent of the git directory it is
-     * handed, and a relative path like {@code ".git"} has no parent to name. Given one, every
-     * repository came back bare -- no working tree and no index -- and the first thing anything did
-     * with it, staging a change, failed with "Bare Repository has neither a working tree, nor an
-     * index" on a perfectly ordinary checkout.</p>
+     * handed, and a relative path like {@code ".git"} has no parent to name. Given one, the
+     * repository would come back bare -- no working tree and no index -- and the first thing
+     * anything did with it, staging a change, would fail with "Bare Repository has neither a
+     * working tree, nor an index" on a perfectly ordinary checkout.</p>
      *
      * @param projectDir the directory holding the {@code .git} directory
      * @throws IOException if the repository cannot be opened
@@ -57,8 +67,9 @@ public class GitIntegration {
      *
      * <p>Two passes, for the same reason {@link #commitEverything(String)} makes two: an add records
      * what is on disk, and a file that has been deleted is not on disk. Staged in one pass only, a
-     * commit made to record the state of the tree recorded a file the tree no longer has, and
-     * {@code commit -a "remove the obsolete module"} removed nothing while reporting success.</p>
+     * commit made to record the state of the tree would record a file the tree no longer has, and
+     * {@code commit -a "remove the obsolete module"} would remove nothing while reporting
+     * success.</p>
      *
      * @throws GitAPIException if staging fails
      */
@@ -72,7 +83,7 @@ public class GitIntegration {
      * The files {@link #stageAllChanges()} would add: new and changed ones, as git reports them.
      *
      * <p>Git's status leaves out what {@code .gitignore} excludes and what has not changed, so this
-     * is what a check before staging should look at. Walking the working tree instead checked
+     * is what a check before staging should look at. Walking the working tree instead would check
      * ignored build output that is never staged.</p>
      *
      * @return the files, as paths in the working tree; deleted files are not among them
@@ -97,7 +108,7 @@ public class GitIntegration {
      * @throws GitAPIException if commit fails
      */
     public boolean commit(String message) throws GitAPIException {
-        return commit(message, false);
+        return commit(message, PreCommitLint.RUN);
     }
 
     /**
@@ -107,17 +118,17 @@ public class GitIntegration {
      * puts an entry in the history that describes no change. Reported rather than written, so the
      * caller can say the true thing instead of announcing a commit that preserves nothing.</p>
      *
-     * @param message    The commit message
-     * @param skipVerify when {@code true} the soft pre-commit lint is skipped entirely
+     * @param message The commit message
+     * @param lint    whether the soft pre-commit lint runs, or is skipped entirely
      * @return whether anything was committed, which is {@code false} when nothing was staged
      * @throws GitAPIException if commit fails
      */
-    public boolean commit(String message, boolean skipVerify) throws GitAPIException {
+    public boolean commit(String message, PreCommitLint lint) throws GitAPIException {
         if (nothingStaged()) {
             OutputFormatter.printWarning("Nothing is staged, so there is nothing to commit.");
             return false;
         }
-        if (!skipVerify) {
+        if (lint == PreCommitLint.RUN) {
             warnOnStagedTodos();
         }
 
@@ -165,38 +176,48 @@ public class GitIntegration {
     /**
      * Best-effort pre-commit lint: WARNS (never aborts) when a staged file contains a {@code TODO}
      * marker. Scoped to the STAGED files via JGit status so it never scans {@code .git}, build
-     * output, or the whole tree, and a soft lint can never block a user- or AI-requested commit
-     * (the previous whole-tree {@code grep -r TODO .} aborted virtually every commit).
+     * output, or the whole tree; a lint over the whole tree would find a marker somewhere in
+     * nearly every project. A soft lint must never block a user- or AI-requested commit, so a
+     * failure to compute it is recorded for debugging and the commit goes ahead.
      */
     private void warnOnStagedTodos() {
         try {
-            org.eclipse.jgit.api.Status status = git.status().call();
-            java.util.Set<String>       staged = new java.util.LinkedHashSet<>();
-            staged.addAll(status.getAdded());
-            staged.addAll(status.getChanged());
-
-            java.io.File           workTree  = git.getRepository().getWorkTree();
-            java.util.List<String> withTodos = new java.util.ArrayList<>();
-            for (String relativePath : staged) {
-                java.io.File file = new java.io.File(workTree, relativePath);
-                if (!file.isFile()) {
-                    continue;
-                }
-                try {
-                    String content = TextFiles.readText(file.toPath());
-                    if (content.contains("TODO")) {
-                        withTodos.add(relativePath);
-                    }
-                } catch (IOException ignored) {
-                    // Unreadable/binary staged file: skip the lint for it.
-                }
-            }
+            java.util.List<String> withTodos = stagedFilesWithTodos();
             if (!withTodos.isEmpty()) {
                 OutputFormatter.printWarning("Staged files contain TODO markers (committing anyway): "
                         + String.join(", ", withTodos));
             }
-        } catch (Exception e) {
-            // The lint must never block a commit; ignore any failure computing it.
+        } catch (GitAPIException | JGitInternalException | NoWorkTreeException
+                 | InvalidPathException | SecurityException unlinted) {
+            DebugLogger.getInstance().debug("GitIntegration",
+                    "The pre-commit TODO lint could not run: " + unlinted);
+        }
+    }
+
+    /** The staged files, as paths in the working tree, whose text contains {@code TODO}. */
+    private java.util.List<String> stagedFilesWithTodos() throws GitAPIException {
+        org.eclipse.jgit.api.Status status = git.status().call();
+        java.util.Set<String>       staged = new java.util.LinkedHashSet<>();
+        staged.addAll(status.getAdded());
+        staged.addAll(status.getChanged());
+
+        java.io.File           workTree  = repository.getWorkTree();
+        java.util.List<String> withTodos = new java.util.ArrayList<>();
+        for (String relativePath : staged) {
+            java.io.File file = new java.io.File(workTree, relativePath);
+            if (file.isFile() && containsTodo(file)) {
+                withTodos.add(relativePath);
+            }
+        }
+        return withTodos;
+    }
+
+    private static boolean containsTodo(java.io.File file) {
+        try {
+            return TextFiles.readText(file.toPath()).contains("TODO");
+        } catch (IOException unreadable) {
+            // An unreadable staged file is skipped by the lint rather than failing it.
+            return false;
         }
     }
 
@@ -207,28 +228,20 @@ public class GitIntegration {
      *
      * <p>An ordinary refusal -- the remote has moved on, the branch is protected, the ref is not
      * fast-forward -- is not an exception in JGit. It is a status on the update it refused, and a
-     * push that throws away its results cannot tell a refusal from a success. Every one of them
-     * printed "Pushed commits to the remote repository" and exited 0 with nothing on the remote,
-     * which is the one thing a push must never say.</p>
+     * push that throws away its results cannot tell a refusal from a success. It would print
+     * "Pushed commits to the remote repository" and exit 0 with nothing on the remote, which is
+     * the one thing a push must never say.</p>
      *
      * @return what the remote refused, one line per ref, empty when everything was accepted
      * @throws GitAPIException if the push itself fails
      */
     public java.util.List<String> push() throws GitAPIException {
-        return push(false, null, false);
+        return push(PushOptions.ORDINARY);
     }
 
     /**
-     * Pushes, as the caller asked.
-     *
-     * <h2>Why these three were not supported before</h2>
-     *
-     * <p>{@code push} accepted {@code --force}, {@code --set-upstream} and {@code --branch},
-     * recognised all three, and answered each with "not supported by the JGit integration. Please
-     * use git command line." JGit supports all three; nothing had asked it to. The options were
-     * therefore documented in the README as working, refused by the tool, and omitted from its own
-     * usage text to keep the refusal from being advertised -- three descriptions of one feature,
-     * none of which agreed.</p>
+     * Pushes, as the caller asked: {@code --force}, {@code --set-upstream} and {@code --branch} are
+     * all carried out through JGit rather than left to the git command line.
      *
      * <h2>What "set upstream" means here</h2>
      *
@@ -238,16 +251,14 @@ public class GitIntegration {
      * into a reported failure -- the commits are there either way, and saying otherwise would send
      * the user to push again.</p>
      *
-     * @param force       whether to overwrite the remote's history with this branch's
-     * @param branch      the branch to push, or {@code null} for the current one and its upstream
-     * @param setUpstream whether to record the pushed branch as this branch's upstream
+     * @param options whether to overwrite the remote's history, which branch to push, and whether
+     *                to record it as this branch's upstream
      * @return the remote's refusals, empty when every ref was accepted
      * @throws GitAPIException if the push itself could not be carried out
      */
-    public java.util.List<String> push(boolean force, String branch, boolean setUpstream)
-            throws GitAPIException {
-        java.util.List<String> refused = new java.util.ArrayList<>();
-        PushCommand push = git.push().setForce(force);
+    public java.util.List<String> push(PushOptions options) throws GitAPIException {
+        String      branch = options.branch();
+        PushCommand push   = git.push().setForce(options.history() == PushOptions.History.OVERWRITE);
         String      pushed = branch;
         if (branch != null && !branch.isBlank()) {
             // Named explicitly, so the ref to push is spelled out rather than left to the
@@ -257,7 +268,26 @@ public class GitIntegration {
         } else {
             pushed = currentBranchOrNull();
         }
-        for (org.eclipse.jgit.transport.PushResult result : push.call()) {
+        java.util.List<String> refused = refusalsIn(push.call());
+        if (refused.isEmpty()) {
+            OutputFormatter.printSuccess("Pushed commits to the remote repository.");
+            if (options.upstream() == PushOptions.Upstream.RECORD) {
+                recordUpstream(pushed);
+            }
+        }
+        return refused;
+    }
+
+    /**
+     * What the remote refused, one line per ref.
+     *
+     * @param results what each remote answered
+     * @return the refusals, empty when every ref was accepted
+     */
+    private static java.util.List<String> refusalsIn(
+            Iterable<org.eclipse.jgit.transport.PushResult> results) {
+        java.util.List<String> refused = new java.util.ArrayList<>();
+        for (org.eclipse.jgit.transport.PushResult result : results) {
             for (org.eclipse.jgit.transport.RemoteRefUpdate update : result.getRemoteUpdates()) {
                 if (wasAccepted(update)) {
                     continue;
@@ -266,12 +296,6 @@ public class GitIntegration {
                                 ? ""
                                 : " (" + update.getMessage() + ")";
                 refused.add(update.getRemoteName() + ": " + update.getStatus() + detail);
-            }
-        }
-        if (refused.isEmpty()) {
-            OutputFormatter.printSuccess("Pushed commits to the remote repository.");
-            if (setUpstream) {
-                recordUpstream(pushed);
             }
         }
         return refused;
@@ -346,31 +370,35 @@ public class GitIntegration {
      * <h2>Why the iterator is taken once</h2>
      *
      * <p>The log is a walk, and each call to {@code iterator()} continues it. Asked once whether
-     * there was a commit and again for the commit, the second iterator started past the only one a
-     * walk limited to one returns, so every repository was reported as having no commits -- straight
-     * after {@code commit} had made one.</p>
+     * there was a commit and again for the commit, the second iterator would start past the only
+     * one a walk limited to one returns, so every repository would be reported as having no
+     * commits -- straight after {@code commit} had made one.</p>
      *
      * <h2>Why a missing HEAD is caught</h2>
      *
      * <p>A repository with no commits has no HEAD, and the log refuses to start rather than coming
-     * back empty. That is the case the warning below is for, and without the catch it was never
-     * reached: callers asking whether there was anything to undo or push got an exception instead
-     * of the answer.</p>
+     * back empty. That is the case the warning is for, and without the catch it would never be
+     * reached: callers asking whether there was anything to undo or push would get an exception
+     * instead of the answer.</p>
      *
      * @return The latest commit hash, or {@code null} when the repository has no commits
      * @throws GitAPIException if retrieving the commit hash fails
      */
     public String getLatestCommitHash() throws GitAPIException {
+        String latest = latestCommitOrNull();
+        if (latest == null) {
+            OutputFormatter.printWarning("No commits found in the repository.");
+        }
+        return latest;
+    }
+
+    private String latestCommitOrNull() throws GitAPIException {
         try {
             Iterator<RevCommit> logs = git.log().setMaxCount(1).call().iterator();
-            if (logs.hasNext()) {
-                return logs.next().getName();
-            }
+            return logs.hasNext() ? logs.next().getName() : null;
         } catch (NoHeadException noCommitsYet) {
-            // Reported below, as the empty history it is.
+            return null;
         }
-        OutputFormatter.printWarning("No commits found in the repository.");
-        return null;
     }
 
 }

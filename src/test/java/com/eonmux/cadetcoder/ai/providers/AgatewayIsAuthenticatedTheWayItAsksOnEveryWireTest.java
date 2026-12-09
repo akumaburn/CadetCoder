@@ -1,6 +1,9 @@
 package com.eonmux.cadetcoder.ai.providers;
 
+import com.eonmux.cadetcoder.net.AuthHeaders;
+import com.eonmux.cadetcoder.net.AuthScheme;
 import com.eonmux.cadetcoder.net.LLMBackend;
+import com.eonmux.cadetcoder.testing.TestClock;
 import org.junit.Test;
 
 import java.util.Map;
@@ -26,9 +29,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class AgatewayIsAuthenticatedTheWayItAsksOnEveryWireTest {
 
     private static ProviderConnector connector(String id) {
-        ProviderConnector connector = ProviderRegistry.getInstance().get(id);
+        ProviderConnector connector = new ProviderRegistry().get(id);
         assertThat(connector).as(id + " is registered").isNotNull();
-        return connector;
+        return connector.onClock(TestClock.standing());
     }
 
     @Test

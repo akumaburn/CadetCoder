@@ -1,6 +1,8 @@
 package com.eonmux.cadetcoder;
 
+import com.eonmux.cadetcoder.commands.CommandRegistry;
 import com.eonmux.cadetcoder.commands.InputRouter;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import picocli.CommandLine;
@@ -39,7 +41,7 @@ class CommandRoutingSafetyTest {
     @Test
     @DisplayName("A command given as the first word still runs")
     void aLeadingCommandNameIsStillACommand() {
-        CommandRegistry registry = new CommandRegistry();
+        CommandRegistry registry = TestServices.create().registry();
 
         assertThat(routed(registry, "ls", "src").getName()).isEqualTo("ls");
         assertThat(routed(registry, "ls", "src").getArgs()).containsExactly("src");
@@ -112,7 +114,7 @@ class CommandRoutingSafetyTest {
     @Test
     @DisplayName("A command resolves the same with or without the leading slash")
     void slashIsOptionalOnTheCommandLine() {
-        CommandRegistry registry = new CommandRegistry();
+        CommandRegistry registry = TestServices.create().registry();
 
         assertThat(routed(registry, "/ls", "src").getName()).isEqualTo("ls");
         assertThat(routed(registry, "ls", "src").getName()).isEqualTo("ls");
@@ -121,7 +123,7 @@ class CommandRoutingSafetyTest {
     @Test
     @DisplayName("Free text is handed to the model rather than resolved as a command")
     void freeTextGoesToTheModel() {
-        CommandRegistry registry = new CommandRegistry();
+        CommandRegistry registry = TestServices.create().registry();
 
         assertThat(routed(registry, "please", "ls").isChat()).isTrue();
     }

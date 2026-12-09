@@ -1,14 +1,16 @@
 package com.eonmux.cadetcoder.logging;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.LoggingConfig;
+import com.eonmux.cadetcoder.config.UiConfig;
+import com.eonmux.cadetcoder.testing.Await;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
-import org.mockito.MockedStatic;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -17,7 +19,6 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 /**
@@ -43,8 +44,8 @@ public class LoggingWithoutALogFileTest {
     private PrintStream                 originalErr;
     private PrintStream                 originalOut;
     private Path                        baseDir;
-    private MockedStatic<ConfigManager> configManagerMock;
-    private Configuration.LoggingConfig loggingConfig;
+    private Configuration previousConfiguration;
+    private LoggingConfig loggingConfig;
 
     @Before
     public void setUp() throws Exception {
@@ -57,22 +58,18 @@ public class LoggingWithoutALogFileTest {
 
         baseDir = Files.createTempDirectory("cadet-no-log-file");
 
-        ConfigManager          configManager = mock(ConfigManager.class);
         Configuration          configuration = mock(Configuration.class);
-        Configuration.UiConfig uiConfig      = mock(Configuration.UiConfig.class);
-        loggingConfig = mock(Configuration.LoggingConfig.class);
+        UiConfig uiConfig      = mock(UiConfig.class);
+        loggingConfig = mock(LoggingConfig.class);
 
         when(loggingConfig.getMaxLogSize()).thenReturn(10);
         when(loggingConfig.getMaxLogFiles()).thenReturn(5);
-        when(uiConfig.getVerbosityLevel()).thenReturn(Configuration.UiConfig.VERBOSITY.NORMAL.ordinal());
+        when(uiConfig.getVerbosityLevel()).thenReturn(UiConfig.VERBOSITY.NORMAL.ordinal());
         when(uiConfig.isColorEnabled()).thenReturn(false);
         when(configuration.getLogging()).thenReturn(loggingConfig);
         when(configuration.getUi()).thenReturn(uiConfig);
         when(configuration.getBaseDir()).thenReturn(baseDir.toString());
-        when(configManager.getConfig()).thenReturn(configuration);
-
-        configManagerMock = mockStatic(ConfigManager.class);
-        configManagerMock.when(ConfigManager::getInstance).thenReturn(configManager);
+        previousConfiguration = AdoptedConfiguration.replaceWith(configuration);
     }
 
     @After
@@ -80,9 +77,7 @@ public class LoggingWithoutALogFileTest {
         System.setErr(originalErr);
         System.setOut(originalOut);
 
-        if (configManagerMock != null) {
-            configManagerMock.close();
-        }
+        AdoptedConfiguration.restore(previousConfiguration);
         // With the mock gone, point the shared writer back at the real configured file so the next
         // test does not find its log lines missing.
         CadetLogger.reopenLogFile();
@@ -97,6 +92,14 @@ public class LoggingWithoutALogFileTest {
 
     private String console() {
         return outContent.toString(StandardCharsets.UTF_8) + errContent.toString(StandardCharsets.UTF_8);
+    }
+
+    private static String readOrEmpty(Path file) {
+        try {
+            return Files.exists(file) ? Files.readString(file, StandardCharsets.UTF_8) : "";
+        } catch (IOException e) {
+            return "";
+        }
     }
 
     private static int occurrencesOf(String needle, String haystack) {
@@ -162,11 +165,8 @@ public class LoggingWithoutALogFileTest {
         String message = "resumed-" + UUID.randomUUID();
         CadetLogger.getLogger("LoggingWithoutALogFileTest.resume").infoToFile(message);
 
-        String contents = "";
-        for (int attempt = 0; attempt < 100 && !contents.contains(message); attempt++) {
-            Thread.sleep(20);
-            contents = Files.exists(logFile) ? Files.readString(logFile, StandardCharsets.UTF_8) : "";
-        }
+        Await.until("the line to reach " + logFile, () -> readOrEmpty(logFile).contains(message));
+        String contents = Files.readString(logFile, StandardCharsets.UTF_8);
 
         assertThat(contents)
                 .as("switching the log back on must actually start writing again")

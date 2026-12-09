@@ -8,7 +8,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import java.lang.reflect.Method;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -40,15 +39,12 @@ class AtallyIsOutOfWhatWasStartedTest {
                                 List.of("said something"), 10, null);
     }
 
-    private static int summarise(List<WorkerResult> results, int started) throws Exception {
-        Method method = WorkersCommand.class.getDeclaredMethod(
-                "summarise", List.class, int.class, long.class);
-        method.setAccessible(true);
-        return (int) method.invoke(null, results, started, 1500L);
+    private static int summarise(List<WorkerResult> results, int started) {
+        return WorkerResultReport.printSummary(results, started, 1500L);
     }
 
     @Test
-    void workersThatNeverReportedAreCountedAsNotSucceeded() throws Exception {
+    void workersThatNeverReportedAreCountedAsNotSucceeded() {
         List<WorkerResult> cameBack = List.of(worker(1, WorkerResult.Status.COMPLETED),
                                               worker(2, WorkerResult.Status.COMPLETED),
                                               worker(3, WorkerResult.Status.COMPLETED));
@@ -62,7 +58,7 @@ class AtallyIsOutOfWhatWasStartedTest {
     }
 
     @Test
-    void arunWhereEverybodySucceededSaysSoAndExitsZero() throws Exception {
+    void arunWhereEverybodySucceededSaysSoAndExitsZero() {
         List<WorkerResult> cameBack = List.of(worker(1, WorkerResult.Status.COMPLETED),
                                               worker(2, WorkerResult.Status.COMPLETED));
 
@@ -73,7 +69,7 @@ class AtallyIsOutOfWhatWasStartedTest {
     }
 
     @Test
-    void afailedWorkerIsCountedAgainstTheRun() throws Exception {
+    void afailedWorkerIsCountedAgainstTheRun() {
         List<WorkerResult> cameBack = List.of(worker(1, WorkerResult.Status.COMPLETED),
                                               worker(2, WorkerResult.Status.FAILED));
 

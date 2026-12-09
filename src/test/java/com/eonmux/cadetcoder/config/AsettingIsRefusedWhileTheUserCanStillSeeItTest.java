@@ -22,7 +22,7 @@ class AsettingIsRefusedWhileTheUserCanStillSeeItTest {
         ConfigOverrides.apply(config, key, value);
     }
 
-    private static void refuses(String key, String value, String saying) {
+    private static void assertRefused(String key, String value, String saying) {
         Configuration config = new Configuration();
         assertThatThrownBy(() -> set(config, key, value))
                 .isInstanceOf(IllegalArgumentException.class)
@@ -31,27 +31,27 @@ class AsettingIsRefusedWhileTheUserCanStillSeeItTest {
 
     @Test
     void acountOfFilesToSearchCannotBeNone() {
-        refuses("context.maxFiles", "0", "at least 1");
-        refuses("context.maxFiles", "-3", "at least 1");
+        assertRefused("context.maxFiles", "0", "at least 1");
+        assertRefused("context.maxFiles", "-3", "at least 1");
     }
 
     @Test
     void afractionOfTheBudgetStaysAfraction() {
-        refuses("compaction.trigger", "0", "between");
-        refuses("compaction.trigger", "2.0", "between");
-        refuses("compaction.target", "0", "between");
+        assertRefused("compaction.trigger", "0", "between");
+        assertRefused("compaction.trigger", "2.0", "between");
+        assertRefused("compaction.target", "0", "between");
     }
 
     @Test
     void thereAreThreeLevelsOfVerbosityAndNoOthers() {
-        refuses("ui.verbosityLevel", "99", "0 (minimal)");
-        refuses("ui.verbosityLevel", "-1", "0 (minimal)");
+        assertRefused("ui.verbosityLevel", "99", "0 (minimal)");
+        assertRefused("ui.verbosityLevel", "-1", "0 (minimal)");
     }
 
     @Test
     void amodelCannotBeAskedForNoTimeOrAnImpossibleTemperature() {
-        refuses("ai.completionTimeoutSeconds", "0", "at least 1");
-        refuses("ai.temperature", "99", "between");
+        assertRefused("ai.completionTimeoutSeconds", "0", "at least 1");
+        assertRefused("ai.temperature", "99", "between");
     }
 
     @Test
@@ -62,12 +62,12 @@ class AsettingIsRefusedWhileTheUserCanStillSeeItTest {
         set(config, "ai.maxTokens", "0");
         assertThat(config.getAi().getMaxTokens()).isZero();
 
-        refuses("ai.maxTokens", "-1", "at least 0");
+        assertRefused("ai.maxTokens", "-1", "at least 0");
     }
 
     @Test
     void anAutoCommitIntervalIsRefusedWhenItIsTypedRatherThanWhenItIsDue() {
-        refuses("git.autoCommitIntervalMinutes", "0", "at least 1");
+        assertRefused("git.autoCommitIntervalMinutes", "0", "at least 1");
     }
 
     /**
@@ -92,7 +92,7 @@ class AsettingIsRefusedWhileTheUserCanStillSeeItTest {
     /** A name that is wrong in more than its case is still refused, and still named. */
     @Test
     void anameThatIsActuallyWrongIsStillRefused() {
-        refuses("ui.colourTheme", "matrix", "Unknown property");
+        assertRefused("ui.colourTheme", "matrix", "Unknown property");
     }
 
     @Test

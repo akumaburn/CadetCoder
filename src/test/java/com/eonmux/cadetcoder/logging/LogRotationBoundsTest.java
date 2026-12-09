@@ -1,24 +1,24 @@
 package com.eonmux.cadetcoder.logging;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.LoggingConfig;
+import com.eonmux.cadetcoder.testing.Await;
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
-import org.mockito.MockedStatic;
 import org.mockito.junit.MockitoJUnitRunner;
 
-import java.io.File;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.List;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 /**
@@ -44,22 +44,20 @@ public class LogRotationBoundsTest {
     private static final int    LINES   = 9_000;
     private static final String PADDING = "x".repeat(400);
 
-    @Mock private ConfigManager               mockConfigManager;
     @Mock private Configuration               mockConfiguration;
-    @Mock private Configuration.LoggingConfig mockLoggingConfig;
+    @Mock private LoggingConfig mockLoggingConfig;
 
-    private Path                        logDir;
-    private MockedStatic<ConfigManager> configManagerMock;
+    @Rule
+    public TemporaryFolder folder = new TemporaryFolder();
+
+    private Path          logDir;
+    private Configuration previousConfiguration;
 
     @Before
     public void setUp() throws Exception {
-        logDir = Paths.get(System.getProperty("java.io.tmpdir"), "cadet-rotation-bounds-test");
-        deleteTree(logDir);
-        Files.createDirectories(logDir);
+        logDir = folder.getRoot().toPath();
 
-        configManagerMock = mockStatic(ConfigManager.class);
-        configManagerMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-        when(mockConfigManager.getConfig()).thenReturn(mockConfiguration);
+        previousConfiguration = AdoptedConfiguration.replaceWith(mockConfiguration);
         when(mockConfiguration.getLogging()).thenReturn(mockLoggingConfig);
         when(mockConfiguration.getBaseDir()).thenReturn(logDir.toString());
         when(mockLoggingConfig.getLogFile()).thenReturn("cadet.log");
@@ -71,34 +69,24 @@ public class LogRotationBoundsTest {
 
     @After
     public void tearDown() throws Exception {
-        if (configManagerMock != null) {
-            configManagerMock.close();
-        }
+        AdoptedConfiguration.restore(previousConfiguration);
         // Put the shared writer back on the real configured file before leaving.
         CadetLogger.reopenLogFile();
 
         java.lang.reflect.Field cache = CadetLogger.class.getDeclaredField("loggerCache");
         cache.setAccessible(true);
         ((java.util.Map<?, ?>) cache.get(null)).clear();
-
-        deleteTree(logDir);
     }
 
-    private static void deleteTree(Path root) throws Exception {
-        if (!Files.exists(root)) {
-            return;
-        }
-        Files.walk(root).sorted((a, b) -> -a.compareTo(b)).map(Path::toFile).forEach(File::delete);
-    }
-
-    private List<Path> logFiles() throws Exception {
+    /** @return every rotation slot: {@code cadet.log}, then {@code cadet.1.log}, {@code cadet.2.log}... */
+    private List<Path> logFiles() throws IOException {
         try (java.util.stream.Stream<Path> entries = Files.list(logDir)) {
-            return entries.filter(path -> path.getFileName().toString().startsWith("cadet.log"))
+            return entries.filter(path -> path.getFileName().toString().matches("cadet(\\.\\d+)?\\.log"))
                           .collect(Collectors.toList());
         }
     }
 
-    private long totalBytes() throws Exception {
+    private long totalBytes() throws IOException {
         long total = 0;
         for (Path file : logFiles()) {
             total += Files.size(file);
@@ -106,23 +94,33 @@ public class LogRotationBoundsTest {
         return total;
     }
 
-    /** Writes far past the cap through several names, then waits for the queue to settle. */
-    private void floodTheLog() throws Exception {
+    /**
+     * Writes far past the cap through several names, then waits for the last line to land.
+     *
+     * <p>One writer drains the lines in the order they were logged, so once the last is in a slot
+     * every earlier one has been written or rotated away.</p>
+     */
+    private void floodTheLog() {
         String[] names = {"Rotation.alpha", "Rotation.beta", "Rotation.gamma"};
         for (int line = 0; line < LINES; line++) {
             CadetLogger.getLogger(names[line % names.length])
                        .infoToFile("rotation line " + line + " " + PADDING);
         }
 
-        long previous = -1;
-        long deadline = System.currentTimeMillis() + 30_000;
-        while (System.currentTimeMillis() < deadline) {
-            Thread.sleep(100);
-            long current = totalBytes();
-            if (current == previous && current > 0) {
-                return;
+        String last = "rotation line " + (LINES - 1) + " ";
+        Await.until("the last line to be written", () -> anySlotContains(last), 30_000);
+    }
+
+    private boolean anySlotContains(String text) {
+        try {
+            for (Path file : logFiles()) {
+                if (Files.readString(file).contains(text)) {
+                    return true;
+                }
             }
-            previous = current;
+            return false;
+        } catch (IOException | java.io.UncheckedIOException rotatedWhileRead) {
+            return false;
         }
     }
 
@@ -155,7 +153,7 @@ public class LogRotationBoundsTest {
         floodTheLog();
 
         assertThat(logFiles())
-                .as("slots are reused, so the count is bounded too")
-                .hasSizeLessThanOrEqualTo(MAX_LOG_FILES);
+                .as("the flood fills every slot, and slots are reused, so the count is bounded too")
+                .hasSize(MAX_LOG_FILES);
     }
 }

@@ -1,20 +1,21 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
-import com.eonmux.cadetcoder.config.Configuration.SecurityConfig;
-import com.eonmux.cadetcoder.session.SessionManager;
+import com.eonmux.cadetcoder.config.SecurityConfig;
+import com.eonmux.cadetcoder.session.SessionStore;
+import com.eonmux.cadetcoder.testing.TestServices;
+import com.eonmux.cadetcoder.ui.CommandUsage;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
-import org.mockito.MockedStatic;
 
 import java.io.*;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.*;
 
@@ -27,19 +28,21 @@ public class NotebookEditCommandTest {
     @Rule
     public TemporaryFolder tempFolder = new TemporaryFolder();
     private       NotebookEditCommand          command;
-    private       MockedStatic<ConfigManager>  mockedConfigManager;
-    private       MockedStatic<SessionManager> mockedSessionManager;
-    private       ConfigManager                mockConfigManager;
-    private       SessionManager               mockSessionManager;
-    private       Configuration                mockConfig;
-    private       SecurityConfig               mockSecurityConfig;
-    private       Configuration.UiConfig mockUiConfig;
+    private final SessionStore                 mockSessionManager = mock(SessionStore.class);
+    private       TestServices                 services;
+    private       SecurityConfig               security;
     private final ObjectMapper           mapper = new ObjectMapper();
     private       Path                   tempDir;
 
     @Before
     public void setUp() {
-        command = new NotebookEditCommand();
+        services = TestServices.create();
+        security = services.settings().getSecurity();
+        security.setReadOnlyMode(false);
+        security.setAllowOutsideProject(true);
+        security.setRequireConfirmation(false);
+        services.settings().getUi().setVerbosityLevel(1);
+        command = newCommand();
         System.setOut(new PrintStream(outputStream));
         System.setErr(new PrintStream(errorStream));
 
@@ -50,29 +53,6 @@ public class NotebookEditCommandTest {
             throw new RuntimeException(e);
         }
 
-        // Mock ConfigManager
-        mockConfigManager  = mock(ConfigManager.class);
-        mockConfig         = mock(Configuration.class);
-        mockSecurityConfig = mock(SecurityConfig.class);
-        mockUiConfig       = mock(Configuration.UiConfig.class);
-
-        mockedConfigManager = mockStatic(ConfigManager.class);
-        mockedConfigManager.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-        when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-        when(mockConfig.getSecurity()).thenReturn(mockSecurityConfig);
-        when(mockConfig.getUi()).thenReturn(mockUiConfig);
-        when(mockSecurityConfig.isReadOnlyMode()).thenReturn(false);
-        // Mirror the shipped default. Left unstubbed, Mockito answers false, which is a stricter
-        // policy than the product has and would reject every notebook these tests write to a
-        // temporary directory.
-        when(mockSecurityConfig.isAllowOutsideProject()).thenReturn(true);
-        when(mockUiConfig.getVerbosityLevel()).thenReturn(1);
-
-        // Mock SessionManager
-        mockSessionManager   = mock(SessionManager.class);
-        mockedSessionManager = mockStatic(SessionManager.class);
-        mockedSessionManager.when(SessionManager::getInstance).thenReturn(mockSessionManager);
-
         // Reset output capture after initialization
         outputStream.reset();
         errorStream.reset();
@@ -82,12 +62,6 @@ public class NotebookEditCommandTest {
     public void tearDown() {
         System.setOut(originalOut);
         System.setErr(originalErr);
-        if (mockedConfigManager != null) {
-            mockedConfigManager.close();
-        }
-        if (mockedSessionManager != null) {
-            mockedSessionManager.close();
-        }
     }
 
     @Test
@@ -107,7 +81,7 @@ public class NotebookEditCommandTest {
     @Test
     public void testEditNotebookReadOnlyMode() {
         // Arrange
-        when(mockSecurityConfig.isReadOnlyMode()).thenReturn(true);
+        security.setReadOnlyMode(true);
 
         // Act
         int result = command.execute(new String[] {"notebook.ipynb", "cell-1", "new content"});
@@ -194,6 +168,23 @@ public class NotebookEditCommandTest {
         JsonNode updated        = mapper.readTree(updatedContent);
         String   newSource      = updated.get("cells").get(0).get("source").get(0).asText();
         assertTrue(newSource.contains("new code content"));
+    }
+
+    /**
+     * A notebook this run has just written is one whose contents it knows, so a model may go on to
+     * change it without reading it first; see ReadBeforeEdit.
+     */
+    @Test
+    public void anEditedNotebookCountsAsRead() throws Exception {
+        Path notebookPath = tempDir.resolve("seen.ipynb");
+        Files.writeString(notebookPath, "{\"cells\": [{\"cell_type\": \"code\", "
+                                        + "\"id\": \"cell-1\", \"source\": [\"old code\\n\"]}]}");
+        assertNotNull("nothing has read the notebook yet", reasonAmodelMayNotChange(notebookPath));
+
+        int result = command.execute(new String[] {notebookPath.toString(), "cell-1", "new code"});
+
+        assertEquals(0, result);
+        assertNull(reasonAmodelMayNotChange(notebookPath));
     }
 
     @Test
@@ -488,7 +479,7 @@ public class NotebookEditCommandTest {
         Files.writeString(notebookPath, notebookContent);
 
         // Create new instance with parameters set
-        NotebookEditCommand cmdWithParams = new NotebookEditCommand();
+        NotebookEditCommand cmdWithParams = newCommand();
         // Use reflection to set private fields
         var pathField = NotebookEditCommand.class.getDeclaredField("notebookPath");
         pathField.setAccessible(true);
@@ -649,7 +640,7 @@ public class NotebookEditCommandTest {
         // runs. With no parameters set, the reconstructed args are missing both
         // the path and cell id, hitting the insufficient-args check rather than
         // diverging into editNotebook with nulls.
-        NotebookEditCommand cmd = new NotebookEditCommand();
+        NotebookEditCommand cmd = newCommand();
 
         Integer result = cmd.call();
 
@@ -677,7 +668,7 @@ public class NotebookEditCommandTest {
                                  """;
         Files.writeString(notebookPath, notebookContent);
 
-        NotebookEditCommand cmd = new NotebookEditCommand();
+        NotebookEditCommand cmd = newCommand();
         var pathField = NotebookEditCommand.class.getDeclaredField("notebookPath");
         pathField.setAccessible(true);
         pathField.set(cmd, notebookPath.toString());
@@ -708,5 +699,21 @@ public class NotebookEditCommandTest {
         assertTrue(usage.contains("-t, --type <code|markdown>"));
         assertTrue(usage.contains("-m, --mode <replace|insert|delete>"));
         assertTrue(usage.contains("-i, --interactive"));
+    }
+
+    /** Why a model may not change {@code file}, asked as a model asks; {@code null} when it may. */
+    private String reasonAmodelMayNotChange(Path file) {
+        String[] reason = new String[1];
+        ModelDispatch.run("notebookedit", () -> {
+            reason[0] = services.reads().reasonNotToChange(file, "notebookedit");
+            return 0;
+        });
+        return reason[0];
+    }
+
+    private NotebookEditCommand newCommand() {
+        return new NotebookEditCommand(services.services().safeguards(),
+                                       services.services().treeWalk(), () -> mockSessionManager,
+                                       services.reads());
     }
 }

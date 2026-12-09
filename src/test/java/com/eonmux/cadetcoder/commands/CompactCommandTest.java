@@ -1,14 +1,19 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
+import com.eonmux.cadetcoder.ai.PromptBudget;
+import com.eonmux.cadetcoder.config.CompactionConfig;
+import com.eonmux.cadetcoder.config.ConfigStore;
 import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.test.PinnedCatalog;
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
-import org.mockito.MockedStatic;
+import org.junit.rules.TemporaryFolder;
 
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
@@ -16,35 +21,37 @@ import static org.mockito.Mockito.*;
 /**
  * The {@code compact} command: reading and changing when a run folds its own history.
  *
- * <p>{@link ConfigManager} is mocked so {@code saveConfig} does not write to the developer's real
- * configuration, but the {@link Configuration.CompactionConfig} behind it is a genuine one -- the
+ * <p>{@link ConfigStore} is mocked so a test can say whether {@code saveConfig} succeeds, but the {@link CompactionConfig} behind it is a genuine one -- the
  * validation under test is about the relationship between two stored values, and a mock that
  * returned canned numbers would not exercise it.</p>
  */
 public class CompactCommandTest {
 
+    @Rule
+    public TemporaryFolder baseDir = new TemporaryFolder();
+
     private final ByteArrayOutputStream captured    = new ByteArrayOutputStream();
     private final PrintStream           originalOut = System.out;
     private final PrintStream           originalErr = System.err;
 
-    private MockedStatic<ConfigManager>    configMock;
-    private ConfigManager                  manager;
-    private Configuration.CompactionConfig settings;
+    private ConfigStore                    manager;
+    private CompactionConfig settings;
     private CompactCommand                 command;
 
     @Before
     public void setUp() {
-        command  = new CompactCommand();
-        settings = new Configuration.CompactionConfig();
+        settings = new CompactionConfig();
 
         Configuration config = new Configuration();
         config.setCompaction(settings);
 
-        manager    = mock(ConfigManager.class);
-        configMock = mockStatic(ConfigManager.class);
-        configMock.when(ConfigManager::getInstance).thenReturn(manager);
+        manager = mock(ConfigStore.class);
         when(manager.getConfig()).thenReturn(config);
         when(manager.saveConfig()).thenReturn(true);
+        // A catalog that describes no model, so the window is the one assumed for the configured
+        // model rather than whatever models.dev publishes today.
+        command = new CompactCommand(manager, PromptBudget.over(
+                PinnedCatalog.of(baseDir.getRoot().toPath(), Map.of())));
 
         PrintStream sink = new PrintStream(captured);
         System.setOut(sink);
@@ -55,9 +62,6 @@ public class CompactCommandTest {
     public void tearDown() {
         System.setOut(originalOut);
         System.setErr(originalErr);
-        if (configMock != null) {
-            configMock.close();
-        }
     }
 
     private String output() {

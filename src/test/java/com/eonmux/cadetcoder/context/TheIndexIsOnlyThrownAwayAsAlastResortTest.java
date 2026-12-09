@@ -1,8 +1,10 @@
 package com.eonmux.cadetcoder.context;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.ContextConfig;
+import com.eonmux.cadetcoder.config.IndexingConfig;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
 
 import org.apache.lucene.index.DirectoryReader;
 import org.apache.lucene.index.IndexWriter;
@@ -11,7 +13,6 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import org.mockito.MockedStatic;
 
 import java.io.File;
 import java.io.IOException;
@@ -22,7 +23,6 @@ import java.nio.file.Files;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 /**
@@ -44,6 +44,8 @@ public class TheIndexIsOnlyThrownAwayAsAlastResortTest {
     private String            wasWorkingDir;
     private File              project;
 
+    private final OpenedEngines engines = new OpenedEngines();
+
     @Before
     public void setUp() throws Exception {
         output        = new TestOutputCapture();
@@ -57,48 +59,46 @@ public class TheIndexIsOnlyThrownAwayAsAlastResortTest {
         if (wasWorkingDir != null) {
             System.setProperty("user.dir", wasWorkingDir);
         }
-        ContextEngine.resetInstance();
+        engines.close();
     }
 
     private ContextEngine engineOverAnIndexOf(String content) throws Exception {
-        ConfigManager                manager  = mock(ConfigManager.class);
-        Configuration                config   = new Configuration();
-        Configuration.IndexingConfig indexing = new Configuration.IndexingConfig();
+        Configuration config = TestServices.create(folder.newFolder().toPath()).settings();
+        IndexingConfig indexing = config.getIndexing();
         indexing.setEnabled(false);
         indexing.setIndexLocation(folder.newFolder("index-" + System.nanoTime()).getAbsolutePath());
-        config.setIndexing(indexing);
-        Configuration.ContextConfig context = new Configuration.ContextConfig();
+        ContextConfig context = config.getContext();
         context.setMaxFiles(10);
-        config.setContext(context);
 
-        when(manager.getConfig()).thenReturn(config);
-        try (MockedStatic<ConfigManager> configured = mockStatic(ConfigManager.class)) {
-            configured.when(ConfigManager::getInstance).thenReturn(manager);
+        ContextEngine engine = engines.open(config);
+        File          file   = new File(project, "indexed.txt");
+        Files.writeString(file.toPath(), content);
+        engine.indexFile(file);
+        return engine;
+    }
 
-            ContextEngine engine = ContextEngine.getInstance();
-            File          file   = new File(project, "indexed.txt");
-            Files.writeString(file.toPath(), content);
-            engine.indexFile(file);
-            return engine;
-        }
+    private static SearchIndex indexOf(ContextEngine engine) throws Exception {
+        Field field = ContextEngine.class.getDeclaredField("index");
+        field.setAccessible(true);
+        return (SearchIndex) field.get(engine);
     }
 
     private static void refresh(ContextEngine engine) throws Exception {
-        Method refreshSearcher = ContextEngine.class.getDeclaredMethod("refreshSearcher");
+        Method refreshSearcher = SearchIndex.class.getDeclaredMethod("refreshSearcher");
         refreshSearcher.setAccessible(true);
-        refreshSearcher.invoke(engine);
+        refreshSearcher.invoke(indexOf(engine));
     }
 
     private static Object field(ContextEngine engine, String named) throws Exception {
-        Field field = ContextEngine.class.getDeclaredField(named);
+        Field field = SearchIndex.class.getDeclaredField(named);
         field.setAccessible(true);
-        return field.get(engine);
+        return field.get(indexOf(engine));
     }
 
     private static void setField(ContextEngine engine, String named, Object value) throws Exception {
-        Field field = ContextEngine.class.getDeclaredField(named);
+        Field field = SearchIndex.class.getDeclaredField(named);
         field.setAccessible(true);
-        field.set(engine, value);
+        field.set(indexOf(engine), value);
     }
 
     @Test

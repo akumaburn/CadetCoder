@@ -1,7 +1,7 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
 
+import com.eonmux.cadetcoder.ui.CommandUsage;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -53,6 +53,12 @@ public final class HelpContent {
      */
     public record Section(String heading, List<Entry> entries, List<String> notes) {
 
+        /** Holds its own copies, so a section cannot change after it is built. */
+        public Section {
+            entries = List.copyOf(entries);
+            notes   = List.copyOf(notes);
+        }
+
         /**
          * The column the descriptions start at, for this section alone.
          *
@@ -79,31 +85,63 @@ public final class HelpContent {
      * here still appears, under {@link #OTHER} -- a new command must never go missing from the
      * reference because nobody remembered to add it to this map.</p>
      */
-    private static final LinkedHashMap<String, List<String>> GROUPS = new LinkedHashMap<>();
+    private static final Map<String, List<String>> GROUPS = groups();
 
     /** Where a command that is in no group is shown. */
     public static final String OTHER = "Other";
 
-    static {
-        GROUPS.put("Ask the AI", List.of("chat", "edit", "agent", "loop", "loopfresh",
-                                        "workers", "resume", "runs", "plan"));
-        GROUPS.put("Read and write files",
-                   List.of("read", "multiread", "write", "multiedit", "ls", "stat",
-                           "diff", "patch", "notebookread", "notebookedit"));
-        GROUPS.put("Find things", List.of("grep", "glob", "search", "index"));
-        GROUPS.put("Understand code", List.of("analyze", "explain", "suggest", "refactor"));
-        GROUPS.put("Run things", List.of("bash", "job", "execute", "shell"));
-        GROUPS.put("Git", List.of("commit", "push", "undo"));
-        GROUPS.put("The web", List.of("webfetch", "websearch"));
-        GROUPS.put("Session and tasks",
-                   List.of("session", "context", "todoread", "todowrite", "timer", "compact"));
-        GROUPS.put("Providers and models", List.of("login", "copilot", "models"));
-        GROUPS.put("Settings",
-                   List.of("config", "permissions", "ubermode", "theme", "prompt", "update"));
-        GROUPS.put("Help and exiting", List.of("help", "clear", "quit"));
-    }
+    /** Every key the shell answers to, in the order the keyboard section lists them. */
+    private static final List<Entry> KEYS = List.of(
+            new Entry("Enter", "Send the line (run the command, or ask the AI). While a "
+                               + "command runs, queue it: a message joins the running chat "
+                               + "or agent run after its current step"),
+            new Entry("Right", "Accept the predicted command name (at end of line)"),
+            new Entry("Up / Down", "Command history (scrolls the focused pane, or picks a "
+                                   + "line of the F5 list)"),
+            new Entry("Ctrl+Left / Ctrl+Right", "Move a word at a time (Alt+arrow on some "
+                                                + "terminals)"),
+            new Entry("Ctrl+W", "Delete the word behind the cursor"),
+            new Entry("Tab", "View each worker's and each job's output, live (focus mode)"),
+            new Entry("Shift+Tab", "Next permission mode: auto (AI decides), allow, read-only, "
+                                   + "ask (you decide)"),
+            new Entry("Esc", "Back out: a prompt, select mode, a selection, a focused result, "
+                             + "then the line being typed"),
+            new Entry("F1", "Toggle this help"),
+            new Entry("F2", "Interrupt the running command; /resume carries it on. The line "
+                            + "being typed stays; queued lines are dropped, and Up recalls "
+                            + "them"),
+            new Entry("F3", "Print recent command history"),
+            new Entry("F4", "Select mode (the mouse selects; clicks do not open a result)"),
+            new Entry("F5", "List every worker and every job; Enter opens the picked line"),
+            new Entry("Ctrl+U", "Clear the line being typed"),
+            new Entry("Ctrl+L", "Clear the console, as /clear does"),
+            new Entry("Ctrl+Shift+C", "Copy the current selection (does not quit)"),
+            new Entry("Ctrl+Q", "Quit (or type '/quit')"),
+            new Entry("Page Up / Page Down", "Scroll the focused result, or the transcript"),
+            new Entry("Ctrl+Home / Ctrl+End", "Jump to the top, or follow the bottom"));
 
     private HelpContent() {
+    }
+
+    private static Map<String, List<String>> groups() {
+        Map<String, List<String>> groups = new LinkedHashMap<>();
+        groups.put("Ask the AI", List.of("chat", "edit", "agent", "loop", "loopfresh",
+                                         "workers", "resume", "runs", "plan"));
+        groups.put("Read and write files",
+                   List.of("read", "multiread", "write", "multiedit", "ls", "stat",
+                           "diff", "patch", "notebookread", "notebookedit"));
+        groups.put("Find things", List.of("grep", "glob", "search", "index"));
+        groups.put("Understand code", List.of("analyze", "explain", "suggest", "refactor"));
+        groups.put("Run things", List.of("bash", "job", "execute", "shell"));
+        groups.put("Git", List.of("commit", "push", "undo"));
+        groups.put("The web", List.of("webfetch", "websearch"));
+        groups.put("Session and tasks",
+                   List.of("session", "context", "todoread", "todowrite", "timer", "compact"));
+        groups.put("Providers and models", List.of("login", "copilot", "models"));
+        groups.put("Settings",
+                   List.of("config", "permissions", "ubermode", "theme", "prompt", "update"));
+        groups.put("Help and exiting", List.of("help", "clear", "quit"));
+        return Collections.unmodifiableMap(groups);
     }
 
     /**
@@ -212,40 +250,59 @@ public final class HelpContent {
      * collected under {@link #OTHER} rather than dropped.</p>
      */
     private static List<Section> commands(CommandRegistry registry, String prefix) {
+        Map<String, CommandRegistry.Command> commands = registeredCommands(registry);
+        List<Section> sections = new ArrayList<>();
+        for (Map.Entry<String, List<String>> group : GROUPS.entrySet()) {
+            List<Entry> entries = entriesFor(group.getValue(), commands, prefix);
+            if (!entries.isEmpty()) {
+                sections.add(new Section(group.getKey(), entries, List.of()));
+            }
+        }
+        List<String> ungrouped = ungrouped(commands.keySet());
+        if (!ungrouped.isEmpty()) {
+            sections.add(new Section(OTHER, entriesFor(ungrouped, commands, prefix), List.of()));
+        }
+        return sections;
+    }
+
+    /** @return the registry's commands, or none when there is no registry or it holds none */
+    private static Map<String, CommandRegistry.Command> registeredCommands(CommandRegistry registry) {
         Map<String, CommandRegistry.Command> commands =
                 registry == null ? null : registry.getCommands();
-        if (commands == null) {
-            commands = Map.of();
-        }
-        Set<String>   registered = commands.keySet();
-        List<Section> sections   = new ArrayList<>();
-        for (Map.Entry<String, List<String>> group : GROUPS.entrySet()) {
-            List<Entry> entries = new ArrayList<>();
-            for (String name : group.getValue()) {
-                CommandRegistry.Command command = commands.get(name);
-                if (command != null) {
-                    entries.add(new Entry(prefix + name, command.getDescription()));
-                }
+        return commands == null ? Map.of() : commands;
+    }
+
+    /**
+     * One row for each named command that is registered, in the order the names are given.
+     *
+     * @param names    the commands to list
+     * @param commands what is registered, by name
+     * @param prefix   how a command is invoked where this will be read
+     * @return the rows
+     */
+    private static List<Entry> entriesFor(List<String> names,
+                                          Map<String, CommandRegistry.Command> commands,
+                                          String prefix) {
+        List<Entry> entries = new ArrayList<>();
+        for (String name : names) {
+            CommandRegistry.Command command = commands.get(name);
+            if (command != null) {
+                entries.add(new Entry(prefix + name, command.getDescription()));
             }
-            if (!entries.isEmpty()) {
-                sections.add(new Section(group.getKey(), List.copyOf(entries), List.of()));
-            }
         }
+        return List.copyOf(entries);
+    }
+
+    /** @return the registered names that are in no group, sorted */
+    private static List<String> ungrouped(Set<String> registered) {
         List<String> ungrouped = new ArrayList<>();
         for (String name : registered) {
             if (OTHER.equals(groupOf(name))) {
                 ungrouped.add(name);
             }
         }
-        if (!ungrouped.isEmpty()) {
-            Collections.sort(ungrouped);
-            List<Entry> entries = new ArrayList<>();
-            for (String name : ungrouped) {
-                entries.add(new Entry(prefix + name, commands.get(name).getDescription()));
-            }
-            sections.add(new Section(OTHER, List.copyOf(entries), List.of()));
-        }
-        return sections;
+        Collections.sort(ungrouped);
+        return ungrouped;
     }
 
     /** What arrives when text or a file is dropped on the terminal. */
@@ -264,35 +321,7 @@ public final class HelpContent {
 
     /** Every key the shell answers to. */
     private static Section keyboard() {
-        List<Entry> entries = List.of(
-                new Entry("Enter", "Send the line (run the command, or ask the AI). While a "
-                                   + "command runs, queue it: a message joins the running chat "
-                                   + "or agent run after its current step"),
-                new Entry("Right", "Accept the predicted command name (at end of line)"),
-                new Entry("Up / Down", "Command history (scrolls the focused pane, or picks a "
-                                       + "line of the F5 list)"),
-                new Entry("Ctrl+Left / Ctrl+Right", "Move a word at a time (Alt+arrow on some "
-                                                    + "terminals)"),
-                new Entry("Ctrl+W", "Delete the word behind the cursor"),
-                new Entry("Tab", "View each worker's and each job's output, live (focus mode)"),
-                new Entry("Shift+Tab", "Next permission mode: auto (AI decides), allow, read-only, "
-                                       + "ask (you decide)"),
-                new Entry("Esc", "Back out: a prompt, select mode, a selection, a focused result, "
-                                 + "then the line being typed"),
-                new Entry("F1", "Toggle this help"),
-                new Entry("F2", "Interrupt the running command; /resume carries it on. The line "
-                                + "being typed stays; queued lines are dropped, and Up recalls "
-                                + "them"),
-                new Entry("F3", "Print recent command history"),
-                new Entry("F4", "Select mode (the mouse selects; clicks do not open a result)"),
-                new Entry("F5", "List every worker and every job; Enter opens the picked line"),
-                new Entry("Ctrl+U", "Clear the line being typed"),
-                new Entry("Ctrl+L", "Clear the console, as /clear does"),
-                new Entry("Ctrl+Shift+C", "Copy the current selection (does not quit)"),
-                new Entry("Ctrl+Q", "Quit (or type '/quit')"),
-                new Entry("Page Up / Page Down", "Scroll the focused result, or the transcript"),
-                new Entry("Ctrl+Home / Ctrl+End", "Jump to the top, or follow the bottom"));
-        return new Section("Keyboard", entries, List.of());
+        return new Section("Keyboard", KEYS, List.of());
     }
 
     /** What the mouse does, including the selection it is mostly used for. */

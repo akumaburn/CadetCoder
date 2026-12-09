@@ -1,11 +1,15 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.ai.parsing.AIAction;
 import com.eonmux.cadetcoder.commands.IterativeCommand.StepResult;
+import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.test.CommandsThatRan;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.testing.TestServices;
+import com.eonmux.cadetcoder.util.ProjectTreeWalk;
 
+import org.junit.Before;
 import org.junit.Test;
-
-import java.lang.reflect.Field;
-import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -27,16 +31,20 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class AcorrectedActionIsRunRatherThanSkippedTest {
 
-    /** A chat that records the re-entry instead of running anything. */
-    private static final class RecordingChat extends ChatCommand {
-        private Map<String, Object> reEntered;
+    /** What a search for a file skips, as the shipped settings say. */
+    private static final ProjectTreeWalk TREE_WALK = new ProjectTreeWalk(new Configuration().getIndexing());
 
-        @Override
-        public StepResult executeStep(String[] args, Map<String, Object> contextAsMap,
-                                      String llmResponse) {
-            reEntered = contextAsMap;
-            return StepResult.success("re-entered", contextAsMap);
-        }
+    private ChatCommand     chat;
+    private CommandsThatRan ran;
+
+    /** A chat whose actions reach commands that only record that they ran. */
+    @Before
+    public void aChatWhoseCommandsOnlyRecord() {
+        TestServices    services = TestServices.create();
+        // One registry for both: each call for one makes a new registry.
+        CommandRegistry commands = services.registry();
+        ran  = CommandsThatRan.inPlaceOfEvery(commands);
+        chat = new ChatCommand(commands, services.conversation(), services.actionRules());
     }
 
     private static final String CORRECTION =
@@ -52,65 +60,59 @@ public class AcorrectedActionIsRunRatherThanSkippedTest {
         context.setUserRequest("check the README's test count");
         context.setStep("handle_failure");
         context.setActionRetryCount(2);
-        context.setFailedAction(new ChatCommand.AIAction(
+        context.setFailedAction(new AIAction(
                 "bash", new String[] {"awk 'match($0, /tests=\"[0-9]+\"/)' r.xml"}, "count tests"));
         return context;
     }
 
-    private static String commandOf(Object action) throws Exception {
-        Field field = ChatCommand.AIAction.class.getDeclaredField("command");
-        field.setAccessible(true);
-        return (String) field.get(action);
+    /** What the chat does with a reply to a failure, recovering with a search memory of its own. */
+    private ChatFollowUp followUp() {
+        return new ChatFollowUp(chat, new ActionRecovery(chat, TREE_WALK, new FileSearchMemory(ManualTicker.standing())));
     }
 
     @Test
-    public void thecorrectedCommandIsWhatTheMachineGoesOnToRun() throws Exception {
-        RecordingChat  chat    = new RecordingChat();
-        ChatContext    context = failedRun();
+    public void thecorrectedCommandIsWhatTheMachineGoesOnToRun() {
+        StepResult result = followUp()
+                .afterAFailure(new String[] {"check the README"}, failedRun(), CORRECTION);
 
-        StepResult result = new ChatFollowUp(chat, new ActionRecovery(chat))
-                .afterAFailure(new String[] {"check the README"}, context, CORRECTION);
-
-        assertThat(chat.reEntered).as("the machine was re-entered rather than moved on").isNotNull();
-        assertThat(chat.reEntered.get("step")).isEqualTo("execute_single_action");
-        assertThat(commandOf(chat.reEntered.get("currentAction"))).isEqualTo("grep");
+        assertThat(ran.lines())
+                .as("the correction was run rather than moved on from")
+                .containsExactly("grep <testcase --path=target/surefire-reports --count");
+        assertThat(result.getOutput()).startsWith("Command executed: grep");
         assertThat(result.getOutput()).doesNotContain("not recognized");
     }
 
     @Test
-    public void adifferentCommandStartsItsOwnRetryCount() throws Exception {
-        RecordingChat chat    = new RecordingChat();
-        ChatContext   context = failedRun();
+    public void adifferentCommandStartsItsOwnRetryCount() {
+        // The correction fails in its turn, so the count it carries into the failure is the one
+        // it started with rather than one an action that succeeded would have cleared anyway.
+        ran.failing("grep");
 
-        new ChatFollowUp(chat, new ActionRecovery(chat))
-                .afterAFailure(new String[] {"check the README"}, context, CORRECTION);
+        StepResult result = followUp()
+                .afterAFailure(new String[] {"check the README"}, failedRun(), CORRECTION);
 
-        assertThat(chat.reEntered.get("actionRetryCount")).isEqualTo(0);
+        assertThat(ran.lines()).hasSize(1);
+        assertThat(result.getContext().get("step")).isEqualTo("handle_failure");
+        assertThat(result.getContext().get("actionRetryCount")).isEqualTo(0);
     }
 
     @Test
     public void theThreeWordsStillMeanWhatTheyMeant() {
-        RecordingChat chat    = new RecordingChat();
-        ChatContext   context = failedRun();
+        StepResult stopped = followUp()
+                .afterAFailure(new String[] {"check the README"}, failedRun(), "stop");
 
-        StepResult stopped = new ChatFollowUp(chat, new ActionRecovery(chat))
-                .afterAFailure(new String[] {"check the README"}, context, "stop");
-
-        assertThat(chat.reEntered).as("'stop' runs nothing").isNull();
+        assertThat(ran.lines()).as("'stop' runs nothing").isEmpty();
         assertThat(stopped.isError()).isFalse();
         assertThat(stopped.getOutput()).isEqualTo("Execution stopped by user");
     }
 
     @Test
     public void areplyThatIsNeitherIsStillTheOneThatMovesOn() {
-        RecordingChat chat    = new RecordingChat();
-        ChatContext   context = failedRun();
-
-        StepResult moved = new ChatFollowUp(chat, new ActionRecovery(chat))
-                .afterAFailure(new String[] {"check the README"}, context,
+        StepResult moved = followUp()
+                .afterAFailure(new String[] {"check the README"}, failedRun(),
                                "I am not sure what happened there.");
 
-        assertThat(chat.reEntered).isNull();
+        assertThat(ran.lines()).isEmpty();
         assertThat(moved.getOutput()).contains("neither an action nor retry/skip/stop");
     }
 }

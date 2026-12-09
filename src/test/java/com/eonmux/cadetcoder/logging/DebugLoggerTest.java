@@ -1,12 +1,13 @@
 package com.eonmux.cadetcoder.logging;
 
+import com.eonmux.cadetcoder.config.LoggingConfig;
+import com.eonmux.cadetcoder.config.UiConfig;
 import com.eonmux.cadetcoder.testing.Await;
-import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
 import org.junit.*;
+import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
-import org.mockito.MockedStatic;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import java.io.*;
@@ -15,28 +16,28 @@ import java.lang.reflect.Method;
 import java.nio.file.*;
 
 import static org.junit.Assert.*;
-import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 @RunWith (MockitoJUnitRunner.class)
 public class DebugLoggerTest {
 
-    @Mock
-    private ConfigManager mockConfigManager;
+
+    @Rule
+    public TemporaryFolder folder = new TemporaryFolder();
 
     @Mock
     private Configuration mockConfiguration;
 
     @Mock
-    private Configuration.LoggingConfig mockLoggingConfig;
+    private LoggingConfig mockLoggingConfig;
 
     @Mock
-    private Configuration.UiConfig mockUiConfig;
+    private UiConfig mockUiConfig;
 
     private ByteArrayOutputStream       errContent;
     private PrintStream                 originalErr;
     private Path                        testLogDir;
-    private MockedStatic<ConfigManager> configManagerMock;
+    private Configuration previousConfiguration;
 
     @Before
     public void setUp() throws Exception {
@@ -45,14 +46,10 @@ public class DebugLoggerTest {
         originalErr = System.err;
         System.setErr(new PrintStream(errContent));
 
-        // Create test log directory
-        testLogDir = Paths.get(System.getProperty("java.io.tmpdir"), "cadet-debug-test-logs");
-        Files.createDirectories(testLogDir);
+        testLogDir = folder.getRoot().toPath();
 
         // Setup mocks
-        configManagerMock = mockStatic(ConfigManager.class);
-        configManagerMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-        when(mockConfigManager.getConfig()).thenReturn(mockConfiguration);
+        previousConfiguration = AdoptedConfiguration.replaceWith(mockConfiguration);
         when(mockConfiguration.getLogging()).thenReturn(mockLoggingConfig);
         when(mockConfiguration.getUi()).thenReturn(mockUiConfig);
         when(mockConfiguration.getBaseDir()).thenReturn(testLogDir.toString());
@@ -60,7 +57,7 @@ public class DebugLoggerTest {
         // Default logging config
         when(mockLoggingConfig.isDebugEnabled()).thenReturn(true);
         when(mockLoggingConfig.isConsoleLoggingEnabled()).thenReturn(true);
-        when(mockUiConfig.getVerbosityLevel()).thenReturn(Configuration.UiConfig.VERBOSITY.VERBOSE.ordinal());
+        when(mockUiConfig.getVerbosityLevel()).thenReturn(UiConfig.VERBOSITY.VERBOSE.ordinal());
 
         // Reset singleton instance
         Field instanceField = DebugLogger.class.getDeclaredField("instance");
@@ -81,18 +78,8 @@ public class DebugLoggerTest {
             shutdownMethod.invoke(instance);
         }
 
-        // Clean up test files
-        if (Files.exists(testLogDir)) {
-            Files.walk(testLogDir)
-                 .sorted((a, b) -> -a.compareTo(b))
-                 .map(Path::toFile)
-                 .forEach(File::delete);
-        }
-
         // Close static mock
-        if (configManagerMock != null) {
-            configManagerMock.close();
-        }
+        AdoptedConfiguration.restore(previousConfiguration);
 
         // Clean up singleton instance
         Field instanceField = DebugLogger.class.getDeclaredField("instance");
@@ -146,22 +133,17 @@ public class DebugLoggerTest {
         assertTrue(consoleOutput.contains("Test trace message"));
 
         // Check log file
-        verifyLogFileContains("TRACE", "TestSource", "Test trace message");
+        assertLogFileContains("TRACE", "TestSource", "Test trace message");
     }
 
     /**
      * Waits for the log FILE to carry each string, then asserts it.
      *
-     * <p>The console and the file are separate sinks fed by the same background thread, and it
-     * reaches them at different moments. Waiting on the console — which is what the caller does
-     * before this — says nothing about the file, so reading the file once here was a race that only
-     * showed up under load.</p>
+     * <p>The console and the file are separate sinks: the console line is printed by the caller,
+     * the file line later by the writer thread. Waiting on the console says nothing about the file,
+     * so reading the file once here was a race that only showed up under load.</p>
      */
-    private void verifyLogFileContains(String... expectedStrings) throws IOException {
-        Path debugDir = testLogDir.resolve("logs").resolve("debug");
-        if (!Files.exists(debugDir)) {
-            return;
-        }
+    private void assertLogFileContains(String... expectedStrings) {
         for (String expected : expectedStrings) {
             Await.until("the debug log file to contain " + expected,
                         () -> debugFileContent().contains(expected));
@@ -172,19 +154,27 @@ public class DebugLoggerTest {
         }
     }
 
-    /** @return the current debug log file's content, or empty when it does not exist yet */
+    private Path debugDir() {
+        return testLogDir.resolve("logs").resolve("debug");
+    }
+
+    /** @return the files of this run's debug log; none while the directory does not exist yet */
+    private java.util.List<Path> debugFiles() {
+        if (!Files.exists(debugDir())) {
+            return java.util.List.of();
+        }
+        try (java.util.stream.Stream<Path> files = Files.list(debugDir())) {
+            return files.filter(p -> p.getFileName().toString().startsWith("debug_")).toList();
+        } catch (IOException e) {
+            return java.util.List.of();
+        }
+    }
+
+    /** @return the first debug log file's content, or empty when it does not exist yet */
     private String debugFileContent() {
+        java.util.List<Path> files = debugFiles();
         try {
-            Path debugDir = testLogDir.resolve("logs").resolve("debug");
-            if (!Files.exists(debugDir)) {
-                return "";
-            }
-            try (java.util.stream.Stream<Path> files = Files.list(debugDir)) {
-                Path debugFile = files.filter(p -> p.getFileName().toString().startsWith("debug_"))
-                                      .findFirst()
-                                      .orElse(null);
-                return debugFile == null ? "" : new String(Files.readAllBytes(debugFile));
-            }
+            return files.isEmpty() ? "" : new String(Files.readAllBytes(files.get(0)));
         } catch (IOException e) {
             return "";
         }
@@ -207,7 +197,7 @@ public class DebugLoggerTest {
         assertTrue(consoleOutput.contains("Test debug message"));
 
         // Check log file
-        verifyLogFileContains("DEBUG", "TestSource", "Test debug message");
+        assertLogFileContains("DEBUG", "TestSource", "Test debug message");
     }
 
     @Test
@@ -229,8 +219,8 @@ public class DebugLoggerTest {
         assertTrue(consoleOutput.contains("RuntimeException"));
 
         // Check log file
-        verifyLogFileContains("DEBUG", "TestSource", "Debug with exception");
-        verifyLogFileContains("RuntimeException", "Test exception");
+        assertLogFileContains("DEBUG", "TestSource", "Debug with exception");
+        assertLogFileContains("RuntimeException", "Test exception");
     }
 
     @Test
@@ -250,7 +240,7 @@ public class DebugLoggerTest {
         assertTrue(consoleOutput.contains("Test info message"));
 
         // Check log file
-        verifyLogFileContains("INFO", "TestSource", "Test info message");
+        assertLogFileContains("INFO", "TestSource", "Test info message");
     }
 
     @Test
@@ -270,7 +260,7 @@ public class DebugLoggerTest {
         assertTrue(consoleOutput.contains("Test warning message"));
 
         // Check log file
-        verifyLogFileContains("WARN", "TestSource", "Test warning message");
+        assertLogFileContains("WARN", "TestSource", "Test warning message");
     }
 
     @Test
@@ -292,8 +282,8 @@ public class DebugLoggerTest {
         assertTrue(consoleOutput.contains("IllegalArgumentException"));
 
         // Check log file
-        verifyLogFileContains("WARN", "TestSource", "Warning with exception");
-        verifyLogFileContains("IllegalArgumentException", "Test warning exception");
+        assertLogFileContains("WARN", "TestSource", "Warning with exception");
+        assertLogFileContains("IllegalArgumentException", "Test warning exception");
     }
 
     @Test
@@ -313,7 +303,7 @@ public class DebugLoggerTest {
         assertTrue(consoleOutput.contains("Test error message"));
 
         // Check log file
-        verifyLogFileContains("ERROR", "TestSource", "Test error message");
+        assertLogFileContains("ERROR", "TestSource", "Test error message");
     }
 
     @Test
@@ -335,8 +325,8 @@ public class DebugLoggerTest {
         assertTrue(consoleOutput.contains("IOException"));
 
         // Check log file
-        verifyLogFileContains("ERROR", "TestSource", "Error with exception");
-        verifyLogFileContains("IOException", "Test error exception");
+        assertLogFileContains("ERROR", "TestSource", "Error with exception");
+        assertLogFileContains("IOException", "Test error exception");
     }
 
     @Test
@@ -346,11 +336,8 @@ public class DebugLoggerTest {
         String[] args = {"arg1", "arg2", "arg3"};
         logger.logCommand("testCommand", args);
 
-        // Wait for async logging
-        Await.settle();
-
         // Check log file
-        verifyLogFileContains("COMMAND: testCommand", "ARGS: ['arg1', 'arg2', 'arg3']");
+        assertLogFileContains("COMMAND: testCommand", "ARGS: ['arg1', 'arg2', 'arg3']");
     }
 
     @Test
@@ -359,11 +346,8 @@ public class DebugLoggerTest {
 
         logger.logCommand("testCommand", null);
 
-        // Wait for async logging
-        Await.settle();
-
         // Check log file
-        verifyLogFileContains("COMMAND: testCommand");
+        assertLogFileContains("COMMAND: testCommand");
     }
 
     @Test
@@ -372,11 +356,8 @@ public class DebugLoggerTest {
 
         logger.logResponse("testCommand", 0, 1234);
 
-        // Wait for async logging
-        Await.settle();
-
         // Check log file
-        verifyLogFileContains("RESPONSE: testCommand - SUCCESS", "exit: 0", "duration: 1234ms");
+        assertLogFileContains("RESPONSE: testCommand - SUCCESS", "exit: 0", "duration: 1234ms");
     }
 
     @Test
@@ -385,11 +366,8 @@ public class DebugLoggerTest {
 
         logger.logResponse("testCommand", 1, 5678);
 
-        // Wait for async logging
-        Await.settle();
-
         // Check log file
-        verifyLogFileContains("RESPONSE: testCommand - FAILED", "exit: 1", "duration: 5678ms");
+        assertLogFileContains("RESPONSE: testCommand - FAILED", "exit: 1", "duration: 5678ms");
     }
 
     @Test
@@ -398,11 +376,8 @@ public class DebugLoggerTest {
 
         logger.logAIRequest("Test prompt for AI", "gpt-4", 0.7);
 
-        // Wait for async logging
-        Await.settle();
-
         // Check log file
-        verifyLogFileContains("REQUEST to gpt-4", "temp: 0.70", "Test prompt for AI");
+        assertLogFileContains("REQUEST to gpt-4", "temp: 0.70", "Test prompt for AI");
     }
 
     @Test
@@ -412,11 +387,8 @@ public class DebugLoggerTest {
         String longPrompt = "A".repeat(600);
         logger.logAIRequest(longPrompt, "gpt-4", 0.7);
 
-        // Wait for async logging
-        Await.settle();
-
         // Check log file
-        verifyLogFileContains("REQUEST to gpt-4", "... (truncated)");
+        assertLogFileContains("REQUEST to gpt-4", "... (truncated)");
     }
 
     @Test
@@ -425,63 +397,48 @@ public class DebugLoggerTest {
 
         logger.logAIResponse("AI response text", 2500);
 
-        // Wait for async logging
-        Await.settle();
-
         // Check log file
-        verifyLogFileContains("RESPONSE", "duration: 2500ms", "AI response text");
+        assertLogFileContains("RESPONSE", "duration: 2500ms", "AI response text");
     }
 
     @Test
     public void testLogFileOperationSuccess() throws Exception {
         DebugLogger logger = DebugLogger.getInstance();
 
-        logger.logFileOperation("READ", "/path/to/file.txt", true);
-
-        // Wait for async logging
-        Await.settle();
+        logger.logFileOperationSucceeded("READ", "/path/to/file.txt");
 
         // Check log file
-        verifyLogFileContains("READ: /path/to/file.txt - SUCCESS");
+        assertLogFileContains("READ: /path/to/file.txt - SUCCESS");
     }
 
     @Test
     public void testLogFileOperationFailure() throws Exception {
         DebugLogger logger = DebugLogger.getInstance();
 
-        logger.logFileOperation("WRITE", "/path/to/file.txt", false);
-
-        // Wait for async logging
-        Await.settle();
+        logger.logFileOperationFailed("WRITE", "/path/to/file.txt");
 
         // Check log file
-        verifyLogFileContains("WRITE: /path/to/file.txt - FAILED");
+        assertLogFileContains("WRITE: /path/to/file.txt - FAILED");
     }
 
     @Test
     public void testLogSecurityEventAllowed() throws Exception {
         DebugLogger logger = DebugLogger.getInstance();
 
-        logger.logSecurityEvent("FILE_ACCESS", "User accessed sensitive file", true);
-
-        // Wait for async logging
-        Await.settle();
+        logger.logSecurityEvent("FILE_ACCESS", "User accessed sensitive file", SecurityOutcome.ALLOWED);
 
         // Check log file
-        verifyLogFileContains("FILE_ACCESS - ALLOWED", "User accessed sensitive file");
+        assertLogFileContains("FILE_ACCESS - ALLOWED", "User accessed sensitive file");
     }
 
     @Test
     public void testLogSecurityEventBlocked() throws Exception {
         DebugLogger logger = DebugLogger.getInstance();
 
-        logger.logSecurityEvent("FILE_ACCESS", "User denied access to restricted file", false);
-
-        // Wait for async logging
-        Await.settle();
+        logger.logSecurityEvent("FILE_ACCESS", "User denied access to restricted file", SecurityOutcome.BLOCKED);
 
         // Check log file
-        verifyLogFileContains("FILE_ACCESS - BLOCKED", "User denied access to restricted file");
+        assertLogFileContains("FILE_ACCESS - BLOCKED", "User denied access to restricted file");
     }
 
     @Test
@@ -490,31 +447,16 @@ public class DebugLoggerTest {
 
         logger.logPerformance("Database query", 1500, "SELECT * FROM users");
 
-        // Wait for async logging
-        Await.settle();
-
         // Check log file
-        verifyLogFileContains("Database query took 1500ms", "SELECT * FROM users");
+        assertLogFileContains("Database query took 1500ms", "SELECT * FROM users");
     }
 
     @Test
-    public void testTruncateMethod() throws Exception {
-        DebugLogger logger = DebugLogger.getInstance();
+    public void testTruncateMethod() {
+        assertEquals("null", ExchangeTraceLines.truncate(null, 10));
+        assertEquals("short", ExchangeTraceLines.truncate("short", 10));
 
-        // Test truncate via reflection
-        Method truncateMethod = DebugLogger.class.getDeclaredMethod("truncate", String.class, int.class);
-        truncateMethod.setAccessible(true);
-
-        // Test null input
-        String result = (String) truncateMethod.invoke(logger, null, 10);
-        assertEquals("null", result);
-
-        // Test short string
-        result = (String) truncateMethod.invoke(logger, "short", 10);
-        assertEquals("short", result);
-
-        // Test long string
-        result = (String) truncateMethod.invoke(logger, "This is a very long string", 10);
+        String result = ExchangeTraceLines.truncate("This is a very long string", 10);
         assertEquals("This is a ... (truncated)", result);
     }
 
@@ -536,34 +478,25 @@ public class DebugLoggerTest {
         // Log something - should be logged
         logger.debug("TestSource", "This should be logged");
 
-        // Wait for async logging
-        Await.settle();
-
-        // Check log file only contains the second message
-        verifyLogFileContains("This should be logged");
+        // One writer drains the queue in order, so once the second message is in the file the
+        // first would be too, had it been queued.
+        assertLogFileContains("This should be logged");
+        assertFalse(debugFileContent().contains("This should not be logged"));
     }
 
     @Test
     public void testLogFileRotation() throws Exception {
+        // The smallest cap the setting can express, so a little over a megabyte rotates the log.
+        when(mockLoggingConfig.getMaxLogSize()).thenReturn(1);
         DebugLogger logger = DebugLogger.getInstance();
 
-        // Write enough data to trigger rotation (>10MB)
         String largeMessage = "X".repeat(1000);
-        for (int i = 0; i < 11000; i++) {
+        for (int i = 0; i < 1100; i++) {
             logger.info("TestSource", largeMessage);
         }
 
-        // Wait for async logging
-        Await.settle();
-
-        // Check if rotation occurred
-        Path debugDir = testLogDir.resolve("logs").resolve("debug");
-        if (Files.exists(debugDir)) {
-            long debugFileCount = Files.list(debugDir)
-                                       .filter(path -> path.getFileName().toString().startsWith("debug_"))
-                                       .count();
-            assertTrue("Should have rotated debug files", debugFileCount >= 2);
-        }
+        Await.until("the debug log to rotate into a second file", () -> debugFiles().size() >= 2);
+        assertTrue("Should have rotated debug files", debugFiles().size() >= 2);
     }
 
     @Test
@@ -592,27 +525,22 @@ public class DebugLoggerTest {
             thread.join();
         }
 
-        // Wait for async logging
-        Await.settle();
-
-        // Verify all messages were logged
-        Path debugDir = testLogDir.resolve("logs").resolve("debug");
-        if (Files.exists(debugDir)) {
-            Path debugFile = Files.list(debugDir)
-                                  .filter(p -> p.getFileName().toString().startsWith("debug_"))
-                                  .findFirst()
-                                  .orElse(null);
-
-            if (debugFile != null) {
-                String content = new String(Files.readAllBytes(debugFile));
-                for (int i = 0; i < threadCount; i++) {
-                    for (int j = 0; j < messagesPerThread; j++) {
-                        assertTrue(content.contains("Thread-" + i));
-                        assertTrue(content.contains("Message " + j));
-                    }
-                }
+        int expected = threadCount * messagesPerThread;
+        Await.until("every message to reach the debug log file",
+                    () -> linesFromTheThreads(debugFileContent()) == expected);
+        String content = debugFileContent();
+        for (int i = 0; i < threadCount; i++) {
+            for (int j = 0; j < messagesPerThread; j++) {
+                String source  = "[Thread-" + i + "]";
+                String message = "Message " + j;
+                assertTrue(source + " " + message,
+                           content.lines().anyMatch(line -> line.contains(source) && line.endsWith(message)));
             }
         }
+    }
+
+    private static long linesFromTheThreads(String content) {
+        return content.lines().filter(line -> line.matches(".*\\[Thread-\\d+\\] .*Message \\d+")).count();
     }
 
     @Test
@@ -622,13 +550,15 @@ public class DebugLoggerTest {
         instanceField.setAccessible(true);
         instanceField.set(null, null);
 
-        when(mockConfigManager.getConfig()).thenThrow(new RuntimeException("Config error"));
+        AdoptedConfiguration.replaceWith(null);
 
         DebugLogger logger = DebugLogger.getInstance();
         assertFalse(logger.isDebugEnabled());
 
-        // Should not throw exception when logging
+        // With nowhere configured to write, a line is dropped rather than failing the caller.
         logger.debug("TestSource", "This should not cause an error");
+        assertFalse(errContent.toString().contains("This should not cause an error"));
+        assertFalse("no debug log is started without a configuration", Files.exists(debugDir()));
     }
 
     @Test
@@ -638,11 +568,10 @@ public class DebugLoggerTest {
         DebugLogger logger = DebugLogger.getInstance();
         logger.debug("TestSource", "Should not appear in console");
 
-        // Nothing to wait FOR here -- the claim is that this never reaches the console -- so the
-        // writer is given a chance and then checked.
-        Await.settle();
+        // The console copy is printed by the caller and the file copy later by the writer, so once
+        // the file has the line, any console copy would already be there.
+        assertLogFileContains("Should not appear in console");
 
-        // Console should be empty
         String consoleOutput = errContent.toString();
         assertFalse(consoleOutput.contains("Should not appear in console"));
     }
@@ -652,17 +581,16 @@ public class DebugLoggerTest {
         DebugLogger logger = DebugLogger.getInstance();
 
         // Get the debug thread using reflection
-        Field threadField = DebugLogger.class.getDeclaredField("debugThread");
+        Field writerField = DebugLogger.class.getDeclaredField("writer");
+        writerField.setAccessible(true);
+        Field threadField = DebugLogWriter.class.getDeclaredField("thread");
         threadField.setAccessible(true);
-        Thread debugThread = (Thread) threadField.get(logger);
+        Thread debugThread = (Thread) threadField.get(writerField.get(logger));
 
         // Interrupt the thread
         debugThread.interrupt();
 
-        // Wait a bit
-        Await.settle();
-
-        // Thread should have stopped
-        assertFalse(debugThread.isAlive());
+        debugThread.join(5_000);
+        assertFalse("an interrupted writer stops", debugThread.isAlive());
     }
 }

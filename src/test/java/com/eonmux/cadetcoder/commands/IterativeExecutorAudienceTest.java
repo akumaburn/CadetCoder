@@ -1,5 +1,7 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.ai.StandInAnswer;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Test;
 
 import java.util.Map;
@@ -22,7 +24,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class IterativeExecutorAudienceTest {
 
     /** The routing under test. Interactive, because a run with nobody to ask never gets here. */
-    private final UserAsk ask = new UserAsk(true);
+    private final UserAsk ask = UserAsk.ofPerson(standIn());
 
     /** The prompt the chat loop sends after every successful action. */
     private static final String NEXT_STEP_PROMPT =
@@ -36,7 +38,7 @@ public class IterativeExecutorAudienceTest {
 
     /** An undeclared step, so the routing falls back to reading the prompt. */
     private static IterativeCommand.StepResult undeclared(String prompt, String output) {
-        return new IterativeCommand.StepResult(false, output, Map.of(), prompt);
+        return IterativeCommand.StepResult.continuing(output, Map.of(), prompt);
     }
 
     @Test
@@ -141,5 +143,10 @@ public class IterativeExecutorAudienceTest {
     public void aNullPromptIsNotAQuestion() {
         assertThat(ask.requiresUserInput(undeclared(null, null))).isFalse();
         assertThat(ask.requiresUserInput(null)).isFalse();
+    }
+
+    /** Answers for the person as the shipped permission mode allows. */
+    private static StandInAnswer standIn() {
+        return TestServices.create().conversation().standIn();
     }
 }

@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Before;
 import org.junit.Test;
 import static org.junit.Assert.*;
@@ -17,13 +18,13 @@ public class SuccessDetectionTest {
     
     @Before
     public void setUp() {
-        executor = new IterativeExecutor();
+        executor = new IterativeExecutor(TestServices.create().conversation());
         testCommand = new TestIterativeCommand();
     }
     
     @Test
     public void testSuccessFormatDetection() {
-        testCommand.setResponse("SUCCESS: The AIManager class is a singleton that manages AI clients and handles fallback between local and API clients.");
+        testCommand.setResponse("SUCCESS: The CompletionService class is a singleton that manages AI clients and handles fallback between local and API clients.");
         
         int result = executor.execute(testCommand, new String[]{"test"});
         
@@ -125,7 +126,7 @@ public class SuccessDetectionTest {
             if (explicitResult != null) {
                 return explicitResult;
             }
-            return new StepResult(true, response, context, null);
+            return StepResult.completed(response, context);
         }
         
         @Override

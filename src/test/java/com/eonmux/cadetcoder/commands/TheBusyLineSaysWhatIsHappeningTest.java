@@ -32,7 +32,8 @@ public class TheBusyLineSaysWhatIsHappeningTest {
     private static final String ELLIPSIS = "...";
 
     private static String compose(String activity, String timing, int width) {
-        return ShellActivityLine.compose("/", activity, timing, width, BULLET, ELLIPSIS);
+        return ShellActivityLine.compose(new ShellActivityLine.Parts("/", activity, timing), width,
+                                         BULLET, ELLIPSIS);
     }
 
     @Test
@@ -94,7 +95,8 @@ public class TheBusyLineSaysWhatIsHappeningTest {
 
     @Test
     public void missingValuesAreTreatedAsAbsentRatherThanPrinted() {
-        assertThat(ShellActivityLine.compose(null, null, null, 40, null, null)).isEmpty();
+        assertThat(ShellActivityLine.compose(new ShellActivityLine.Parts(null, null, null), 40,
+                                             null, null)).isEmpty();
     }
 
     @Test

@@ -35,6 +35,10 @@ import java.util.Map;
  */
 final class Execution {
 
+    /** One action that has been taken and recorded, and where in the plan it was. */
+    private record Taken(int at, Object action, Transition written) {
+    }
+
     private final Environment env;
     private final Ledger      ledger;
     private final Budget      budget;
@@ -51,15 +55,22 @@ final class Execution {
     private Surprise            surprise;
     private Map<String, Object> flags  = Map.of();
 
-    Execution(Environment env, Ledger ledger, Budget budget, WorldModel model, Object state,
-              Object observation, int episode, String note) {
-        this.env         = env;
-        this.ledger      = ledger;
-        this.budget      = budget;
+    /**
+     * Prepares to act from where the ledger says the world is.
+     *
+     * @param channel what acting goes through
+     * @param model   the theory every step is checked against, or {@code null} for a blind probe
+     * @param state   where the model thinks the world is, or {@code null} for a blind probe
+     * @param note    a line for whoever reads the ledger later, or {@code null}
+     */
+    Execution(Channel channel, WorldModel model, Object state, String note) {
+        this.env         = channel.env();
+        this.ledger      = channel.ledger();
+        this.budget      = channel.budget();
         this.model       = model;
         this.state       = state;
-        this.observation = observation;
-        this.episode     = episode;
+        this.observation = channel.observation();
+        this.episode     = channel.episode();
         this.note        = note;
     }
 
@@ -128,11 +139,19 @@ final class Execution {
         observation = outcome.observation();
         flags       = outcome.flags();
         indices.add(written.index());
+        return mayContinue(new Taken(at, action, written), outcome, check);
+    }
 
+    /**
+     * Whether the plan may go on after a step that has been recorded.
+     *
+     * @return {@code false} when the model was contradicted or the world says the run is over
+     */
+    private boolean mayContinue(Taken taken, StepOutcome outcome, LiveCheck check) {
         if (check != null && !check.held()) {
-            return stopped(at, written, action, check.describe(), check.violations());
+            return stopped(taken, check.describe(), check.violations());
         }
-        if (check != null && !reground(at, written, action, check)) {
+        if (check != null && !reground(taken, check)) {
             return false;
         }
         if (outcome.isGoal()) {
@@ -156,8 +175,7 @@ final class Execution {
             return null;
         }
         try {
-            return Certification.checkLive(model, state, action, outcome.observation(),
-                                           outcome.flags());
+            return Certification.checkLive(model, state, action, outcome);
         } catch (ModelException failure) {
             return new LiveCheck(null, null, false,
                                  List.of("the model failed while being checked against what really "
@@ -166,15 +184,15 @@ final class Execution {
     }
 
     private Transition record(Object before, Object action, StepOutcome outcome, LiveCheck check) {
-        Transition proposal = Transition.proposal(episode, before, action, outcome.observation(),
-                                                  outcome.flags(), outcome.info());
+        Transition proposal = Transition.proposal(episode, before, action, outcome);
         if (check != null) {
-            proposal = proposal.predicting(model.digest(), check.prediction(), check.held());
+            proposal = check.held() ? proposal.predictedRightly(model.digest(), check.prediction())
+                                    : proposal.mispredicted(model.digest(), check.prediction());
         }
         if (note != null && !note.isEmpty()) {
             proposal = proposal.annotated(note);
         }
-        return ledger.append(proposal);
+        return ledger.append(proposal, budget.clock().instant());
     }
 
     /**
@@ -187,21 +205,21 @@ final class Execution {
      *
      * @return whether the plan may continue
      */
-    private boolean reground(int at, Transition written, Object action, LiveCheck check) {
+    private boolean reground(Taken taken, LiveCheck check) {
         try {
             state = model.regroundedOn(observation, check.state());
             return true;
         } catch (GroundingException failure) {
-            return stopped(at, written, action, check.describe(),
+            return stopped(taken, check.describe(),
                            List.of("re-grounding after this step failed: " + failure.getMessage()));
         }
     }
 
-    private boolean stopped(int at, Transition written, Object action, String expected,
-                            List<String> violations) {
+    private boolean stopped(Taken taken, String expected, List<String> violations) {
         budget.countSurprise();
         status   = CommitStatus.SURPRISE;
-        surprise = new Surprise(at, written.index(), action, expected, violations);
+        surprise = new Surprise(taken.at(), taken.written().index(), taken.action(), expected,
+                                violations);
         return false;
     }
 }

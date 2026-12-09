@@ -1,0 +1,289 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ruleset name="CadetCoder guidelines"
+         xmlns="http://pmd.sourceforge.net/ruleset/2.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://pmd.sourceforge.net/ruleset/2.0.0 https://pmd.sourceforge.io/ruleset_2_0_0.xsd">
+
+    <description>
+        The object-oriented design rules this project holds its production code to. Each rule
+        names the guideline it enforces. `mvn verify` fails on any violation, so the build
+        keeps the code within the rules. Exemptions live here, by class, each with its reason.
+        Source code never suppresses a rule.
+    </description>
+
+    <!-- Methods: at most about 25 lines, at one level of abstraction. The span counts from the
+         signature to the closing brace, so a body of 25 lines spans 27. -->
+    <rule name="MethodLongerThan25Lines"
+          language="java"
+          message="Method is longer than 25 lines; extract the steps it takes into named methods"
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+(//MethodDeclaration | //ConstructorDeclaration | //CompactConstructorDeclaration)
+    [Block][pmd:endLine(Block) - pmd:startLine(.) > 26]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- Methods: cyclomatic complexity at most about 10. -->
+    <rule ref="category/java/design.xml/CyclomaticComplexity">
+        <properties>
+            <property name="methodReportLevel" value="11"/>
+            <property name="classReportLevel" value="1000"/>
+        </properties>
+    </rule>
+
+    <!-- Methods: nesting deeper than about 3 levels is a warning sign. -->
+    <rule ref="category/java/design.xml/AvoidDeeplyNestedIfStmts">
+        <properties>
+            <property name="problemDepth" value="4"/>
+        </properties>
+    </rule>
+
+    <!-- Methods: about 3 to 4 parameters at most. -->
+    <rule ref="category/java/design.xml/ExcessiveParameterList">
+        <properties>
+            <property name="minimum" value="5"/>
+            <!-- An overriding method keeps the signature the JDK or a library fixed for it. -->
+            <property name="violationSuppressXPath"
+                      value="ancestor::MethodDeclaration[1][pmd-java:hasAnnotation('java.lang.Override')]"/>
+        </properties>
+    </rule>
+
+    <!-- Methods: no boolean flag parameters that switch behaviour. A setter takes a boolean
+         value, which is data and not a switch, so setters are not flags. -->
+    <rule name="BooleanFlagParameter"
+          language="java"
+          message="Boolean parameter switches behaviour; split the method or pass an enum"
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+(//MethodDeclaration[not(matches(@Name, '^set[A-Z]'))] | //ConstructorDeclaration)
+    /FormalParameters/FormalParameter[PrimitiveType[@Kind = 'boolean']]
+                ]]></value>
+            </property>
+            <!-- An overriding method keeps the signature the JDK or a library fixed for it. -->
+            <property name="violationSuppressXPath"
+                      value="ancestor::MethodDeclaration[1][pmd-java:hasAnnotation('java.lang.Override')]"/>
+        </properties>
+    </rule>
+
+    <!-- Methods: return empty collections, never null. -->
+    <rule ref="category/java/errorprone.xml/ReturnEmptyCollectionRatherThanNull"/>
+
+    <!-- Methods and fields: Optional is for return values only. -->
+    <rule name="OptionalFieldOrParameter"
+          language="java"
+          message="Optional is for return values; use a nullable field or parameter, or an overload"
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+(//FieldDeclaration | //FormalParameter | //RecordComponent)
+    /ClassType[@SimpleName = 'Optional']
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- Methods: do not mutate input arguments. -->
+    <rule ref="category/java/bestpractices.xml/AvoidReassigningParameters"/>
+
+    <!-- Classes: focused. About 300 lines of code, counted as statements (NCSS), which
+         leaves out comments, blank lines and the lines a statement wraps onto. -->
+    <rule ref="category/java/design.xml/NcssCount">
+        <properties>
+            <property name="methodReportLevel" value="1000"/>
+            <property name="classReportLevel" value="300"/>
+        </properties>
+    </rule>
+    <rule ref="category/java/design.xml/GodClass"/>
+
+    <!-- Classes: no vaguely named Manager, Helper, Util, Processor or Handler classes. A class
+         that implements a framework's handler interface is named for that role. -->
+    <rule name="VagueClassName"
+          language="java"
+          message="Class name is vague; name it for the one thing it does"
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+//ClassDeclaration[
+    matches(@SimpleName, '(Manager|Helper|Utils?|Processor)$')
+    or (ends-with(@SimpleName, 'Handler') and not(ImplementsList))
+]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- Classes: fields private and final by default. -->
+    <rule ref="category/java/design.xml/ImmutableField"/>
+    <rule name="NonPrivateInstanceField"
+          language="java"
+          message="Field is not private; expose behaviour instead of state"
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+//ClassDeclaration/ClassBody/FieldDeclaration
+    [not(@Visibility = 'private')]
+    [not(@Static = true())]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- Classes: final unless designed for extension. -->
+    <rule ref="category/java/design.xml/ClassWithOnlyPrivateConstructorsShouldBeFinal"/>
+
+    <!-- Classes: equals and hashCode together. -->
+    <rule ref="category/java/errorprone.xml/OverrideBothEqualsAndHashcode"/>
+
+    <!-- Classes: internal arrays are copied on the way in and out. -->
+    <rule ref="category/java/bestpractices.xml/MethodReturnsInternalArray"/>
+    <rule ref="category/java/bestpractices.xml/ArrayIsStoredDirectly"/>
+
+    <!-- Error handling: no swallowed exceptions, no broad catches below a top-level boundary,
+         the cause kept when wrapping, no exceptions as control flow. -->
+    <rule ref="category/java/errorprone.xml/EmptyCatchBlock"/>
+    <!-- The boundaries listed below are the only places a broad catch is right: each logs the
+         failure once and reports or translates it. -->
+    <rule ref="category/java/errorprone.xml/AvoidCatchingGenericException">
+        <properties>
+            <property name="violationSuppressXPath">
+                <value>
+                <!-- Main#call: the process's last boundary: a failure no command handled is logged and reported by the FailureReporter, and the exit code says it failed. -->
+                ancestor::MethodDeclaration[1][@Name = 'call'][../../@CanonicalName = 'com.eonmux.cadetcoder.Main'] |
+                <!-- InvocationRun#startInteractiveMode: a terminal backend that fails to start is logged, reported, and replaced by the basic shell rather than leaving the terminal in raw mode. -->
+                ancestor::MethodDeclaration[1][@Name = 'startInteractiveMode'][../../@CanonicalName = 'com.eonmux.cadetcoder.InvocationRun'] |
+                <!-- ExitSteps#step: a shutdown step: each one runs whatever the others did, and its failure is written to standard error. -->
+                ancestor::MethodDeclaration[1][@Name = 'step'][../../@CanonicalName = 'com.eonmux.cadetcoder.ExitSteps'] |
+                <!-- ShellExit#step: a shutdown step of the shell: each one runs whatever the others did, and its failure is written to the debug log. -->
+                ancestor::MethodDeclaration[1][@Name = 'step'][../../@CanonicalName = 'com.eonmux.cadetcoder.commands.ShellExit'] |
+                <!-- CommandRun#run: the dispatch of one command: a defect in it is logged and reported, and the command fails rather than the session. -->
+                ancestor::MethodDeclaration[1][@Name = 'run'][../../@CanonicalName = 'com.eonmux.cadetcoder.commands.CommandRun'] |
+                <!-- ActionRun#run: the dispatch of one model-proposed action: what it throws is logged and handed back to the model as a failed action rather than ending the agent's run. -->
+                ancestor::MethodDeclaration[1][@Name = 'run'][../../@CanonicalName = 'com.eonmux.cadetcoder.commands.ActionRun'] |
+                <!-- InterruptibleRun#runRecording: the entry point of the thread a command runs on: what it throws is handed to the waiting thread, which rethrows it to the registry. -->
+                ancestor::MethodDeclaration[1][@Name = 'runRecording'][../../@CanonicalName = 'com.eonmux.cadetcoder.commands.InterruptibleRun'] |
+                <!-- InteractiveShell#runShell: the TUI event loop, whose library declares Exception: a failure is logged, the console restored and the failure reported. -->
+                ancestor::MethodDeclaration[1][@Name = 'runShell'][../../@CanonicalName = 'com.eonmux.cadetcoder.commands.InteractiveShell'] |
+                <!-- InteractiveShell#executeCommand: one line typed into the TUI: its failure is logged and shown in the transcript, and the shell goes on. -->
+                ancestor::MethodDeclaration[1][@Name = 'executeCommand'][../../@CanonicalName = 'com.eonmux.cadetcoder.commands.InteractiveShell'] |
+                <!-- WorkerPool#runWorker: the entry point of a worker thread: its failure is logged and becomes that worker's FAILED result. -->
+                ancestor::MethodDeclaration[1][@Name = 'runWorker'][../../@CanonicalName = 'com.eonmux.cadetcoder.agents.WorkerPool'] |
+                <!-- WorkerCoordinator#run: a run of workers that fails before they all start: logged, and recorded as a FAILED result for each worker that never ran. -->
+                ancestor::MethodDeclaration[1][@Name = 'run'][../../@CanonicalName = 'com.eonmux.cadetcoder.agents.WorkerCoordinator'] |
+                <!-- AutoCommitScheduler#commitWhatChanged: auto-commit is an optional subsystem, and JGit fails with unchecked exceptions: a failure is logged and reported, and editing goes on. -->
+                ancestor::MethodDeclaration[1][@Name = 'commitWhatChanged'][../../@CanonicalName = 'com.eonmux.cadetcoder.git.AutoCommitScheduler'] |
+                <!-- SessionLogger#runLoggerThread: the session log's writer thread: one entry that cannot be written is reported on standard error, and the thread lives on for the next. -->
+                ancestor::MethodDeclaration[1][@Name = 'runLoggerThread'][../../@CanonicalName = 'com.eonmux.cadetcoder.logging.SessionLogger'] |
+                <!-- CompletionAttempts#attempt: the one call into model client code: an untyped failure there is retried, then raised as an LLMException, and the request is never left counted as running. -->
+                ancestor::MethodDeclaration[1][@Name = 'attempt'][../../@CanonicalName = 'com.eonmux.cadetcoder.ai.CompletionAttempts'] |
+                <!-- UpdateCheck#printNotice: the start-up update notice is optional: a defect in it goes to the debug log and never stops the command the user asked for. -->
+                ancestor::MethodDeclaration[1][@Name = 'printNotice'][../../@CanonicalName = 'com.eonmux.cadetcoder.build.UpdateCheck'] |
+                <!-- SessionLogger#shutdown: a shutdown hook: a failure in it is told in one line and the rest of the exit goes on. -->
+                ancestor::MethodDeclaration[1][@Name = 'shutdown'][../../@CanonicalName = 'com.eonmux.cadetcoder.logging.SessionLogger'] |
+                <!-- StrategyRun#attempt: one parsing strategy's reading of an untrusted reply: a defect in it is logged with the strategy's name, and the other strategies still read the reply. -->
+                ancestor::MethodDeclaration[1][@Name = 'attempt'][../../@CanonicalName = 'com.eonmux.cadetcoder.ai.parsing.StrategyRun'] |
+                <!-- ResponseParsingEngine#parseResponse: the refinement, screening and recovery that follow the strategies also work on untrusted text: a defect in them is logged and becomes an unparseable reply. -->
+                ancestor::MethodDeclaration[1][@Name = 'parseResponse'][../../@CanonicalName = 'com.eonmux.cadetcoder.ai.parsing.ResponseParsingEngine'] |
+                <!-- Constraint#inspect: a constraint's check is logic the model wrote: a check that throws is recorded as a violation, never as a pass. -->
+                ancestor::MethodDeclaration[1][@Name = 'inspect'][../../@CanonicalName = 'com.eonmux.cadetcoder.harness.spec.Constraint']
+                </value>
+            </property>
+        </properties>
+    </rule>
+    <rule ref="category/java/errorprone.xml/AvoidCatchingThrowable">
+        <properties>
+            <property name="violationSuppressXPath">
+                <value>
+                <!-- ExitSteps#step: a shutdown step: each one runs whatever the others did, and its failure is written to standard error. -->
+                ancestor::MethodDeclaration[1][@Name = 'step'][../../@CanonicalName = 'com.eonmux.cadetcoder.ExitSteps'] |
+                <!-- ShellExit#step: a shutdown step of the shell: each one runs whatever the others did, and its failure is written to the debug log. -->
+                ancestor::MethodDeclaration[1][@Name = 'step'][../../@CanonicalName = 'com.eonmux.cadetcoder.commands.ShellExit']
+                </value>
+            </property>
+        </properties>
+    </rule>
+    <rule ref="category/java/errorprone.xml/AvoidCatchingNPE"/>
+    <rule ref="category/java/bestpractices.xml/PreserveStackTrace"/>
+    <rule ref="category/java/errorprone.xml/AvoidLosingExceptionInformation"/>
+    <rule ref="category/java/design.xml/ExceptionAsFlowControl"/>
+    <rule ref="category/java/design.xml/AvoidThrowingRawExceptionTypes"/>
+    <rule ref="category/java/design.xml/AvoidThrowingNullPointerException"/>
+    <rule ref="category/java/design.xml/SignatureDeclareThrowsException"/>
+    <rule ref="category/java/design.xml/AvoidRethrowingException"/>
+    <rule ref="category/java/errorprone.xml/AvoidInstanceofChecksInCatchClause"/>
+    <rule ref="category/java/errorprone.xml/DoNotThrowExceptionInFinally"/>
+    <rule ref="category/java/errorprone.xml/ReturnFromFinallyBlock"/>
+
+    <!-- Error handling: resources released deterministically. -->
+    <rule ref="category/java/bestpractices.xml/UseTryWithResources"/>
+
+    <!-- State: no mutable static state. -->
+    <rule ref="category/java/design.xml/MutableStaticState"/>
+    <rule ref="category/java/errorprone.xml/AssignmentToNonFinalStatic"/>
+    <rule ref="category/java/multithreading.xml/DoubleCheckedLocking"/>
+    <rule ref="category/java/multithreading.xml/NonThreadSafeSingleton"/>
+
+    <!-- Safeguards: no warnings suppressed to make code compile. -->
+    <rule name="SuppressedWarning"
+          language="java"
+          message="A warning is suppressed; fix its cause instead"
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+//Annotation[@SimpleName = 'SuppressWarnings']
+                ]]></value>
+            </property>
+            <property name="violationSuppressXPath">
+                <value>
+                <!-- Operators#put: a value of the model language arrives as an Object, and an erased type cannot be tested for more than List<?> or Map<?, ?> before it is written into. -->
+                ancestor::MethodDeclaration[1][@Name = 'put'][../../@CanonicalName = 'com.eonmux.cadetcoder.harness.model.lang.Operators']
+                </value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- Observability: no console printing or printStackTrace outside the output layer. -->
+    <rule ref="category/java/bestpractices.xml/SystemPrintln">
+        <properties>
+            <property name="violationSuppressXPath">
+                <value>
+                <!-- UnifiedOutput: the output layer itself, the one way the application writes to the console. -->
+                ancestor::ClassDeclaration[@CanonicalName = 'com.eonmux.cadetcoder.ui.UnifiedOutput'] |
+                <!-- OutputRouter: the prompt of a terminal read when no shell is routing, which has only the console to ask on. -->
+                ancestor::MethodDeclaration[1][@Name = ('getUserInput', 'getConfirmation')][../../@CanonicalName = 'com.eonmux.cadetcoder.ui.OutputRouter'] |
+                <!-- StandardError: the logging package's console, which cannot go through the output layer because that layer logs into it. -->
+                ancestor::ClassDeclaration[@CanonicalName = 'com.eonmux.cadetcoder.logging.StandardError'] |
+                <!-- ExitSteps#step: a shutdown hook, which runs after the console router has been torn down. -->
+                ancestor::MethodDeclaration[1][@Name = 'step'][../../@CanonicalName = 'com.eonmux.cadetcoder.ExitSteps']
+                </value>
+            </property>
+        </properties>
+    </rule>
+    <rule ref="category/java/bestpractices.xml/AvoidPrintStackTrace"/>
+
+    <!-- Security: no hard-coded addresses. -->
+    <rule ref="category/java/bestpractices.xml/AvoidUsingHardCodedIP"/>
+
+    <!-- Dead code. -->
+    <rule ref="category/java/bestpractices.xml/UnusedPrivateField"/>
+    <rule ref="category/java/bestpractices.xml/UnusedPrivateMethod"/>
+    <rule ref="category/java/bestpractices.xml/UnusedFormalParameter"/>
+    <rule ref="category/java/bestpractices.xml/UnusedLocalVariable"/>
+    <rule ref="category/java/design.xml/UselessOverridingMethod"/>
+    <rule ref="category/java/design.xml/SingularField"/>
+</ruleset>

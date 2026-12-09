@@ -101,15 +101,17 @@ public final class ToolCalls {
         }
         List<Object> written = new ArrayList<>();
         for (Object element : nativeCalls) {
-            ToolCall call = ToolCallFields.readFrom(JsonText.asObject(element), "response field");
-            if (call == null) {
-                continue;
-            }
-            Map<String, Object> entry = new LinkedHashMap<>();
-            entry.put("name", call.name());
-            entry.put("arguments", call.arguments());
-            written.add(entry);
+            JsonText.asObject(element)
+                    .flatMap(object -> ToolCallFields.readFrom(object, "response field"))
+                    .ifPresent(call -> written.add(entryFor(call)));
         }
         return written.isEmpty() ? "" : JsonText.written(Map.of("tool_calls", written));
+    }
+
+    private static Map<String, Object> entryFor(ToolCall call) {
+        Map<String, Object> entry = new LinkedHashMap<>();
+        entry.put("name", call.name());
+        entry.put("arguments", call.arguments());
+        return entry;
     }
 }

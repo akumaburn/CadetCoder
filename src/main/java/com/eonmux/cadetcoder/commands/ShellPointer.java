@@ -10,9 +10,9 @@ import dev.tamboui.tui.event.MouseEventKind;
  *
  * <p>A press cannot know whether it begins a drag or is a click, so it always anchors a selection
  * and the release decides which it was: an empty selection means the pointer never moved, and that
- * is a click on whatever was under the press. Written as one chain inside the event loop this read
- * as a press that started something the release sometimes threw away, and the case the user
- * actually meets -- click a result to focus it -- was the branch furthest from the top.</p>
+ * is a click on whatever was under the press. Written as one chain inside the event loop this reads
+ * as a press that starts something the release sometimes throws away, and the case the user
+ * actually meets -- click a result to focus it -- ends up the branch furthest from the top.</p>
  *
  * <h2>What select mode changes</h2>
  *
@@ -84,25 +84,38 @@ final class ShellPointer {
             return Gesture.SCROLL_DOWN;
         }
         if (kind == MouseEventKind.PRESS && m.isLeftButton()) {
-            // Drag-to-select and click-to-focus are both about the live transcript: there is nothing
-            // to focus while one result already fills the console, and nothing to select while the
-            // input line belongs to a command's question.
-            return state.prompting() || state.focused() ? Gesture.CONSUME : Gesture.BEGIN_SELECT;
+            return pressed(state);
         }
-        if (kind == MouseEventKind.DRAG && state.selecting()) {
+        if (!state.selecting()) {
+            return Gesture.NONE;
+        }
+        if (kind == MouseEventKind.DRAG) {
             return Gesture.EXTEND_SELECT;
         }
-        if (kind == MouseEventKind.RELEASE && state.selecting()) {
-            if (state.prompting()) {
-                return Gesture.ABANDON_SELECT;
-            }
-            if (!state.emptySelection()) {
-                return Gesture.COPY_SELECTION;
-            }
-            // Not CONSUME: the release has to end the drag, or the next tick goes on scrolling a
-            // selection the user has already let go of.
-            return state.selectMode() ? Gesture.ABANDON_SELECT : Gesture.CLICK;
+        return kind == MouseEventKind.RELEASE ? released(state) : Gesture.NONE;
+    }
+
+    /**
+     * A left-button press.
+     *
+     * <p>Drag-to-select and click-to-focus are both about the live transcript: there is nothing to
+     * focus while one result already fills the console, and nothing to select while the input line
+     * belongs to a command's question.</p>
+     */
+    private static Gesture pressed(State state) {
+        return state.prompting() || state.focused() ? Gesture.CONSUME : Gesture.BEGIN_SELECT;
+    }
+
+    /** The release that ends a drag. */
+    private static Gesture released(State state) {
+        if (state.prompting()) {
+            return Gesture.ABANDON_SELECT;
         }
-        return Gesture.NONE;
+        if (!state.emptySelection()) {
+            return Gesture.COPY_SELECTION;
+        }
+        // Not CONSUME: the release has to end the drag, or the next tick goes on scrolling a
+        // selection the user has already let go of.
+        return state.selectMode() ? Gesture.ABANDON_SELECT : Gesture.CLICK;
     }
 }

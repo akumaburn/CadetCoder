@@ -4,11 +4,15 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Abstract base class for chat templates providing common functionality.
+ * What every chat template shares: its registry name, its description, and the single-turn form,
+ * which is a conversation of one user message and no system prompt.
+ *
+ * <p>A subclass supplies {@link #formatConversation}; the way it lays out each message is its own
+ * business, because no two model families agree on it.</p>
  */
 public abstract class AbstractChatTemplate implements ChatTemplate {
-    protected final String name;
-    protected final String description;
+    private final String name;
+    private final String description;
 
     protected AbstractChatTemplate(String name, String description) {
         this.name        = name;
@@ -33,43 +37,22 @@ public abstract class AbstractChatTemplate implements ChatTemplate {
     }
 
     /**
-     * Helper method to build conversation with proper line breaks.
-     * Avoids long strings on single lines.
+     * Appends a line and the newline that ends it.
+     *
+     * @param prompt the prompt being built
+     * @param line   the line's text
      */
-    protected StringBuilder buildConversation() {
-        return new StringBuilder();
+    protected static void appendLine(StringBuilder prompt, String line) {
+        prompt.append(line).append("\n");
     }
 
     /**
-     * Helper to append with newline.
+     * Appends text with no line break after it.
+     *
+     * @param prompt the prompt being built
+     * @param text   the text to append
      */
-    protected void appendLine(StringBuilder sb, String line) {
-        sb.append(line).append("\n");
+    protected static void append(StringBuilder prompt, String text) {
+        prompt.append(text);
     }
-
-    /**
-     * Helper to append without newline.
-     */
-    protected void append(StringBuilder sb, String text) {
-        sb.append(text);
-    }
-
-    /**
-     * Helper to format the interleaved dialogue between user and assistant.
-     */
-    protected String formatDialogue(List<Message> messages) {
-        StringBuilder dialogue = new StringBuilder();
-
-        for (Message message : messages) {
-            formatMessage(dialogue, message);
-        }
-
-        return dialogue.toString();
-    }
-
-    /**
-     * Format a single message according to the template's rules.
-     * To be implemented by concrete templates.
-     */
-    protected abstract void formatMessage(StringBuilder dialogue, Message message);
 }

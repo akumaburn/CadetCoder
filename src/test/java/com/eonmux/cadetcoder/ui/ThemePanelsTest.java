@@ -15,19 +15,19 @@ public class ThemePanelsTest {
     @Test
     public void anEmptyBackgroundPaintsNothing() {
         String block = "✓ done";
-        assertThat(ThemePanels.paint(block, null, false, 0)).isSameAs(block);
-        assertThat(ThemePanels.paint(block, "", false, 0)).isSameAs(block);
+        assertThat(ThemePanels.paint(block, null, ThemePanels.Extent.CHIP, 0)).isSameAs(block);
+        assertThat(ThemePanels.paint(block, "", ThemePanels.Extent.CHIP, 0)).isSameAs(block);
     }
 
     @Test
     public void aNullBlockStaysNull() {
-        assertThat(ThemePanels.paint(null, BG, false, 0)).isNull();
-        assertThat(ThemePanels.paint("", BG, false, 0)).isEmpty();
+        assertThat(ThemePanels.paint(null, BG, ThemePanels.Extent.CHIP, 0)).isNull();
+        assertThat(ThemePanels.paint("", BG, ThemePanels.Extent.CHIP, 0)).isEmpty();
     }
 
     @Test
     public void aChipPadsEveryLineToTheWidestLinePlusTwo() {
-        String painted = ThemePanels.paint("⚠ short\n⚠ a longer line", BG, false, 0);
+        String painted = ThemePanels.paint("⚠ short\n⚠ a longer line", BG, ThemePanels.Extent.CHIP, 0);
 
         String[] lines = painted.split("\n", -1);
 
@@ -45,7 +45,7 @@ public class ThemePanelsTest {
 
     @Test
     public void aFullWidthPanelPadsToTheTerminalWidth() {
-        String painted = ThemePanels.paint("▎ Update check", BG, true, 40);
+        String painted = ThemePanels.paint("▎ Update check", BG, ThemePanels.Extent.FULL, 40);
 
         assertThat(AnsiStripper.strip(painted)).hasSize(40);
         assertThat(painted).startsWith(BG + "▎ Update check");
@@ -55,7 +55,7 @@ public class ThemePanelsTest {
     public void aFullWidthPanelFallsBackToTheBlockExtentWhenTheWidthIsUnknown() {
         // A run whose width nobody announced -- output piped to a file -- still gets its
         // rectangle, just one that hugs the text rather than a strip across an unknown terminal.
-        String painted = ThemePanels.paint("▎ Update check", BG, true, TerminalWidth.UNKNOWN);
+        String painted = ThemePanels.paint("▎ Update check", BG, ThemePanels.Extent.FULL, TerminalWidth.UNKNOWN);
 
         assertThat(AnsiStripper.strip(painted)).hasSize("▎ Update check".length() + 2);
     }
@@ -66,7 +66,7 @@ public class ThemePanelsTest {
         // after every interior reset, the padding would render in the terminal's own colours and
         // the rectangle would fall apart.
         String colourised = "\u001B[38;2;229;192;123m⚠ careful" + RESET;
-        String painted = ThemePanels.paint(colourised, BG, false, 0);
+        String painted = ThemePanels.paint(colourised, BG, ThemePanels.Extent.CHIP, 0);
 
         assertThat(painted)
                 .startsWith(BG)
@@ -81,7 +81,7 @@ public class ThemePanelsTest {
         // One escape at the top of a multi-line block bleeds background onto whatever prints
         // after the block only in terminals that keep SGR state across newlines -- and loses the
         // rectangle on every terminal that does not. Each line carries its own.
-        String painted = ThemePanels.paint("one\ntwo", BG, false, 0);
+        String painted = ThemePanels.paint("one\ntwo", BG, ThemePanels.Extent.CHIP, 0);
 
         String[] lines = painted.split("\n", -1);
         assertThat(lines).hasSize(2);

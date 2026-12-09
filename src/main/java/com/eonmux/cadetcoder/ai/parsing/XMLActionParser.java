@@ -1,11 +1,11 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
-import java.util.Map;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
-import java.util.ArrayList;
-import java.util.regex.Pattern;
+import java.util.Map;
 import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Parsing strategy that handles XML-style action tags.
@@ -16,7 +16,7 @@ import java.util.regex.Matcher;
  * <action command="command_name" file_path="path">reasoning</action>
  * <action><command>read</command><file_path>src/Main.java</file_path><reasoning>Read file</reasoning></action>
  */
-public class XMLActionParser implements ParsingStrategy {
+public final class XMLActionParser implements ParsingStrategy {
     
     // Simple action tag with content
     private static final Pattern SIMPLE_ACTION_PATTERN = Pattern.compile(
@@ -54,387 +54,185 @@ public class XMLActionParser implements ParsingStrategy {
         Pattern.CASE_INSENSITIVE
     );
     
+    /** Confidence for an action read from child elements, each naming what it holds. */
+    private static final double STRUCTURED_CONFIDENCE = 0.8;
+
+    /** Confidence for an action read from a tag's attributes. */
+    private static final double ATTRIBUTED_CONFIDENCE = 0.7;
+
+    /** Confidence for an action inferred from a tag's plain text. */
+    private static final double SIMPLE_CONFIDENCE = 0.5;
+
     @Override
     public ParsedResponse parse(String response, ParsingContext context) {
         long startTime = System.currentTimeMillis();
-        
         if (response == null || response.trim().isEmpty()) {
-            return new ParsedResponse.Builder(ParsedResponse.ParseResult.EMPTY_RESPONSE, 
-                                            ParsedResponse.ParsingStrategy.XML_ACTION, response)
-                .addError("Empty or null response")
-                .setProcessingTime(System.currentTimeMillis() - startTime)
-                .build();
+            return ParsedResponse.emptyResponse(ParsedResponse.ParsingStrategy.XML_ACTION, response,
+                                                startTime);
         }
-        
-        List<ParsedAction> actions = new ArrayList<>();
-        
-        // Try structured XML first (highest confidence)
-        actions.addAll(parseStructuredXML(response, context));
-        
-        // Then try attributed actions
+        List<ParsedAction> actions = actionsIn(response, context);
         if (actions.isEmpty()) {
-            actions.addAll(parseAttributedActions(response, context));
-        }
-        
-        // Finally try simple actions
-        if (actions.isEmpty()) {
-            actions.addAll(parseSimpleActions(response, context));
-        }
-        
-        if (actions.isEmpty()) {
-            return new ParsedResponse.Builder(ParsedResponse.ParseResult.FORMAT_ERROR, 
+            return new ParsedResponse.Builder(ParsedResponse.ParseResult.FORMAT_ERROR,
                                             ParsedResponse.ParsingStrategy.XML_ACTION, response)
                 .addError("No valid XML action tags found")
                 .addError("Expected format: <action>command arg1 arg2</action> or <action command=\"cmd\">reasoning</action>")
                 .setProcessingTime(System.currentTimeMillis() - startTime)
                 .build();
         }
-        
-        // Calculate overall confidence
-        double overallConfidence = calculateOverallConfidence(actions);
-        
-        ParsedResponse.Builder responseBuilder = new ParsedResponse.Builder(
-            ParsedResponse.ParseResult.SUCCESS, 
-            ParsedResponse.ParsingStrategy.XML_ACTION, 
-            response
-        );
-        
-        for (ParsedAction action : actions) {
-            responseBuilder.addAction(action);
-        }
-        
-        return responseBuilder
-            .setConfidence(overallConfidence)
+        return new ParsedResponse.Builder(ParsedResponse.ParseResult.SUCCESS,
+                                          ParsedResponse.ParsingStrategy.XML_ACTION, response)
+            .addActions(actions)
+            .setConfidence(ActionValidation.averageConfidence(actions))
             .setProcessingTime(System.currentTimeMillis() - startTime)
             .build();
     }
-    
+
+    /** The actions of the most explicit tag form the reply uses: elements, then attributes, then text. */
+    private List<ParsedAction> actionsIn(String response, ParsingContext context) {
+        List<ParsedAction> actions = parseStructuredXML(response, context);
+        if (actions.isEmpty()) {
+            actions = parseAttributedActions(response, context);
+        }
+        if (actions.isEmpty()) {
+            actions = parseSimpleActions(response, context);
+        }
+        return actions;
+    }
+
     private List<ParsedAction> parseStructuredXML(String response, ParsingContext context) {
         List<ParsedAction> actions = new ArrayList<>();
-        
         Matcher structuredMatcher = STRUCTURED_ACTION_PATTERN.matcher(response);
         while (structuredMatcher.find()) {
             // The CHILDREN of <action>, not the whole match. extractXMLElements uses a
             // backreference, so given the wrapper it matches <action>...</action> itself first and
             // resumes past it -- finding exactly one element, named "action", and never the
-            // <command> that is required. The structured branch could therefore never succeed.
+            // <command> that is required.
             String actionContent = withoutActionWrapper(structuredMatcher.group());
             ParsedAction action = parseStructuredActionContent(actionContent, context);
             if (action != null) {
                 actions.add(action);
             }
         }
-        
         return actions;
     }
-    
+
     private ParsedAction parseStructuredActionContent(String actionContent, ParsingContext context) {
         Map<String, String> elements = extractXMLElements(actionContent);
-        
-        // Command is required
         String command = elements.get("command");
         if (command == null || command.trim().isEmpty()) {
             return null;
         }
         command = command.toLowerCase().trim();
-        
-        // Extract parameters from various element names
-        Map<String, Object> parameters = new HashMap<>();
-        String reasoning = "";
-        
-        for (Map.Entry<String, String> entry : elements.entrySet()) {
-            String elementName = entry.getKey().toLowerCase();
-            String elementValue = entry.getValue();
-            
-            switch (elementName) {
-                case "command":
-                    // Already handled
-                    break;
-                case "reasoning":
-                case "reason":
-                case "explanation":
-                    reasoning = elementValue;
-                    break;
-                case "file_path":
-                case "filepath":
-                case "path":
-                case "file":
-                    parameters.put("file_path", elementValue);
-                    break;
-                case "pattern":
-                case "search":
-                case "query":
-                    parameters.put("pattern", elementValue);
-                    break;
-                case "content":
-                case "text":
-                case "data":
-                    parameters.put("content", elementValue);
-                    break;
-                case "limit":
-                case "max":
-                case "count":
-                    parameters.put("limit", tryParseInteger(elementValue));
-                    break;
-                default:
-                    // Store unknown elements as parameters
-                    parameters.put(elementName, elementValue);
-                    break;
-            }
-        }
-        
-        // Validate the action
-        ParsedAction.ValidationResult validation = validateAction(command, parameters, context);
-        String validationMessage = getValidationMessage(validation, command);
-        
-        return new ParsedAction.Builder(command)
-            .setParameters(parameters)
-            .setReasoning(reasoning)
-            .setConfidence(0.8) // High confidence for structured XML
-            .setValidation(validation, validationMessage)
+        return validated(command, ActionTagElements.parametersIn(elements), context)
+            .setReasoning(ActionTagElements.reasoningIn(elements))
+            .setConfidence(STRUCTURED_CONFIDENCE)
             .addMetadata("parser", "xml_structured")
             .addMetadata("elements_found", elements.keySet().toString())
             .build();
     }
-    
+
     /** Strips a surrounding {@code <action>} … {@code </action>} so its children can be matched. */
     private static String withoutActionWrapper(String actionBlock) {
         Matcher wrapper = ACTION_WRAPPER_PATTERN.matcher(actionBlock);
         return wrapper.matches() ? wrapper.group(1) : actionBlock;
     }
 
-    private Map<String, String> extractXMLElements(String xmlContent) {
+    private static Map<String, String> extractXMLElements(String xmlContent) {
         Map<String, String> elements = new HashMap<>();
-        
         Matcher elementMatcher = XML_ELEMENT_PATTERN.matcher(xmlContent);
         while (elementMatcher.find()) {
-            String elementName = elementMatcher.group(1).toLowerCase();
-            String elementValue = elementMatcher.group(2).trim();
-            elements.put(elementName, elementValue);
+            elements.put(elementMatcher.group(1).toLowerCase(), elementMatcher.group(2).trim());
         }
-        
         return elements;
     }
-    
+
     private List<ParsedAction> parseAttributedActions(String response, ParsingContext context) {
         List<ParsedAction> actions = new ArrayList<>();
-        
         Matcher attributedMatcher = ATTRIBUTED_ACTION_PATTERN.matcher(response);
         while (attributedMatcher.find()) {
-            String attributes = attributedMatcher.group(1);
-            String content = attributedMatcher.group(2);
-            
-            ParsedAction action = parseAttributedAction(attributes, content, context);
+            ParsedAction action = parseAttributedAction(attributedMatcher.group(1),
+                                                        attributedMatcher.group(2), context);
             if (action != null) {
                 actions.add(action);
             }
         }
-        
         return actions;
     }
-    
+
+    /** An action whose command and parameters are attributes; the tag's text is the rationale. */
     private ParsedAction parseAttributedAction(String attributesStr, String content, ParsingContext context) {
         Map<String, String> attributes = extractAttributes(attributesStr);
-        
-        // Command should be in attributes
         String command = attributes.get("command");
         if (command == null || command.trim().isEmpty()) {
             return null;
         }
         command = command.toLowerCase().trim();
-        
-        // Build parameters from attributes
+
         Map<String, Object> parameters = new HashMap<>();
         for (Map.Entry<String, String> entry : attributes.entrySet()) {
-            String key = entry.getKey();
-            if (!key.equals("command")) {
-                parameters.put(key, entry.getValue());
+            if (!entry.getKey().equals("command")) {
+                parameters.put(entry.getKey(), entry.getValue());
             }
         }
-        
-        // Content is usually reasoning
-        String reasoning = content.trim();
-        
-        // Validate the action
-        ParsedAction.ValidationResult validation = validateAction(command, parameters, context);
-        String validationMessage = getValidationMessage(validation, command);
-        
-        return new ParsedAction.Builder(command)
-            .setParameters(parameters)
-            .setReasoning(reasoning)
-            .setConfidence(0.7) // Medium confidence for attributed XML
-            .setValidation(validation, validationMessage)
+        return validated(command, parameters, context)
+            .setReasoning(content.trim())
+            .setConfidence(ATTRIBUTED_CONFIDENCE)
             .addMetadata("parser", "xml_attributed")
             .addMetadata("attributes", attributes.toString())
             .build();
     }
-    
-    private Map<String, String> extractAttributes(String attributesStr) {
+
+    private static Map<String, String> extractAttributes(String attributesStr) {
         Map<String, String> attributes = new HashMap<>();
-        
         Matcher attributeMatcher = ATTRIBUTE_PATTERN.matcher(attributesStr);
         while (attributeMatcher.find()) {
-            String name = attributeMatcher.group(1).toLowerCase();
-            String value = attributeMatcher.group(2);
-            attributes.put(name, value);
+            attributes.put(attributeMatcher.group(1).toLowerCase(), attributeMatcher.group(2));
         }
-        
         return attributes;
     }
-    
+
     private List<ParsedAction> parseSimpleActions(String response, ParsingContext context) {
         List<ParsedAction> actions = new ArrayList<>();
-        
         Matcher simpleMatcher = SIMPLE_ACTION_PATTERN.matcher(response);
         while (simpleMatcher.find()) {
-            String actionContent = simpleMatcher.group(1).trim();
-            ParsedAction action = parseSimpleActionContent(actionContent, context);
+            ParsedAction action = parseSimpleActionContent(simpleMatcher.group(1).trim(), context);
             if (action != null) {
                 actions.add(action);
             }
         }
-        
         return actions;
     }
-    
+
+    /** An action inferred from a tag's text, which is kept whole as the rationale. */
     private ParsedAction parseSimpleActionContent(String actionContent, ParsingContext context) {
-        // Try to infer command and arguments from the content
-        String[] tokens = actionContent.split("\\s+");
-        if (tokens.length == 0) {
-            return null;
-        }
-        
-        String command = inferCommand(actionContent, context);
+        String command = ActionTagProse.commandIn(actionContent, context);
         if (command == null) {
             return null;
         }
-        
-        Map<String, Object> parameters = inferParameters(actionContent, command, context);
-        String reasoning = actionContent; // Use full content as reasoning
-        
-        // Validate the action
-        ParsedAction.ValidationResult validation = validateAction(command, parameters, context);
-        String validationMessage = getValidationMessage(validation, command);
-        
-        return new ParsedAction.Builder(command)
-            .setParameters(parameters)
-            .setReasoning(reasoning)
-            .setConfidence(0.5) // Lower confidence for simple inference
-            .setValidation(validation, validationMessage)
+        return validated(command, ActionTagProse.parametersIn(actionContent, command, context), context)
+            .setReasoning(actionContent)
+            .setConfidence(SIMPLE_CONFIDENCE)
             .addMetadata("parser", "xml_simple")
             .addMetadata("original_content", actionContent)
             .build();
     }
-    
-    private String inferCommand(String content, ParsingContext context) {
-        String lowerContent = content.toLowerCase();
-        
-        // Look for explicit command keywords
-        String[] commandKeywords = {"read", "write", "edit", "grep", "search", "bash", "execute", "analyze", "explain", "list", "ls"};
-        for (String keyword : commandKeywords) {
-            if (lowerContent.contains(keyword)) {
-                return keyword;
-            }
-        }
-        
-        // Infer from action verbs
-        if (lowerContent.contains("show") || lowerContent.contains("display") || lowerContent.contains("view")) {
-            return "read";
-        }
-        if (lowerContent.contains("create") || lowerContent.contains("save")) {
-            return "write";
-        }
-        if (lowerContent.contains("modify") || lowerContent.contains("change") || lowerContent.contains("update")) {
-            return "edit";
-        }
-        if (lowerContent.contains("find") || lowerContent.contains("look for")) {
-            return "grep";
-        }
-        if (lowerContent.contains("run") || lowerContent.contains("command")) {
-            return "bash";
-        }
-        
-        // Use context suggestion as fallback
-        return context.suggestCommand();
+
+    /**
+     * An action for the command and parameters, with its validation recorded. A tag is read more
+     * loosely than a block, so a missing path is something to infer rather than a defect.
+     */
+    private static ParsedAction.Builder validated(String command, Map<String, Object> parameters,
+                                                  ParsingContext context) {
+        ParsedAction.ValidationResult validation =
+                ActionValidation.ofInferredAction(command, parameters, context);
+        String message = validation == ParsedAction.ValidationResult.REQUIRES_INFERENCE
+                ? "Command '" + command + "' requires parameter inference"
+                : ActionValidation.messageFor(validation, command);
+        return new ParsedAction.Builder(command)
+            .setParameters(parameters)
+            .setValidation(validation, message);
     }
-    
-    private Map<String, Object> inferParameters(String content, String command, ParsingContext context) {
-        Map<String, Object> parameters = new HashMap<>();
-        
-        // A path named in the ACTION wins over one merely mentioned in the request. Reading only
-        // the request meant "<action>read src/Main.java</action>" dropped src/Main.java and read
-        // whichever file the user had happened to name earlier -- a different file, silently.
-        List<String> potentialPaths = ParsingContext.extractPotentialFilePaths(content);
-        if (potentialPaths.isEmpty()) {
-            potentialPaths = context.extractPotentialFilePaths();
-        }
-        if (!potentialPaths.isEmpty()) {
-            parameters.put("file_path", potentialPaths.get(0));
-        }
-        
-        // Try to extract quoted strings as patterns or content
-        Pattern quotedPattern = Pattern.compile("[\"']([^\"']+)[\"']");
-        Matcher quotedMatcher = quotedPattern.matcher(content);
-        List<String> quotedStrings = new ArrayList<>();
-        while (quotedMatcher.find()) {
-            quotedStrings.add(quotedMatcher.group(1));
-        }
-        
-        if (!quotedStrings.isEmpty()) {
-            if (command.equals("grep") || command.equals("search")) {
-                parameters.put("pattern", quotedStrings.get(0));
-            } else if (command.equals("write") && quotedStrings.size() > 1) {
-                parameters.put("content", quotedStrings.get(1));
-            }
-        }
-        
-        return parameters;
-    }
-    
-    private Object tryParseInteger(String value) {
-        try {
-            return Integer.parseInt(value);
-        } catch (NumberFormatException e) {
-            return value;
-        }
-    }
-    
-    private ParsedAction.ValidationResult validateAction(String command, Map<String, Object> parameters, 
-                                                       ParsingContext context) {
-        // Check if command is available
-        if (!context.getAvailableCommands().isEmpty() && !context.isCommandAvailable(command)) {
-            return ParsedAction.ValidationResult.INVALID_COMMAND;
-        }
-        
-        // Basic parameter validation
-        if (FilePathRule.requiresPath(command) && !FilePathRule.isSatisfiedBy(parameters)) {
-            return ParsedAction.ValidationResult.REQUIRES_INFERENCE;
-        }
-        
-        return ParsedAction.ValidationResult.VALID;
-    }
-    
-    private String getValidationMessage(ParsedAction.ValidationResult validation, String command) {
-        switch (validation) {
-            case INVALID_COMMAND:
-                return "Command '" + command + "' is not available";
-            case REQUIRES_INFERENCE:
-                return "Command '" + command + "' requires parameter inference";
-            default:
-                return null;
-        }
-    }
-    
-    private double calculateOverallConfidence(List<ParsedAction> actions) {
-        if (actions.isEmpty()) return 0.0;
-        
-        double total = 0.0;
-        for (ParsedAction action : actions) {
-            total += action.getConfidence();
-        }
-        return total / actions.size();
-    }
-    
+
     @Override
     public String getStrategyName() {
         return "XML Action Parser";

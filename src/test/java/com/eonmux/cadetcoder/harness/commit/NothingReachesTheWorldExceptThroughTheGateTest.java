@@ -10,6 +10,8 @@ import com.eonmux.cadetcoder.harness.env.StepOutcome;
 import com.eonmux.cadetcoder.harness.ledger.Ledger;
 import com.eonmux.cadetcoder.harness.ledger.Transition;
 import com.eonmux.cadetcoder.harness.model.WorldModel;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.testing.TestClock;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -113,7 +115,7 @@ public class NothingReachesTheWorldExceptThroughTheGateTest {
     public void setUp() throws IOException {
         world  = new Corridor();
         ledger = new Ledger(workspace.newFolder().toPath().resolve("ledger.jsonl"));
-        budget = new Budget(BudgetLimits.unlimited());
+        budget = new Budget(BudgetLimits.unlimited(), TestClock.standing(), ManualTicker.standing());
         gate   = new CommitGate(world, ledger, budget, CommitPolicy.standard());
     }
 
@@ -364,7 +366,7 @@ public class NothingReachesTheWorldExceptThroughTheGateTest {
         walk(1);
         WorldModel model = WorldModel.load(GUARDED);
 
-        CommitResult result = gate.commit(model, certificateFor(model), moves(3), true, null);
+        CommitResult result = gate.experiment(model, certificateFor(model), moves(3), null);
 
         assertThat(result.status()).isEqualTo(CommitStatus.COMPLETED);
         assertThat(result.executed()).isEqualTo(3);
@@ -518,7 +520,8 @@ public class NothingReachesTheWorldExceptThroughTheGateTest {
         walk(1);
         WorldModel model = WorldModel.load(COUNTER);
         Budget     tight = new Budget(new BudgetLimits(1, BudgetLimits.UNLIMITED,
-                                                       BudgetLimits.UNLIMITED, BudgetLimits.UNLIMITED));
+                                                       BudgetLimits.UNLIMITED, BudgetLimits.UNLIMITED),
+                                      TestClock.standing(), ManualTicker.standing());
 
         CommitResult result = new CommitGate(world, ledger, tight, CommitPolicy.standard())
                 .commit(model, certificateFor(model), moves(3));
@@ -544,7 +547,8 @@ public class NothingReachesTheWorldExceptThroughTheGateTest {
         WorldModel model = WorldModel.load(COUNTER);
         Budget     tight = new Budget(new BudgetLimits(1, BudgetLimits.UNLIMITED,
                                                        BudgetLimits.UNLIMITED,
-                                                       BudgetLimits.UNLIMITED));
+                                                       BudgetLimits.UNLIMITED),
+                                      TestClock.standing(), ManualTicker.standing());
 
         new CommitGate(world, ledger, tight, CommitPolicy.standard())
                 .commit(model, certificateFor(model), moves(3));
@@ -647,7 +651,7 @@ public class NothingReachesTheWorldExceptThroughTheGateTest {
         walk(1);
         WorldModel model = WorldModel.load(COUNTER);
 
-        CommitResult result = gate.commit(model, certificateFor(model), moves(2), false, "a note");
+        CommitResult result = gate.commit(model, certificateFor(model), moves(2), "a note");
 
         assertThat(Json.at(result.toValue(), "status")).isEqualTo("completed");
         assertThat(Json.at(result.toValue(), "executed")).isEqualTo(2);

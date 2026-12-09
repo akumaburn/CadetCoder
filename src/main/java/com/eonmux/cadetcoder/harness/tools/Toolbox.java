@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiFunction;
 
 /**
  * The one way a deliberation reaches anything: a tool name, some arguments, and a string back.
@@ -34,6 +35,32 @@ public final class Toolbox {
 
     /** What an answer starts with when the call was refused rather than run. */
     public static final String REFUSED = "refused: ";
+
+    /** What runs each tool the catalog offers. */
+    private static final Map<String, BiFunction<ToolSession, ToolArgs, String>> TOOLS =
+            Map.ofEntries(
+                    Map.entry(ToolName.OBSERVE, (session, args) -> LedgerTools.observe(session)),
+                    Map.entry(ToolName.LEDGER_TAIL, LedgerTools::tail),
+                    Map.entry(ToolName.LEDGER_GET, LedgerTools::get),
+                    Map.entry(ToolName.WRITE_MODEL, ModelTools::write),
+                    Map.entry(ToolName.CERTIFY, ModelTools::certify),
+                    Map.entry(ToolName.COVERAGE, ModelTools::coverage),
+                    Map.entry(ToolName.PLAN, PlanTools::plan),
+                    Map.entry(ToolName.SIMULATE, PlanTools::simulate),
+                    Map.entry(ToolName.DISCRIMINATE, PlanTools::discriminate),
+                    Map.entry(ToolName.FIT_PREDICATE, PlanTools::fit),
+                    Map.entry(ToolName.COMMIT, ActTools::commit),
+                    Map.entry(ToolName.RESET, ActTools::reset),
+                    Map.entry(ToolName.BELIEF_ADD, BeliefTools::add),
+                    Map.entry(ToolName.BELIEF_REFUTE, BeliefTools::refute),
+                    Map.entry(ToolName.BELIEF_QUESTION, BeliefTools::question),
+                    Map.entry(ToolName.BELIEF_RESOLVE, BeliefTools::resolve),
+                    Map.entry(ToolName.BELIEFS, (session, args) -> BeliefTools.all(session)),
+                    Map.entry(ToolName.NOTES_APPEND, NoteTools::append),
+                    Map.entry(ToolName.NOTES_READ, NoteTools::read),
+                    Map.entry(ToolName.MODELS, ModelTools::list),
+                    Map.entry(ToolName.MODEL_SOURCE, ModelTools::source),
+                    Map.entry(ToolName.BUDGET, (session, args) -> StatusBlock.budget(session)));
 
     private final ToolSession    session;
     private final List<ToolCall> log = new ArrayList<>();
@@ -116,45 +143,22 @@ public final class Toolbox {
     }
 
     private String run(String tool, ToolArgs args) {
-        return switch (tool) {
-            case ToolName.OBSERVE -> LedgerTools.observe(session);
-            case ToolName.LEDGER_TAIL -> LedgerTools.tail(session, args);
-            case ToolName.LEDGER_GET -> LedgerTools.get(session, args);
-            case ToolName.WRITE_MODEL -> ModelTools.write(session, args);
-            case ToolName.CERTIFY -> ModelTools.certify(session, args);
-            case ToolName.COVERAGE -> ModelTools.coverage(session, args);
-            case ToolName.PLAN -> PlanTools.plan(session, args);
-            case ToolName.SIMULATE -> PlanTools.simulate(session, args);
-            case ToolName.DISCRIMINATE -> PlanTools.discriminate(session, args);
-            case ToolName.FIT_PREDICATE -> PlanTools.fit(session, args);
-            case ToolName.COMMIT -> ActTools.commit(session, args);
-            case ToolName.RESET -> ActTools.reset(session, args);
-            case ToolName.BELIEF_ADD -> BeliefTools.add(session, args);
-            case ToolName.BELIEF_REFUTE -> BeliefTools.refute(session, args);
-            case ToolName.BELIEF_QUESTION -> BeliefTools.question(session, args);
-            case ToolName.BELIEF_RESOLVE -> BeliefTools.resolve(session, args);
-            case ToolName.BELIEFS -> BeliefTools.all(session);
-            case ToolName.NOTES_APPEND -> NoteTools.append(session, args);
-            case ToolName.NOTES_READ -> NoteTools.read(session, args);
-            case ToolName.MODELS -> ModelTools.list(session, args);
-            case ToolName.MODEL_SOURCE -> ModelTools.source(session, args);
-            case ToolName.BUDGET -> StatusBlock.budget(session);
-            default -> throw new IllegalStateException("the catalog offers " + tool
-                                                       + " and nothing here runs it");
-        };
+        BiFunction<ToolSession, ToolArgs, String> running = TOOLS.get(tool);
+        if (running == null) {
+            throw new IllegalStateException("the catalog offers " + tool
+                                            + " and nothing here runs it");
+        }
+        return running.apply(session, args);
     }
 
     private String refuse(String tool, Map<String, Object> arguments, String reason) {
-        return answer(tool, arguments, REFUSED + reason, true);
+        String said = REFUSED + reason;
+        log.add(new ToolCall(tool, arguments, said, true));
+        return said;
     }
 
     private String answer(String tool, Map<String, Object> arguments, String said) {
-        return answer(tool, arguments, said, false);
-    }
-
-    private String answer(String tool, Map<String, Object> arguments, String said,
-                          boolean refused) {
-        log.add(new ToolCall(tool, arguments, said, refused));
+        log.add(new ToolCall(tool, arguments, said, false));
         return said;
     }
 }

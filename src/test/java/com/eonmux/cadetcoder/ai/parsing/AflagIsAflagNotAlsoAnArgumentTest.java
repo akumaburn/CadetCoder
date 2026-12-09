@@ -1,6 +1,5 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
-import com.eonmux.cadetcoder.commands.ChatCommand;
 
 import org.junit.jupiter.api.Test;
 
@@ -24,9 +23,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 class AflagIsAflagNotAlsoAnArgumentTest {
 
     private static List<String> argv(Map<String, Object> parameters) throws Exception {
-        ChatCommand.AIAction dispatched =
+        AIAction dispatched =
                 ActionArguments.legacyActionOf(new ParsedAction("context", parameters, "because"));
-        Field field = ChatCommand.AIAction.class.getDeclaredField("arguments");
+        Field field = AIAction.class.getDeclaredField("arguments");
         field.setAccessible(true);
         return Arrays.asList((String[]) field.get(dispatched));
     }

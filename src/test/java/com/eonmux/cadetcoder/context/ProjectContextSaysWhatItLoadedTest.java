@@ -36,16 +36,12 @@ public class ProjectContextSaysWhatItLoadedTest {
     public void setUp() {
         outputCapture      = new TestOutputCapture();
         originalWorkingDir = System.getProperty("user.dir");
-        // Other suites reach this singleton and leave it loaded from the real project directory;
-        // without this, what is asserted below is whatever they happened to load first.
-        ProjectContextTest.ProjectContextTestHelper.resetInstance();
     }
 
     @After
     public void tearDown() {
         outputCapture.restore();
         System.setProperty("user.dir", originalWorkingDir);
-        ProjectContextTest.ProjectContextTestHelper.resetInstance();
     }
 
     /**
@@ -77,7 +73,7 @@ public class ProjectContextSaysWhatItLoadedTest {
         Path parent = parentOfWorkingDirectory();
         makeUnreadable(parent.resolve("CADET.md"));
 
-        ProjectContext context = ProjectContext.getInstance();
+        ProjectContext context = new ProjectContext();
 
         assertThat(context.hasProjectContext()).isFalse();
         assertThat(outputCapture.getAllOutput())
@@ -90,7 +86,7 @@ public class ProjectContextSaysWhatItLoadedTest {
         Path parent = parentOfWorkingDirectory();
         Files.writeString(parent.resolve("CADET.md"), "# Parent context");
 
-        ProjectContext.getInstance();
+        new ProjectContext();
 
         assertThat(outputCapture.getAllOutput())
                 .as("'from parent directory' names one of three directories it could have been")
@@ -102,7 +98,7 @@ public class ProjectContextSaysWhatItLoadedTest {
         Path parent = parentOfWorkingDirectory();
         Files.writeString(parent.resolve("CADET.md"), "# Parent context");
 
-        ProjectContext context = ProjectContext.getInstance();
+        ProjectContext context = new ProjectContext();
 
         assertThat(context.getContextFiles()).hasSize(1);
         Path listed = Path.of(System.getProperty("user.dir")).resolve(context.getContextFiles().get(0));
@@ -118,7 +114,7 @@ public class ProjectContextSaysWhatItLoadedTest {
         Files.writeString(parent.resolve("src/Main.java"), "public class Main {}");
         Files.writeString(parent.resolve("CADET.md"), "# Parent context\n@include src/Main.java\n");
 
-        ProjectContext context = ProjectContext.getInstance();
+        ProjectContext context = new ProjectContext();
 
         assertThat(context.getContextFiles())
                 .as("the directive belongs to the file that declares it, not to the shell's cwd")
@@ -133,7 +129,7 @@ public class ProjectContextSaysWhatItLoadedTest {
         Files.writeString(workingDir.toPath().resolve("CADET.md"),
                 "# Context\n@include docs/design.md\n");
 
-        ProjectContext.getInstance();
+        new ProjectContext();
 
         assertThat(outputCapture.getAllOutput())
                 .as("a declared include that resolves to nothing is a mistake worth saying out loud")

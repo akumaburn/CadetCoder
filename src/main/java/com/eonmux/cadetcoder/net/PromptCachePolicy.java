@@ -1,10 +1,9 @@
 package com.eonmux.cadetcoder.net;
 
 import com.eonmux.cadetcoder.logging.CadetLogger;
+import com.eonmux.cadetcoder.util.BoundedCache;
 
 import java.util.Locale;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Decides whether a request should carry prompt-cache breakpoints, and remembers when a provider has
@@ -33,7 +32,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * </ul>
  *
  * <p>Where a system prompt opens with the opening every loop shares, a marker goes at the opening's
- * end; see {@code com.eonmux.cadetcoder.ai.SharedOpening}. The explicit providers also keep their
+ * end; see {@code SharedOpening}. The explicit providers also keep their
  * marker at the end of the system prompt, and OpenAI marks the latest message itself.</p>
  *
  * <h2>Why this is defensive</h2>
@@ -56,6 +55,17 @@ import java.util.concurrent.ConcurrentHashMap;
  * run. The pair is what was refused, so the pair is what is remembered.</p>
  *
  * <p>Everything can also be turned off up front with {@code -Dcadet.cache.breakpoints=false}.</p>
+ *
+ * <h2>Who owns the latch, and what it costs</h2>
+ *
+ * <p>The program builds one for a run and hands it, in the {@link WireKnowledge}, to every wire it
+ * builds, so a refusal one backend met is known to the next backend built for the same model. A
+ * latched pair is never unlatched: whether a model takes the marker does not change while the
+ * process runs. One entry is kept per pair that refused, and no more than {@link #MOST_LATCHED}:
+ * past that the pair least recently asked about is forgotten, and costs one more refused request
+ * if it is asked again.</p>
+ *
+ * <p>Thread-safe: the latch is a synchronized bounded set.</p>
  */
 public final class PromptCachePolicy {
 
@@ -73,8 +83,13 @@ public final class PromptCachePolicy {
      */
     static final int MIN_CACHEABLE_CHARS = 4096;
 
-    /** Provider and model pairs whose breakpoints were rejected and must not be sent again. */
-    private static final Set<String> DISABLED = ConcurrentHashMap.newKeySet();
+    /**
+     * The most provider and model pairs remembered as refusing breakpoints.
+     *
+     * <p>A refusal is latched only for a model a request actually went to, and a run sends its
+     * requests to a handful of models; this bounds the memory all the same.</p>
+     */
+    static final int MOST_LATCHED = 64;
 
     /** Substrings that identify a rejection caused by the cache markers rather than by the prompt. */
     private static final String[] REJECTION_MARKERS = {
@@ -84,8 +99,8 @@ public final class PromptCachePolicy {
 
     private static final CadetLogger LOG = CadetLogger.getLogger(PromptCachePolicy.class);
 
-    private PromptCachePolicy() {
-    }
+    /** Provider and model pairs whose breakpoints were rejected and must not be sent again. */
+    private final BoundedCache<String, Boolean> disabled = new BoundedCache<>(MOST_LATCHED);
 
     /**
      * Whether this request should carry breakpoints.
@@ -95,7 +110,7 @@ public final class PromptCachePolicy {
      * @param promptChars the total prompt size in characters
      * @return {@code true} when markers should be emitted
      */
-    public static boolean shouldMark(String providerId, String modelId, int promptChars) {
+    public boolean shouldMark(String providerId, String modelId, int promptChars) {
         if (!Boolean.parseBoolean(System.getProperty(ENABLED_PROPERTY, "true"))) {
             return false;
         }
@@ -103,6 +118,18 @@ public final class PromptCachePolicy {
             return false;
         }
         return promptChars >= MIN_CACHEABLE_CHARS;
+    }
+
+    /**
+     * The size {@link #shouldMark} judges a prompt by.
+     *
+     * @param promptData the prompt
+     * @return the characters in its system and user prompts together
+     */
+    static int promptChars(com.eonmux.cadetcoder.ai.request.PromptData promptData) {
+        String system = promptData.getSystemPrompt();
+        String user   = promptData.getUserPrompt();
+        return (system == null ? 0 : system.length()) + (user == null ? 0 : user.length());
     }
 
     /**
@@ -134,11 +161,11 @@ public final class PromptCachePolicy {
      * @param providerId the provider that rejected the markers
      * @param modelId    the model the rejected request named
      */
-    public static void disableFor(String providerId, String modelId) {
+    public void disableFor(String providerId, String modelId) {
         if (providerId == null) {
             return;
         }
-        if (DISABLED.add(latchKey(providerId, modelId))) {
+        if (disabled.add(latchKey(providerId, modelId), Boolean.TRUE)) {
             LOG.warn("Prompt-cache breakpoints are not supported by provider '" + providerId
                     + "' for model '" + modelId + "'; continuing without them for that model.");
         }
@@ -149,8 +176,8 @@ public final class PromptCachePolicy {
      * @param modelId    the model
      * @return {@code true} when breakpoints have been latched off for that pair
      */
-    public static boolean isDisabledFor(String providerId, String modelId) {
-        return providerId != null && DISABLED.contains(latchKey(providerId, modelId));
+    public boolean isDisabledFor(String providerId, String modelId) {
+        return providerId != null && disabled.contains(latchKey(providerId, modelId));
     }
 
     /**
@@ -165,10 +192,5 @@ public final class PromptCachePolicy {
      */
     private static String latchKey(String providerId, String modelId) {
         return (providerId + "/" + modelId).toLowerCase(Locale.ROOT);
-    }
-
-    /** Clears the latch. Intended for tests. */
-    static void resetForTesting() {
-        DISABLED.clear();
     }
 }

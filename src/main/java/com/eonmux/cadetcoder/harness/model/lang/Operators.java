@@ -29,7 +29,10 @@ final class Operators {
         };
     }
 
-    static Object binary(String operator, Object left, Object right, int line, int column) {
+    static Object binary(Expr.Binary expression, Object left, Object right) {
+        String operator = expression.operator();
+        int    line     = expression.line();
+        int    column   = expression.column();
         if (operator.equals("==")) {
             return Json.equal(left, right);
         }
@@ -42,19 +45,20 @@ final class Operators {
         if (left instanceof String x && right instanceof String y) {
             return compare(operator, x.compareTo(y), line, column);
         }
-        return arithmetic(operator, Values.number(left, "'" + operator + "'", line, column),
-                          Values.number(right, "'" + operator + "'", line, column), line, column);
+        return arithmetic(expression, Values.number(left, "'" + operator + "'", line, column),
+                          Values.number(right, "'" + operator + "'", line, column));
     }
 
-    private static Object arithmetic(String operator, double left, double right,
-                                     int line, int column) {
-        return switch (operator) {
+    private static Object arithmetic(Expr.Binary expression, double left, double right) {
+        int line   = expression.line();
+        int column = expression.column();
+        return switch (expression.operator()) {
             case "+" -> left + right;
             case "-" -> left - right;
             case "*" -> left * right;
             case "/" -> divide(left, right, line, column);
             case "%" -> remainder(left, right, line, column);
-            default  -> compare(operator, Double.compare(left, right), line, column);
+            default  -> compare(expression.operator(), Double.compare(left, right), line, column);
         };
     }
 
@@ -120,9 +124,21 @@ final class Operators {
      * <p>Observations arrive frozen, so an attempt to edit one arrives here as an
      * {@link UnsupportedOperationException} and is reported as what it is. Hiding it behind a copy
      * would let a model quietly rewrite the world's own record of what happened.</p>
+     *
+     * <p>The unchecked casts are sound: a value of the language holds anything, so every list it
+     * builds is a {@code List<Object>} and every object a {@code Map<String, Object>}, but the
+     * value arrives as an {@code Object} and an erased type cannot be tested for more than
+     * {@code List<?>}.</p>
+     *
+     * @param target  the list or object written into
+     * @param key     the index or field written to
+     * @param value   what is written
+     * @param written the assignment's target as the model wrote it, for where it was
      */
     @SuppressWarnings ("unchecked")
-    static void put(Object target, Object key, Object value, int line, int column) {
+    static void put(Object target, Object key, Object value, Expr written) {
+        int line   = written.line();
+        int column = written.column();
         try {
             if (target instanceof List<?> list) {
                 int at = Values.index(key, "an index", line, column);
@@ -139,7 +155,7 @@ final class Operators {
             }
         } catch (UnsupportedOperationException e) {
             throw new ModelRuntimeException("this value cannot be changed; copy() it first",
-                                            line, column);
+                                            line, column, e);
         }
         throw new ModelRuntimeException(Values.describe(target) + " has nothing to assign to",
                                         line, column);

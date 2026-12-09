@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.ai;
 
-import com.eonmux.cadetcoder.session.SessionManager;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.Mockito;
@@ -31,17 +32,14 @@ import static org.mockito.Mockito.when;
  */
 public class AJudgesVerdictIsNotConversationTest {
 
+    private TestServices services;
+
     @Before
-    public void startFromAnEmptyConversation() throws Exception {
-        // The conversation is session state one JVM wide, and other tests in this fork record
-        // turns of their own -- and a reset singleton reads back the session file the last run
-        // wrote. Reset the singleton AND the file, so what is asserted here is the delta of each
-        // call from a conversation that has recorded nothing.
-        java.lang.reflect.Field instance = SessionManager.class.getDeclaredField("instance");
-        instance.setAccessible(true);
-        instance.set(null, null);
-        java.nio.file.Files.deleteIfExists(java.nio.file.Path.of(
-                System.getProperty("user.home"), ".cadet", "session.json"));
+    public void startFromAnEmptyConversation() {
+        // New services keep their session under a base directory of their own and hand it to the
+        // completions, so what is asserted here is the delta of each call from a conversation that
+        // has recorded nothing.
+        services = TestServices.create();
     }
 
     private static AIClient clientThatAnswers(String reply) throws Exception {
@@ -52,15 +50,15 @@ public class AJudgesVerdictIsNotConversationTest {
         return client;
     }
 
-    private static List<String> history() {
-        return SessionManager.getInstance().getConversationHistory();
+    private List<String> history() {
+        return services.session().getConversationHistory();
     }
 
     @Test
     public void aJudgesReplyIsAnsweredButNotRecorded() throws Exception {
         AIClient judge = clientThatAnswers("ALLOW: Read-only git command that lists history.");
 
-        String reply = AIManager.getInstance().completeUnrecorded(
+        String reply = services.completions().completeUnrecorded(
                 judge, new PromptData("be the safety gate", "git log --oneline"));
 
         assertThat(reply).isEqualTo("ALLOW: Read-only git command that lists history.");
@@ -71,7 +69,7 @@ public class AJudgesVerdictIsNotConversationTest {
     public void theOrdinaryPathStillRecordsTheConversationModel() throws Exception {
         AIClient model = clientThatAnswers("The model's actual answer.");
 
-        AIManager.getInstance().completeMeasured(model, new PromptData("s", "u"));
+        services.completions().completeMeasured(model, new PromptData("s", "u"));
 
         assertThat(history()).containsExactly("AI: The model's actual answer.");
     }
@@ -83,7 +81,7 @@ public class AJudgesVerdictIsNotConversationTest {
 
         Thread judgeThread = new Thread(() -> {
             try {
-                AIManager.getInstance().completeUnrecorded(
+                services.completions().completeUnrecorded(
                         judge, new PromptData("be the safety gate", "git status"));
             } catch (RuntimeException failedOnItsOwnThread) {
                 // The judge's failure is the judge's; what this test watches is the recording.
@@ -92,7 +90,7 @@ public class AJudgesVerdictIsNotConversationTest {
         judgeThread.start();
         judgeThread.join();
 
-        AIManager.getInstance().completeMeasured(model, new PromptData("s", "u"));
+        services.completions().completeMeasured(model, new PromptData("s", "u"));
 
         assertThat(history())
                 .as("a judge on its own thread silences only itself")

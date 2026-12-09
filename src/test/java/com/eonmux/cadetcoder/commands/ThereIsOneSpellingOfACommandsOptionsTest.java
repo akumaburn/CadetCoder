@@ -1,12 +1,10 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
-import org.mockito.MockedStatic;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -18,9 +16,6 @@ import java.util.List;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * A command's options are described in one place, and every route to them shows that description.
@@ -93,13 +88,7 @@ public class ThereIsOneSpellingOfACommandsOptionsTest {
     }
 
     private String runLs(String... args) {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            ConfigManager manager = mock(ConfigManager.class);
-            when(manager.getConfig()).thenReturn(new Configuration());
-            configMock.when(ConfigManager::getInstance).thenReturn(manager);
-
-            new LSCommand().execute(args);
-            return outputCapture.getAllOutput();
-        }
+        TestServices.create().command(LSCommand.class).execute(args);
+        return outputCapture.getAllOutput();
     }
 }

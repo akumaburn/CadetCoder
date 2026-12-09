@@ -36,14 +36,14 @@ import java.util.TreeSet;
  * @param resets          how many episode starts were re-grounded rather than predicted
  * @param reports         what went wrong, capped so a certificate stays readable
  * @param coverage        which of the model's rules the replay exercised
- * @param strictGrounding whether drift was fatal for this run
+ * @param grounding       whether drift was fatal for this run
  * @param elapsedMillis   how long the replay took
  * @param finalState      the rolled state at the ledger head, which planning starts from
  */
 public record Certificate(String modelDigest, String ledgerHead, int ledgerLength,
                           int checked, int ok, int mismatched, int drifted, int resets,
                           List<TransitionReport> reports, Coverage coverage,
-                          boolean strictGrounding, long elapsedMillis, Object finalState) {
+                          Grounding grounding, long elapsedMillis, Object finalState) {
 
     /** How much of the ledger head a summary shows. */
     private static final int HEAD_SHOWN = 8;
@@ -54,7 +54,7 @@ public record Certificate(String modelDigest, String ledgerHead, int ledgerLengt
 
     /** Whether the model survived the whole ledger. */
     public boolean green() {
-        return mismatched == 0 && (!strictGrounding || drifted == 0);
+        return mismatched == 0 && (grounding == Grounding.LENIENT || drifted == 0);
     }
 
     /**
@@ -79,20 +79,18 @@ public record Certificate(String modelDigest, String ledgerHead, int ledgerLengt
      * because it is refused in exactly the case where it would be wrong: a step that did not hold
      * ends the commit, and the certificate is left where it was, no longer covering the head.</p>
      *
-     * @param head       the ledger's new head
-     * @param length     how many transitions it now holds
-     * @param steps      how many of them were checked live and held
-     * @param armsHit    the rules those steps exercised
-     * @param finalState the rolled state at the new head
+     * @param head   the ledger's new head
+     * @param length how many transitions it now holds
+     * @param held   the steps at the end of it that were checked live and held
      * @return the advanced certificate
      */
-    public Certificate extended(String head, int length, int steps, Set<String> armsHit,
-                                Object finalState) {
+    public Certificate extended(String head, int length, HeldSteps held) {
         Set<String> hit = new TreeSet<>(coverage.hit());
-        hit.addAll(armsHit);
-        return new Certificate(modelDigest, head, length, checked + steps, ok + steps, mismatched,
-                               drifted, resets, reports, new Coverage(coverage.arms(), hit),
-                               strictGrounding, elapsedMillis, finalState);
+        hit.addAll(held.armsHit());
+        return new Certificate(modelDigest, head, length, checked + held.count(),
+                               ok + held.count(), mismatched, drifted, resets, reports,
+                               new Coverage(coverage.arms(), hit), grounding, elapsedMillis,
+                               held.finalState());
     }
 
     /** The certificate as it is stored and read back. */
@@ -107,7 +105,7 @@ public record Certificate(String modelDigest, String ledgerHead, int ledgerLengt
         value.put("mismatched", mismatched);
         value.put("drifted", drifted);
         value.put("resets", resets);
-        value.put("strict_grounding", strictGrounding);
+        value.put("strict_grounding", grounding == Grounding.STRICT);
         value.put("elapsed_ms", elapsedMillis);
         value.put("reports", reported());
         value.put("coverage", coverageValue());

@@ -8,13 +8,12 @@ import java.util.Objects;
  *
  * <h2>Why a search result is not a string</h2>
  *
- * <p>A match used to be handed back as {@code "File: " + name + "\n" + the whole file}. Everything
- * downstream then had to take that shape apart again, and each place took it apart differently:
- * {@code search} printed the first thousand characters of it, which for source is the licence
- * header and the import block; {@code edit} recovered a target file by counting six characters in
- * past {@code "File: "}, which yields a bare name and not a path, so two files of that name are one
- * file to it. Nothing recovered which lines had actually matched, because by then that had been
- * thrown away -- the one thing a search is for.</p>
+ * <p>A match handed back as {@code "File: " + name + "\n" + the whole file} would have to be taken
+ * apart again by everything downstream, and each place would take it apart differently: printing
+ * its first thousand characters shows, for source, the licence header and the import block;
+ * recovering a target file by counting past {@code "File: "} yields a bare name and not a path, so
+ * two files of that name become one. Nothing could recover which lines actually matched, because
+ * by then that would be thrown away -- the one thing a search is for.</p>
  *
  * <p>So the match carries what was found rather than a rendering of it: where the file is, how
  * strongly it matched, and the lines that matched with the numbers an editor would show. Each

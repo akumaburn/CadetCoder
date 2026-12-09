@@ -1,8 +1,11 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.agents.WorkerRegistry;
+import com.eonmux.cadetcoder.jobs.JobRegistry;
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.ui.Glyphs;
 import com.eonmux.cadetcoder.ui.TextSelectionModel;
-import com.eonmux.cadetcoder.ui.TuiThemeManager;
+import com.eonmux.cadetcoder.ui.TuiThemes;
 
 import dev.tamboui.buffer.Buffer;
 import dev.tamboui.layout.Rect;
@@ -43,9 +46,11 @@ public class TheConsoleDrawsWhatTheTranscriptSaysTest {
     private static final int NO_SUCH_WORKER = 99_999;
 
     private final ShellTranscript      transcript = new ShellTranscript(50, 500);
-    private final ShellConsoleView     console    = new ShellConsoleView();
+    private final ShellConsoleView     console    =
+            new ShellConsoleView(new BackgroundPanes(new WorkerRegistry(), new JobRegistry(ManualTicker.standing())));
     private final ShellConsoleRenderer renderer   =
             new ShellConsoleRenderer(transcript, console, Glyphs.ASCII);
+    private final ShellHeadings        headings   = new ShellHeadings(Glyphs.ASCII);
 
     private static final ShellConsoleRenderer.View LIVE =
             new ShellConsoleRenderer.View(TextSelectionModel.EMPTY, false, 0, "");
@@ -54,7 +59,7 @@ public class TheConsoleDrawsWhatTheTranscriptSaysTest {
     private String draw(ShellConsoleRenderer.View view) {
         Buffer buffer = Buffer.empty(new Rect(0, 0, WIDTH, HEIGHT));
         Frame  frame  = Frame.forTesting(buffer);
-        renderer.render(frame, frame.area(), TuiThemeManager.getCurrentTheme(), view);
+        renderer.render(frame, frame.area(), TuiThemes.getTheme(TuiThemes.DEFAULT_THEME), view);
         return text(buffer);
     }
 
@@ -71,7 +76,8 @@ public class TheConsoleDrawsWhatTheTranscriptSaysTest {
 
     /** Focuses a result the way a click does: against the map the last frame published. */
     private void focusSegment(int id) {
-        console.publish(List.of("one line"), new int[] {id}, 0, 0, WIDTH, HEIGHT, 0);
+        console.publish(new ShellHitMap(List.of("one line"), new int[] {id}, 0, 0, WIDTH, HEIGHT,
+                                        0));
         console.focusSegmentAt(0, 0);
     }
 
@@ -172,24 +178,24 @@ public class TheConsoleDrawsWhatTheTranscriptSaysTest {
     public void theThreeEndingsAreMarkedDifferentlyFromEachOther() {
         // A tick, a cross and a spinner phase: the mark is the only part of a result heading that
         // says how it went, so two of them being the same character would lose that entirely.
-        assertThat(renderer.statusMark(ShellTranscript.Status.OK, 0))
-                .isNotEqualTo(renderer.statusMark(ShellTranscript.Status.ERROR, 0));
-        assertThat(renderer.statusMark(ShellTranscript.Status.OK, 0))
-                .isNotEqualTo(renderer.statusMark(ShellTranscript.Status.RUNNING, 0));
-        assertThat(renderer.statusMark(ShellTranscript.Status.ERROR, 0))
-                .isNotEqualTo(renderer.statusMark(ShellTranscript.Status.RUNNING, 0));
+        assertThat(headings.statusMark(ShellTranscript.Status.OK, 0))
+                .isNotEqualTo(headings.statusMark(ShellTranscript.Status.ERROR, 0));
+        assertThat(headings.statusMark(ShellTranscript.Status.OK, 0))
+                .isNotEqualTo(headings.statusMark(ShellTranscript.Status.RUNNING, 0));
+        assertThat(headings.statusMark(ShellTranscript.Status.ERROR, 0))
+                .isNotEqualTo(headings.statusMark(ShellTranscript.Status.RUNNING, 0));
     }
 
     @Test
     public void aResultWithNoStatusIsNotMarkedAtAll() {
-        assertThat(renderer.statusMark(null, 0)).isEmpty();
-        assertThat(renderer.statusMark(ShellTranscript.Status.NONE, 0)).isEmpty();
+        assertThat(headings.statusMark(null, 0)).isEmpty();
+        assertThat(headings.statusMark(ShellTranscript.Status.NONE, 0)).isEmpty();
     }
 
     @Test
     public void aRunningResultAnimates() {
-        assertThat(renderer.statusMark(ShellTranscript.Status.RUNNING, 0))
-                .isNotEqualTo(renderer.statusMark(ShellTranscript.Status.RUNNING, 1));
+        assertThat(headings.statusMark(ShellTranscript.Status.RUNNING, 0))
+                .isNotEqualTo(headings.statusMark(ShellTranscript.Status.RUNNING, 1));
     }
 
     @Test
@@ -197,14 +203,27 @@ public class TheConsoleDrawsWhatTheTranscriptSaysTest {
         transcript.beginSegment(ShellTranscript.Kind.COMMAND, "ls src");
         transcript.appendLine("Main.java");
 
-        Buffer buffer = Buffer.empty(new Rect(0, 0, WIDTH, HEIGHT));
-        Frame  frame  = Frame.forTesting(buffer);
-
         // A terminal mid-resize hands out degenerate rectangles; every one of them still has to
-        // return rather than index off the end of a row.
-        renderer.render(frame, new Rect(0, 0, 0, 0), TuiThemeManager.getCurrentTheme(), LIVE);
-        renderer.render(frame, new Rect(0, 0, WIDTH, 1), TuiThemeManager.getCurrentTheme(), LIVE);
-        renderer.render(frame, new Rect(0, 0, 1, HEIGHT), TuiThemeManager.getCurrentTheme(), LIVE);
+        // return rather than index off the end of a row, and draw nowhere it was not given.
+        for (Rect area : new Rect[] {new Rect(0, 0, 0, 0), new Rect(0, 0, WIDTH, 1), new Rect(0, 0, 1, HEIGHT)}) {
+            Buffer buffer = Buffer.empty(new Rect(0, 0, WIDTH, HEIGHT));
+            renderer.render(Frame.forTesting(buffer), area, TuiThemes.getTheme(TuiThemes.DEFAULT_THEME), LIVE);
+
+            assertThat(drawnOutside(buffer, area)).as("drawn outside %s", area).isBlank();
+        }
+    }
+
+    /** @return every symbol drawn outside {@code area}, which a region must leave alone */
+    private static String drawnOutside(Buffer buffer, Rect area) {
+        StringBuilder out = new StringBuilder();
+        for (int y = 0; y < buffer.height(); y++) {
+            for (int x = 0; x < buffer.width(); x++) {
+                if (!area.contains(x, y)) {
+                    out.append(buffer.get(x, y).symbol());
+                }
+            }
+        }
+        return out.toString();
     }
 
     @Test
@@ -252,15 +271,15 @@ public class TheConsoleDrawsWhatTheTranscriptSaysTest {
 
     @Test
     public void aHeadingWithNothingToSayInTheCornerIsJustTheHeading() {
-        assertThat(ShellConsoleRenderer.headingRow(" Console ", "", 20).stripTrailing())
+        assertThat(ShellHeadings.headingRow(" Console ", "", 20).stripTrailing())
                 .isEqualTo(" Console");
-        assertThat(ShellConsoleRenderer.headingRow(" Console ", null, 20).stripTrailing())
+        assertThat(ShellHeadings.headingRow(" Console ", null, 20).stripTrailing())
                 .isEqualTo(" Console");
     }
 
     @Test
     public void theCornerIsPushedToTheRightEdgeAndTheTitleKeepsTheLeft() {
-        String row = ShellConsoleRenderer.headingRow(" Console ", "* live", 20);
+        String row = ShellHeadings.headingRow(" Console ", "* live", 20);
 
         assertThat(row).hasSize(20);
         assertThat(row).startsWith(" Console ");
@@ -269,7 +288,7 @@ public class TheConsoleDrawsWhatTheTranscriptSaysTest {
 
     @Test
     public void aRowTooNarrowForBothKeepsWhatFitsRatherThanOverflowing() {
-        String row = ShellConsoleRenderer.headingRow(" Console ", "* live", 8);
+        String row = ShellHeadings.headingRow(" Console ", "* live", 8);
 
         assertThat(row).hasSize(8);
     }

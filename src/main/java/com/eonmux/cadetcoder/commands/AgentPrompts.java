@@ -1,16 +1,16 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.OutputFormatter;
 import com.eonmux.cadetcoder.ai.UberMode;
 import com.eonmux.cadetcoder.context.ContextEngine;
 import com.eonmux.cadetcoder.git.RepositoryContext;
+import com.eonmux.cadetcoder.jobs.BackgroundNotices;
+import com.eonmux.cadetcoder.prompts.PromptTemplateEngine;
 import com.eonmux.cadetcoder.prompts.TemplatePromptBuilder;
-import com.eonmux.cadetcoder.jobs.JobNotice;
-import com.eonmux.cadetcoder.timers.TimerNotice;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
 
+import java.io.IOException;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Consumer;
 
 /**
  * What the agent is told, each step.
@@ -22,11 +22,24 @@ import java.util.function.Consumer;
  * the template engine cannot render it for any reason, an agent with no system prompt at all would
  * propose replies nothing can read; the inline prompt is the smallest
  * thing that still states the format, so a template failure costs quality rather than the run.</p>
+ *
+ * <p>Thread-safe: it holds no state.</p>
  */
 final class AgentPrompts {
 
     /** What stands in place of an output left out to fit the model's context window. */
     static final String LEFT_OUT = "[left out to fit the model's context window]";
+
+    /**
+     * What a step's user prompt is told besides the run itself.
+     *
+     * @param project    where relevant snippets are searched for
+     * @param repository where the work stands in the project's repository
+     * @param notices    the timers that came due and the jobs that ended or still run
+     */
+    record Surroundings(ContextEngine project, RepositoryContext repository,
+                        BackgroundNotices notices) {
+    }
 
     private AgentPrompts() {}
 
@@ -35,29 +48,27 @@ final class AgentPrompts {
      *
      * @param state          the run so far
      * @param timeoutSeconds this run's wall-clock budget, or {@link AgentOptions#UNLIMITED}
-     * @param warn           where to report a template that could not be rendered
+     * @param settings       the settings the run is held to, which say whether it is driven to the
+     *                       end and how many workers run at once
      * @return the prompt
      */
-    static String system(AgentState state, int timeoutSeconds, Consumer<String> warn) {
-        try {
-            String rendered = TemplatePromptBuilder.agent()
-                    .with("task_description", state != null ? state.getTask() : "(see user request)")
-                    .with("step_limit", AgentCommand.describeStepBudget(
-                            state != null ? state.maxSteps : AgentOptions.UNLIMITED))
-                    .with("timeout_minutes", timeoutSeconds > AgentOptions.UNLIMITED
-                            ? String.valueOf(Math.max(1, timeoutSeconds / 60))
-                            : "no limit")
-                    .with("available_commands", CommandCatalog.LISTED_ABOVE)
-                    .build();
-            if (rendered != null && !rendered.isBlank()) {
-                return UberMode.applyTo(opening() + "\n\n" + rendered);
-            }
-        } catch (Exception e) {
-            warn.accept("Falling back to inline agent prompt: " + e.getMessage());
+    static String system(AgentState state, int timeoutSeconds, HarnessSettings settings) {
+        PromptTemplateEngine prompts = settings.conversation().model().prompts();
+        String rendered = TemplatePromptBuilder.agent(prompts)
+                .with("task_description", state != null ? state.getTask() : "(see user request)")
+                .with("step_limit", AgentCommand.describeStepBudget(
+                        state != null ? state.maxSteps() : AgentOptions.UNLIMITED))
+                .with("timeout_minutes", timeoutSeconds > AgentOptions.UNLIMITED
+                        ? String.valueOf(Math.max(1, timeoutSeconds / 60))
+                        : "no limit")
+                .with("available_commands", CommandCatalog.LISTED_ABOVE)
+                .build();
+        if (rendered != null && !rendered.isBlank()) {
+            return UberMode.applyTo(opening(settings) + "\n\n" + rendered, settings.ai(), prompts);
         }
-        // The fallback is held to the same contract: a template that would not render is a reason to
+        // The fallback is held to the same contract: a template that renders blank is a reason to
         // say less about how to act, not a reason to stop finishing what was asked for.
-        return UberMode.applyTo(fallbackSystem());
+        return UberMode.applyTo(fallbackSystem(settings), settings.ai(), prompts);
     }
 
     /**
@@ -69,13 +80,13 @@ final class AgentPrompts {
      *
      * @return the list, under its heading
      */
-    private static String opening() {
-        return CommandCatalog.promptBlock(CommandCatalog.forThisAgent());
+    private static String opening(HarnessSettings settings) {
+        return CommandCatalog.promptBlock(CommandCatalog.forThisAgent(settings.world().workers()));
     }
 
     /** Minimal self-contained agent prompt used only if the agent template cannot be rendered. */
-    private static String fallbackSystem() {
-        return opening() + "\n\n"
+    private static String fallbackSystem(HarnessSettings settings) {
+        return opening(settings) + "\n\n"
                + "You are an AI agent that completes tasks one step at a time using these commands.\n\n"
                + "Each step, emit exactly ONE action block:\n"
                + "ACTION_START\nCOMMAND: <command>\nARGS: <arguments>\nREASON: <why>\nACTION_END\n\n"
@@ -90,35 +101,42 @@ final class AgentPrompts {
      *
      * @param state   the run so far
      * @param context the iterative-execution context, which carries the corrections
-     * @param project where relevant snippets are searched for
+     * @param around  the project's index, where the work stands in its repository, and the timers
+     *                and jobs the step is told about
      * @return the prompt
      */
-    static String user(AgentState state, Map<String, Object> context, ContextEngine project) {
+    static String user(AgentState state, Map<String, Object> context, Surroundings around) {
         StringBuilder prompt = new StringBuilder();
         prompt.append("Task: ").append(state.getTask()).append("\n\n");
 
         appendHistory(prompt, state);
         // Before the index snippets: where the work stands is the frame the snippets are read in,
         // and it is a handful of lines against their hundreds.
-        prompt.append(RepositoryContext.forPrompt());
-        appendProjectContext(prompt, state, project);
+        prompt.append(around.repository().forPrompt());
+        appendProjectContext(prompt, state, around.project());
         appendCorrections(prompt, context);
 
         prompt.append("Based on the results above, decide the next step. Respond with exactly ONE "
                       + "ACTION_START/ACTION_END block, or 'TASK COMPLETE: <summary>' if the task is done.");
+        appendWhatIsTrueNow(prompt, around.notices());
+        return prompt.toString();
+    }
 
-        // Last, and never anywhere else. A firing is true of this moment rather than of the run, so
-        // placing it among the history would change what every earlier turn looks like each time one
-        // came due. It is appended after the instruction rather than before it so the instruction
-        // still reads as the thing being answered.
-        prompt.append(TimerNotice.dueNow());
-        // Same placement, same reason: a job that has just ended is true of this moment, not of the
-        // run. See JobNotice.
-        prompt.append(JobNotice.dueNow());
+    /**
+     * What is true of this moment rather than of the run: timers that fired, jobs that ended, and
+     * jobs still going.
+     *
+     * <p>Last, and never anywhere else. Placed among the history, a firing would change what every
+     * earlier turn looks like each time one came due. It follows the instruction rather than coming
+     * before it so the instruction still reads as the thing being answered.</p>
+     */
+    private static void appendWhatIsTrueNow(StringBuilder prompt, BackgroundNotices notices) {
+        // Timers first, then jobs that have just ended: both are true of this moment, not of the
+        // run. See BackgroundNotices.
+        prompt.append(notices.dueNow());
         // What is still going is true of this moment too, and is what keeps a run from starting the
         // same work twice or waiting on one job when it could start the next beside it.
-        prompt.append(JobNotice.stillRunning());
-        return prompt.toString();
+        prompt.append(notices.stillRunning());
     }
 
     /**
@@ -142,35 +160,41 @@ final class AgentPrompts {
                 prompt.append("- The user said: ").append(messages.get(next).text()).append("\n");
                 next++;
             }
-            if (i < actions.size()) {
-                appendAction(prompt, actions.get(i), i < state.outputsLeftOut());
+            if (i < state.outputsLeftOut()) {
+                appendActionLeftOut(prompt, actions.get(i));
+            } else if (i < actions.size()) {
+                appendAction(prompt, actions.get(i));
             }
         }
         prompt.append("\n");
     }
 
-    /**
-     * One action that ran, with its exit code and its output.
-     *
-     * @param leftOut whether its output is left out to fit the model's context window
-     */
-    private static void appendAction(StringBuilder prompt, AgentState.ActionResult entry,
-                                     boolean leftOut) {
-        prompt.append("- ").append(entry.action.command).append(" ")
-              .append(String.join(" ", entry.action.args))
-              .append(" (exit code: ").append(entry.exitCode).append(")\n");
+    /** One action that ran, with its exit code and its output. */
+    private static void appendAction(StringBuilder prompt, AgentState.ActionResult entry) {
+        appendRan(prompt, entry);
         String out = outputShown(entry);
         if (out.isBlank()) {
-            return;
-        }
-        if (leftOut) {
-            prompt.append("  Output: ").append(LEFT_OUT).append("\n");
             return;
         }
         prompt.append("  Output:\n");
         for (String line : out.split("\n")) {
             prompt.append("    ").append(line).append("\n");
         }
+    }
+
+    /** One action that ran, with its exit code, its output left out to fit the context window. */
+    private static void appendActionLeftOut(StringBuilder prompt, AgentState.ActionResult entry) {
+        appendRan(prompt, entry);
+        if (!outputShown(entry).isBlank()) {
+            prompt.append("  Output: ").append(LEFT_OUT).append("\n");
+        }
+    }
+
+    /** The command an action ran, and the exit code it ran to. */
+    private static void appendRan(StringBuilder prompt, AgentState.ActionResult entry) {
+        prompt.append("- ").append(entry.action().command()).append(" ")
+              .append(String.join(" ", entry.action().args()))
+              .append(" (exit code: ").append(entry.exitCode()).append(")\n");
     }
 
     /**
@@ -180,7 +204,7 @@ final class AgentPrompts {
      * @return its output, bounded for the prompt; empty when it printed nothing
      */
     static String outputShown(AgentState.ActionResult entry) {
-        String out = entry.output;
+        String out = entry.output();
         return out == null || out.isBlank() ? "" : truncateForPrompt(out);
     }
 
@@ -197,7 +221,7 @@ final class AgentPrompts {
                 prompt.append(snippet).append("\n");
             }
             prompt.append("\n");
-        } catch (Exception e) {
+        } catch (IOException | IllegalStateException e) {
             // A run is still worth continuing without the index; the person watching is told why the
             // prompt is thinner than usual rather than left to guess.
             OutputFormatter.printWarning("Could not retrieve context: " + e.getMessage());
@@ -231,7 +255,7 @@ final class AgentPrompts {
             prompt.append((String) context.get("uberChallenge")).append("\n\n");
         }
         // Jobs still running when the run said it was done, asked about for the same reason.
-        if (context.get(AgentCommand.JOBS_QUESTION) instanceof String question) {
+        if (context.get(AgentCompletionCheck.JOBS_QUESTION) instanceof String question) {
             prompt.append(question).append("\n\n");
         }
     }

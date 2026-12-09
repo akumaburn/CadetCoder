@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.net;
 
-import com.eonmux.cadetcoder.ai.PromptData;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.testing.TestClock;
 import org.junit.jupiter.api.Test;
 
 import java.net.http.HttpClient;
@@ -61,9 +62,9 @@ class AnAnswerThatStoppedShortSaysSoTest {
     void theLocalWireSaysWhenTheOutputLimitEndedTheTurn() {
         String body = "{\"choices\":[{\"finish_reason\":\"length\","
                       + "\"message\":{\"role\":\"assistant\",\"content\":\"\"}}]}";
-        LlamaServerBackend backend = new LlamaServerBackend("local-x", "http://127.0.0.1:8080") {
-            { this.httpClient = answering(body); }
-        };
+        LlamaServerBackend backend =
+                new LlamaServerBackend("local-x", "http://127.0.0.1:8080",
+                                       new BackendLink(answering(body), TestClock.standing()));
 
         assertThat(failureFrom(backend))
                 .isInstanceOf(LLMProtocolException.class)
@@ -77,9 +78,9 @@ class AnAnswerThatStoppedShortSaysSoTest {
         // the cast that used to read this handed back that null as the completion.
         String body = "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\","
                       + "\"content\":null,\"reasoning_content\":\"The answer is 42.\"}}]}";
-        LlamaServerBackend backend = new LlamaServerBackend("local-x", "http://127.0.0.1:8080") {
-            { this.httpClient = answering(body); }
-        };
+        LlamaServerBackend backend =
+                new LlamaServerBackend("local-x", "http://127.0.0.1:8080",
+                                       new BackendLink(answering(body), TestClock.standing()));
 
         assertThat(backend.complete(new PromptData("sys", "hi"), new HashMap<>()))
                 .isEqualTo("The answer is 42.");
@@ -93,9 +94,9 @@ class AnAnswerThatStoppedShortSaysSoTest {
         // with here, and reading it only for its parts reported a protocol error naming nothing.
         String body = "{\"candidates\":[{\"finishReason\":\"MAX_TOKENS\",\"index\":0}]}";
         GoogleGenerativeAIBackend backend =
-                new GoogleGenerativeAIBackend("gemini-x", "https://example.invalid/v1beta", "key") {
-                    { this.httpClient = answering(body); }
-                };
+                new GoogleGenerativeAIBackend(
+                        settings("gemini-x").baseUrl("https://example.invalid/v1beta")
+                                            .apiKey("key").transport(answering(body)).build());
 
         assertThat(failureFrom(backend))
                 .isInstanceOf(LLMProtocolException.class)
@@ -107,9 +108,9 @@ class AnAnswerThatStoppedShortSaysSoTest {
     void googleSaysWhenTheReplyWasFiltered() {
         String body = "{\"candidates\":[{\"finishReason\":\"SAFETY\",\"index\":0}]}";
         GoogleGenerativeAIBackend backend =
-                new GoogleGenerativeAIBackend("gemini-x", "https://example.invalid/v1beta", "key") {
-                    { this.httpClient = answering(body); }
-                };
+                new GoogleGenerativeAIBackend(
+                        settings("gemini-x").baseUrl("https://example.invalid/v1beta")
+                                            .apiKey("key").transport(answering(body)).build());
 
         assertThat(failureFrom(backend))
                 .isInstanceOf(LLMProtocolException.class)
@@ -124,10 +125,10 @@ class AnAnswerThatStoppedShortSaysSoTest {
         String body = "{\"stopReason\":\"max_tokens\",\"output\":{\"message\":"
                       + "{\"role\":\"assistant\",\"content\":[]}}}";
         AmazonBedrockBackend backend =
-                new AmazonBedrockBackend("model-x", "https://example.invalid", "us-east-1",
-                                         "bearer", null) {
-                    { this.httpClient = answering(body); }
-                };
+                new AmazonBedrockBackend(
+                        settings("model-x").baseUrl("https://example.invalid")
+                                           .region("us-east-1").apiKey("bearer")
+                                           .transport(answering(body)).build());
 
         assertThat(failureFrom(backend))
                 .isInstanceOf(LLMProtocolException.class)
@@ -140,10 +141,10 @@ class AnAnswerThatStoppedShortSaysSoTest {
         String body = "{\"stopReason\":\"guardrail_intervened\",\"output\":{\"message\":"
                       + "{\"role\":\"assistant\",\"content\":[]}}}";
         AmazonBedrockBackend backend =
-                new AmazonBedrockBackend("model-x", "https://example.invalid", "us-east-1",
-                                         "bearer", null) {
-                    { this.httpClient = answering(body); }
-                };
+                new AmazonBedrockBackend(
+                        settings("model-x").baseUrl("https://example.invalid")
+                                           .region("us-east-1").apiKey("bearer")
+                                           .transport(answering(body)).build());
 
         assertThat(failureFrom(backend))
                 .isInstanceOf(LLMProtocolException.class)
@@ -153,18 +154,23 @@ class AnAnswerThatStoppedShortSaysSoTest {
     @Test
     void areplyThatArrivedIsStillTheReplyOnEveryWire() throws Exception {
         AmazonBedrockBackend bedrock =
-                new AmazonBedrockBackend("model-x", "https://example.invalid", "us-east-1",
-                                         "bearer", null) {
-                    {
-                        this.httpClient = answering(
-                                "{\"stopReason\":\"max_tokens\",\"output\":{\"message\":{\"role\":"
-                                + "\"assistant\",\"content\":[{\"text\":\"half an ans\"}]}}}");
-                    }
-                };
+                new AmazonBedrockBackend(
+                        settings("model-x").baseUrl("https://example.invalid")
+                                           .region("us-east-1").apiKey("bearer")
+                                           .transport(answering(
+                                               "{\"stopReason\":\"max_tokens\",\"output\":"
+                                               + "{\"message\":{\"role\":\"assistant\","
+                                               + "\"content\":[{\"text\":\"half an ans\"}]}}}"))
+                                           .build());
 
         // A truncated ANSWER is still the answer, and the loop can act on the part that arrived.
         // What is withheld is an absent reply reported as though nothing had gone wrong.
         assertThat(bedrock.complete(new PromptData("sys", "hi"), new HashMap<>()))
                 .isEqualTo("half an ans");
+    }
+
+    /** @return the settings of a backend for {@code model}, on a clock that stands still */
+    private static BackendSettings.Builder settings(String model) {
+        return BackendSettings.builder(model).clock(TestClock.standing());
     }
 }

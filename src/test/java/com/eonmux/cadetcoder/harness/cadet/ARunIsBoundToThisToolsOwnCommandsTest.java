@@ -1,18 +1,27 @@
 package com.eonmux.cadetcoder.harness.cadet;
 
-import com.eonmux.cadetcoder.CommandRegistry;
+import com.eonmux.cadetcoder.commands.CommandRegistry;
 import com.eonmux.cadetcoder.harness.budget.BudgetLimits;
+import com.eonmux.cadetcoder.harness.loop.Oversight;
+import com.eonmux.cadetcoder.harness.loop.Reasoner;
+import com.eonmux.cadetcoder.harness.loop.Reply;
 import com.eonmux.cadetcoder.harness.loop.RunStatus;
 import com.eonmux.cadetcoder.harness.loop.RunStop;
 import com.eonmux.cadetcoder.harness.loop.RunWatch;
 import com.eonmux.cadetcoder.harness.loop.ScriptedReasoner;
+import com.eonmux.cadetcoder.harness.loop.Transcript;
+import com.eonmux.cadetcoder.harness.run.RunOutcome;
+import com.eonmux.cadetcoder.harness.run.RunRecord;
+import com.eonmux.cadetcoder.harness.run.RunRequest;
 import com.eonmux.cadetcoder.harness.tools.ToolSession;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -32,6 +41,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 class ARunIsBoundToThisToolsOwnCommandsTest {
 
+    private final TestServices services = TestServices.create();
+
     /** A blind probe that runs one command, which is what a scripted agent commits to act. */
     private static final String TOUCH =
             "<call tool=\"commit\"><arg name=\"actions\">"
@@ -43,13 +54,17 @@ class ARunIsBoundToThisToolsOwnCommandsTest {
     /** What one test double is registered as. */
     private static final String SCRATCH = "scratch";
 
-    private static HarnessRun running(CommandRegistry commands, ScriptedReasoner agent) {
-        return new HarnessRun(commands, List.of(agent), RunWatch.silent(), RunStop.never());
+    /** Watched by nobody and never called off. */
+    private static final Oversight UNATTENDED = Oversight.watchedBy(RunWatch.silent())
+                                                         .stoppedWhen(RunStop.never());
+
+    private HarnessRun running(CommandRegistry commands, ScriptedReasoner agent) {
+        return new HarnessRun(commands, services.harness(), List.of(agent), UNATTENDED);
     }
 
     /** A registry whose only command writes the file it is named after, under {@code project}. */
     private static CommandRegistry writingInto(Path project) {
-        CommandRegistry commands = new CommandRegistry();
+        CommandRegistry commands = TestServices.create().registry();
         commands.register(SCRATCH, new CommandRegistry.Command() {
             @Override
             public int execute(String[] args) {
@@ -71,7 +86,7 @@ class ARunIsBoundToThisToolsOwnCommandsTest {
 
     @Test
     void aRunThatFinishesAtOnceStillLeavesTheRecordThatProvesItRan(@TempDir Path project) {
-        RunOutcome outcome = running(new CommandRegistry(), ScriptedReasoner.saying(FINISHED))
+        RunOutcome outcome = running(services.registry(), ScriptedReasoner.saying(FINISHED))
                 .on(RunRequest.of("do nothing at all", project));
 
         assertThat(Files.exists(outcome.record().ledger())).isTrue();
@@ -84,7 +99,7 @@ class ARunIsBoundToThisToolsOwnCommandsTest {
     void theAgentIsToldTheTaskItWasGivenAndTheCommandsItHas(@TempDir Path project) {
         ScriptedReasoner agent = ScriptedReasoner.saying(FINISHED);
 
-        running(new CommandRegistry(), agent).on(RunRequest.of("tidy the imports", project));
+        running(services.registry(), agent).on(RunRequest.of("tidy the imports", project));
 
         assertThat(agent.systems()).hasSize(1);
         assertThat(agent.systems().get(0)).contains("tidy the imports").contains("read");
@@ -118,18 +133,17 @@ class ARunIsBoundToThisToolsOwnCommandsTest {
                 .on(RunRequest.of("make a scratch file", project));
 
         assertThat(Files.exists(outcome.record().ledger())).isTrue();
-        assertThat(WorkspaceTree.of(project).paths())
+        assertThat(WorkspaceTree.of(project, services.services().treeWalk()).paths())
                 .containsExactlyInAnyOrder("pom.xml", "made.txt");
     }
 
     @Test
     void twoRunsAgainstTheSameProjectDoNotWriteOverEachOther(@TempDir Path project) {
-        HarnessRun runs = running(new CommandRegistry(), ScriptedReasoner.saying(FINISHED));
+        HarnessRun runs = running(services.registry(), ScriptedReasoner.saying(FINISHED));
 
         RunOutcome first  = runs.on(RunRequest.of("the first attempt", project));
-        RunOutcome second = new HarnessRun(new CommandRegistry(),
-                                          List.of(ScriptedReasoner.saying(FINISHED)),
-                                          RunWatch.silent(), RunStop.never())
+        RunOutcome second = new HarnessRun(services.registry(), services.harness(),
+                                          List.of(ScriptedReasoner.saying(FINISHED)), UNATTENDED)
                 .on(RunRequest.of("the second attempt", project));
 
         assertThat(first.record().directory()).isNotEqualTo(second.record().directory());
@@ -152,9 +166,9 @@ class ARunIsBoundToThisToolsOwnCommandsTest {
 
     @Test
     void aRunSomebodyCallsOffStopsAndSaysSo(@TempDir Path project) {
-        HarnessRun runs = new HarnessRun(writingInto(project),
+        HarnessRun runs = new HarnessRun(writingInto(project), services.harness(),
                                        List.of(ScriptedReasoner.saying(TOUCH, TOUCH)),
-                                       RunWatch.silent(), () -> true);
+                                       Oversight.watchedBy(RunWatch.silent()).stoppedWhen(() -> true));
 
         RunOutcome outcome = runs.on(RunRequest.of("keep going", project));
 
@@ -163,9 +177,34 @@ class ARunIsBoundToThisToolsOwnCommandsTest {
     }
 
     @Test
+    void aRunThatEndsOnAFailureHasAlreadySaidWhereItsRecordIs(@TempDir Path project) {
+        Reasoner failing = new Reasoner() {
+            @Override
+            public String name() {
+                return "unreachable";
+            }
+
+            @Override
+            public Reply think(String system, Transcript transcript) {
+                throw new IllegalStateException("the model could not be reached");
+            }
+        };
+        List<RunRecord> told = new ArrayList<>();
+        HarnessRun runs = new HarnessRun(services.registry(), services.harness(), List.of(failing),
+                                         UNATTENDED)
+                .tellingWhereItKeepsItsRecord(told::add);
+
+        assertThatThrownBy(() -> runs.on(RunRequest.of("anything", project)))
+                .hasMessage("the model could not be reached");
+
+        assertThat(told).as("told once, before the run that failed").hasSize(1);
+        assertThat(told.get(0).directory()).startsWith(project.resolve(RunRecord.RUNS)).exists();
+    }
+
+    @Test
     void aRunWithNothingToThinkWithIsRefusedBeforeAnyRecordIsMade(@TempDir Path project) {
-        assertThatThrownBy(() -> new HarnessRun(new CommandRegistry(), List.of(), RunWatch.silent(),
-                                               RunStop.never()))
+        assertThatThrownBy(() -> new HarnessRun(services.registry(), services.harness(), List.of(),
+                                               UNATTENDED))
                 .isInstanceOf(IllegalArgumentException.class);
 
         assertThat(Files.exists(project.resolve(RunRecord.RUNS))).isFalse();
@@ -173,8 +212,8 @@ class ARunIsBoundToThisToolsOwnCommandsTest {
 
     @Test
     void aRunWithNoCommandsToActThroughIsRefused() {
-        assertThatThrownBy(() -> new HarnessRun(null, List.of(ScriptedReasoner.saying(FINISHED)),
-                                               RunWatch.silent(), RunStop.never()))
+        assertThatThrownBy(() -> new HarnessRun(null, services.harness(),
+                                               List.of(ScriptedReasoner.saying(FINISHED)), UNATTENDED))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 }

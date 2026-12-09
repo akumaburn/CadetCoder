@@ -1,9 +1,9 @@
 package com.eonmux.cadetcoder.harness.cadet;
 
-import com.eonmux.cadetcoder.OutputFormatter;
-import com.eonmux.cadetcoder.commands.CommandUsage;
 import com.eonmux.cadetcoder.harness.loop.RunWatch;
 import com.eonmux.cadetcoder.harness.loop.ToolRequest;
+import com.eonmux.cadetcoder.ui.CommandUsage;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
 
 import java.util.List;
 
@@ -39,33 +39,41 @@ public final class TerminalWatch implements RunWatch {
     /** What a shortened answer ends with, so nobody reads a cut line as the whole of it. */
     private static final String CUT = "...";
 
-    private final boolean verbose;
+    /** How much of what the agent says and hears the terminal shows. */
+    private enum Detail {
+        /** What happened, and not what was said about it. */
+        QUIET,
+        /** The agent's reasoning and every answer in full. */
+        FULL
+    }
 
-    private TerminalWatch(boolean verbose) {
-        this.verbose = verbose;
+    private final Detail detail;
+
+    private TerminalWatch(Detail detail) {
+        this.detail = detail;
     }
 
     /** A run that shows what happened and not what was said about it. */
     public static TerminalWatch quiet() {
-        return new TerminalWatch(false);
+        return new TerminalWatch(Detail.QUIET);
     }
 
     /** A run that shows the agent's reasoning and every answer in full. */
     public static TerminalWatch verbose() {
-        return new TerminalWatch(true);
+        return new TerminalWatch(Detail.FULL);
     }
 
     @Override
     public void thought(String reasoner, String text, List<ToolRequest> requested) {
         OutputFormatter.printIteration(reasoner);
-        if (verbose && text != null && !text.isBlank()) {
+        if (detail == Detail.FULL && text != null && !text.isBlank()) {
             OutputFormatter.println(text.strip());
         }
     }
 
     @Override
     public void called(ToolRequest request, String answer) {
-        if (verbose) {
+        if (detail == Detail.FULL) {
             OutputFormatter.printSubheader(request.tool());
             if (answer != null && !answer.isBlank()) {
                 OutputFormatter.println(answer.strip());
@@ -99,7 +107,7 @@ public final class TerminalWatch implements RunWatch {
 
     @Override
     public void compacted(int squashed) {
-        if (verbose) {
+        if (detail == Detail.FULL) {
             OutputFormatter.println("The transcript was compacted; " + squashed
                                     + " answers given up. They are still in the record.");
         }

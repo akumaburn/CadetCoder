@@ -1,12 +1,13 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.ExitCode;
-import com.eonmux.cadetcoder.InterruptSignal;
-import com.eonmux.cadetcoder.ai.PromptData;
-import com.eonmux.cadetcoder.config.ConfigManager;
+import com.eonmux.cadetcoder.ai.request.PromptData;
 import com.eonmux.cadetcoder.net.LLMRateLimitException;
+import com.eonmux.cadetcoder.net.ProviderExchange;
 import com.eonmux.cadetcoder.test.StubbedProvider;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
+import com.eonmux.cadetcoder.util.ExitCode;
+import com.eonmux.cadetcoder.util.InterruptSignal;
 
 import org.junit.After;
 import org.junit.Before;
@@ -35,6 +36,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class AgoalIsWorkedAtAsManyTimesAsWasAskedTest {
 
+    /** The services of a test that puts nothing to the model. */
+    private final TestServices services = TestServices.create();
+
     private TestOutputCapture output;
 
     @Before
@@ -53,32 +57,32 @@ public class AgoalIsWorkedAtAsManyTimesAsWasAskedTest {
     public void aloopNobodySizedRunsAhundredPasses() {
         LoopCommand.Options asked = LoopCommand.Options.read(new String[] {"make", "it", "faster"});
 
-        assertThat(asked.refusal).isNull();
-        assertThat(asked.times).isEqualTo(100);
-        assertThat(asked.goal).isEqualTo("make it faster");
+        assertThat(asked.refusal()).isNull();
+        assertThat(asked.times()).isEqualTo(100);
+        assertThat(asked.goal()).isEqualTo("make it faster");
     }
 
     @Test
     public void thecountCanBeNamedEitherWay() {
-        assertThat(LoopCommand.Options.read(new String[] {"--times=7", "tidy up"}).times)
+        assertThat(LoopCommand.Options.read(new String[] {"--times=7", "tidy up"}).times())
                 .isEqualTo(7);
-        assertThat(LoopCommand.Options.read(new String[] {"--times", "7", "tidy up"}).times)
+        assertThat(LoopCommand.Options.read(new String[] {"--times", "7", "tidy up"}).times())
                 .isEqualTo(7);
-        assertThat(LoopCommand.Options.read(new String[] {"-n", "7", "tidy up"}).times)
+        assertThat(LoopCommand.Options.read(new String[] {"-n", "7", "tidy up"}).times())
                 .isEqualTo(7);
     }
 
     @Test
     public void thegoalIsWhatIsLeftAfterTheCount() {
         assertThat(LoopCommand.Options.read(new String[] {"--times=3", "raise", "the", "coverage"})
-                                      .goal)
+                                      .goal())
                 .isEqualTo("raise the coverage");
     }
 
     @Test
     public void aloopWithNoGoalIsRefused() {
-        assertThat(LoopCommand.Options.read(new String[0]).refusal).isNotNull();
-        assertThat(LoopCommand.Options.read(new String[] {"--times=3"}).refusal).isNotNull();
+        assertThat(LoopCommand.Options.read(new String[0]).refusal()).isNotNull();
+        assertThat(LoopCommand.Options.read(new String[] {"--times=3"}).refusal()).isNotNull();
     }
 
     @Test
@@ -86,14 +90,14 @@ public class AgoalIsWorkedAtAsManyTimesAsWasAskedTest {
         LoopCommand.Options asked =
                 LoopCommand.Options.read(new String[] {"--times=lots", "tidy up"});
 
-        assertThat(asked.refusal).contains("lots");
+        assertThat(asked.refusal()).contains("lots");
     }
 
     @Test
     public void aloopOfNoPassesIsRefusedRatherThanRunAsNothing() {
-        assertThat(LoopCommand.Options.read(new String[] {"--times=0", "tidy up"}).refusal)
+        assertThat(LoopCommand.Options.read(new String[] {"--times=0", "tidy up"}).refusal())
                 .isNotNull();
-        assertThat(LoopCommand.Options.read(new String[] {"--times=-4", "tidy up"}).refusal)
+        assertThat(LoopCommand.Options.read(new String[] {"--times=-4", "tidy up"}).refusal())
                 .isNotNull();
     }
 
@@ -107,8 +111,8 @@ public class AgoalIsWorkedAtAsManyTimesAsWasAskedTest {
         LoopCommand.Options asked =
                 LoopCommand.Options.read(new String[] {"--times=10000", "tidy up"});
 
-        assertThat(asked.refusal).isNotNull();
-        assertThat(asked.times)
+        assertThat(asked.refusal()).isNotNull();
+        assertThat(asked.times())
                 .as("nothing was quietly substituted for what was asked")
                 .isNotEqualTo(LoopCommand.MOST_TIMES);
     }
@@ -116,7 +120,7 @@ public class AgoalIsWorkedAtAsManyTimesAsWasAskedTest {
     @Test
     public void themostPassesAllowedIsStillAllowed() {
         assertThat(LoopCommand.Options.read(
-                new String[] {"--times=" + LoopCommand.MOST_TIMES, "tidy up"}).refusal).isNull();
+                new String[] {"--times=" + LoopCommand.MOST_TIMES, "tidy up"}).refusal()).isNull();
     }
 
     /**
@@ -124,7 +128,7 @@ public class AgoalIsWorkedAtAsManyTimesAsWasAskedTest {
      */
     @Test
     public void apassIsToldWhichPassItIsAndWhatToDoWithWhatIsThere() {
-        LoopCommand loop = new LoopCommand();
+        LoopCommand loop = services.command(LoopCommand.class);
 
         assertThat(loop.request("make it faster", 1, 100, null))
                 .contains("make it faster")
@@ -136,7 +140,7 @@ public class AgoalIsWorkedAtAsManyTimesAsWasAskedTest {
 
     @Test
     public void loopTellsApassWhatTheLastOneSaid() {
-        String asked = new LoopCommand()
+        String asked = services.command(LoopCommand.class)
                 .request("make it faster", 2, 10, "SUCCESS: cached the lookup");
 
         assertThat(asked).contains("SUCCESS: cached the lookup");
@@ -148,7 +152,7 @@ public class AgoalIsWorkedAtAsManyTimesAsWasAskedTest {
      */
     @Test
     public void loopfreshTellsApassNothingOfTheLastOne() {
-        String asked = new LoopFreshCommand()
+        String asked = services.command(LoopFreshCommand.class)
                 .request("make it faster", 2, 10, "SUCCESS: cached the lookup");
 
         assertThat(asked).doesNotContain("SUCCESS: cached the lookup");
@@ -159,9 +163,9 @@ public class AgoalIsWorkedAtAsManyTimesAsWasAskedTest {
 
     @Test
     public void eachCommandNamesItselfInItsOwnUsage() {
-        assertThat(new LoopCommand().getUsage()).startsWith("loop ");
-        assertThat(new LoopFreshCommand().getUsage()).startsWith("loopfresh ");
-        assertThat(new LoopCommand().getUsage()).contains("100");
+        assertThat(services.command(LoopCommand.class).getUsage()).startsWith("loop ");
+        assertThat(services.command(LoopFreshCommand.class).getUsage()).startsWith("loopfresh ");
+        assertThat(services.command(LoopCommand.class).getUsage()).contains("100");
     }
 
     /**
@@ -174,11 +178,12 @@ public class AgoalIsWorkedAtAsManyTimesAsWasAskedTest {
      */
     @Test
     public void everyPassRunsEvenWhenTheModelSaysTheGoalIsAlreadyMet() {
-        boolean wasUber = ConfigManager.getInstance().getConfig().getAi().isUberMode();
-        ConfigManager.getInstance().getConfig().getAi().setUberMode(false);
+        StubbedProvider model    = StubbedProvider.answering("SUCCESS: nothing left to do");
+        TestServices    answered = TestServices.answeredBy(model);
+        answered.settings().getAi().setUberMode(false);
         System.setProperty("cadet.interactive", "false");
-        try (StubbedProvider model = StubbedProvider.answering("SUCCESS: nothing left to do")) {
-            int exitCode = new LoopCommand()
+        try {
+            int exitCode = answered.command(LoopCommand.class)
                     .execute(new String[] {"--times=3", "make it faster"});
 
             assertThat(exitCode).isZero();
@@ -190,7 +195,6 @@ public class AgoalIsWorkedAtAsManyTimesAsWasAskedTest {
             }
         } finally {
             System.clearProperty("cadet.interactive");
-            ConfigManager.getInstance().getConfig().getAi().setUberMode(wasUber);
         }
     }
 
@@ -203,14 +207,14 @@ public class AgoalIsWorkedAtAsManyTimesAsWasAskedTest {
      */
     @Test
     public void ctrlCendsTheLoopWithoutRunningApass() {
+        StubbedProvider model = StubbedProvider.answering("SUCCESS: done");
+        LoopCommand     loop  = TestServices.answeredBy(model).command(LoopCommand.class);
         InterruptSignal.request();
-        try (StubbedProvider model = StubbedProvider.answering("SUCCESS: done")) {
-            int exitCode = new LoopCommand()
-                    .execute(new String[] {"--times=3", "make it faster"});
 
-            assertThat(exitCode).isEqualTo(ExitCode.INTERRUPTED);
-            assertThat(model.asked()).isEmpty();
-        }
+        int exitCode = loop.execute(new String[] {"--times=3", "make it faster"});
+
+        assertThat(exitCode).isEqualTo(ExitCode.INTERRUPTED);
+        assertThat(model.asked()).isEmpty();
     }
 
     /**
@@ -236,12 +240,12 @@ public class AgoalIsWorkedAtAsManyTimesAsWasAskedTest {
      */
     @Test
     public void apassThatCouldNotReachTheModelStopsTheLoop() {
+        StubbedProvider model = StubbedProvider.failingWith(new LLMRateLimitException(
+                ProviderExchange.to("commandcode", "deepseek-v4-flash", "https://example.invalid/v1")
+                                .answered(429, "5-hour usage limit reached")));
         System.setProperty("cadet.interactive", "false");
-        try (StubbedProvider model = StubbedProvider.failingWith(
-                new LLMRateLimitException("commandcode", "deepseek-v4-flash",
-                                          "https://example.invalid/v1", 429,
-                                          "5-hour usage limit reached", null))) {
-            int exitCode = new LoopCommand()
+        try {
+            int exitCode = TestServices.answeredBy(model).command(LoopCommand.class)
                     .execute(new String[] {"--times=50", "make it faster"});
 
             assertThat(exitCode).isEqualTo(ExitCode.UNREACHABLE);

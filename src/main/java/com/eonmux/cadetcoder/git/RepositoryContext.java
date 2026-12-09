@@ -1,11 +1,12 @@
 package com.eonmux.cadetcoder.git;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.GitConfig;
 import com.eonmux.cadetcoder.logging.DebugLogger;
 
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.api.errors.GitAPIException;
+import org.eclipse.jgit.api.errors.JGitInternalException;
+import org.eclipse.jgit.errors.LargeObjectException;
 import org.eclipse.jgit.lib.Ref;
 import org.eclipse.jgit.lib.Repository;
 import org.eclipse.jgit.revwalk.RevCommit;
@@ -15,6 +16,7 @@ import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * What the repository the project lives in has been doing, for the model to read.
@@ -30,6 +32,8 @@ import java.util.List;
  * {@code git.includeCommitHistory}, because it is not free: every line of it is prompt the code the
  * user asked about does not get, and on a repository with a long history it is a lot of lines.
  * {@code git.maxCommitHistory} bounds it.</p>
+ *
+ * <p>Immutable; the settings it holds are the run's own, read each time a block is written.</p>
  */
 public final class RepositoryContext {
 
@@ -42,7 +46,15 @@ public final class RepositoryContext {
     /** How much of a commit subject is worth carrying. */
     private static final int MAX_SUBJECT_LENGTH = 72;
 
-    private RepositoryContext() {
+    /** What the user asked to be told, read each time a block is written. */
+    private final GitConfig git;
+
+    /**
+     * @param git the Git settings the block is written by: whether git is on, and which parts of
+     *            the repository's state the user asked the model to be told
+     */
+    public RepositoryContext(GitConfig git) {
+        this.git = Objects.requireNonNull(git, "git");
     }
 
     /**
@@ -51,13 +63,7 @@ public final class RepositoryContext {
      * @return the block, ending in a blank line, or {@code ""} when there is nothing to say -- git
      *         is off, neither part was asked for, there is no repository, or it cannot be read
      */
-    public static String forPrompt() {
-        Configuration.GitConfig git;
-        try {
-            git = ConfigManager.getInstance().getConfig().getGit();
-        } catch (RuntimeException unreadable) {
-            return "";
-        }
+    public String forPrompt() {
         return render(git, new File(System.getProperty("user.dir", ".")));
     }
 
@@ -68,7 +74,7 @@ public final class RepositoryContext {
      * @param projectDir the directory holding the {@code .git} directory
      * @return the block, or {@code ""} when there is nothing to say
      */
-    static String render(Configuration.GitConfig config, File projectDir) {
+    static String render(GitConfig config, File projectDir) {
         if (config == null || !config.isEnabled()) {
             return "";
         }
@@ -80,6 +86,22 @@ public final class RepositoryContext {
             // Not every project is a checkout. Silence, because there is nothing wrong.
             return "";
         }
+        try {
+            String body = bodyFor(config, gitDir);
+            return body.isEmpty() ? "" : HEADING + "\n" + body + "\n";
+        } catch (IOException | GitAPIException | JGitInternalException | LargeObjectException
+                 | IllegalArgumentException | IllegalStateException unreadable) {
+            // A prompt is worth sending without this. Recorded rather than printed: the person is
+            // waiting on an answer, not on a report about their repository's internals.
+            DebugLogger.getInstance().debug("RepositoryContext",
+                    "Repository context left out: " + unreadable.getMessage());
+            return "";
+        }
+    }
+
+    /** The block's lines, read from the repository, without its heading. */
+    private static String bodyFor(GitConfig config, File gitDir)
+            throws IOException, GitAPIException {
         StringBuilder body = new StringBuilder();
         try (Repository repository = new FileRepositoryBuilder().setGitDir(gitDir).build();
              Git git = new Git(repository)) {
@@ -89,14 +111,8 @@ public final class RepositoryContext {
             if (config.isIncludeCommitHistory()) {
                 appendHistory(body, git, config.getMaxCommitHistory());
             }
-        } catch (IOException | GitAPIException | RuntimeException unreadable) {
-            // A prompt is worth sending without this. Recorded rather than printed: the person is
-            // waiting on an answer, not on a report about their repository's internals.
-            DebugLogger.getInstance().debug("RepositoryContext",
-                    "Repository context left out: " + unreadable.getMessage());
-            return "";
         }
-        return body.isEmpty() ? "" : HEADING + "\n" + body + "\n";
+        return body.toString();
     }
 
     /**

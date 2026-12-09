@@ -1,7 +1,6 @@
 package com.eonmux.cadetcoder.test;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.SecurityConfig;
 
 /**
  * Sandbox mode, on for as long as a test holds it, with the programs the test names allowed.
@@ -13,23 +12,23 @@ import com.eonmux.cadetcoder.config.Configuration;
  */
 public final class SandboxedShell implements AutoCloseable {
 
-    private final Configuration.SecurityConfig security;
+    private final SecurityConfig security;
     private final boolean                      sandboxMode;
     private final String[]                     allowedCommands;
 
-    private SandboxedShell(Configuration.SecurityConfig security) {
+    private SandboxedShell(SecurityConfig security) {
         this.security        = security;
         this.sandboxMode     = security.isSandboxMode();
         this.allowedCommands = security.getAllowedCommands();
     }
 
     /**
+     * @param security the security settings sandbox mode is turned on in
      * @param programs the programs sandbox mode lets run
      * @return the sandbox, to close when the test ends
      */
-    public static SandboxedShell allowing(String... programs) {
-        Configuration.SecurityConfig security = ConfigManager.getInstance().getConfig().getSecurity();
-        SandboxedShell               shell    = new SandboxedShell(security);
+    public static SandboxedShell allowing(SecurityConfig security, String... programs) {
+        SandboxedShell shell = new SandboxedShell(security);
         security.setSandboxMode(true);
         security.setAllowedCommands(programs);
         return shell;

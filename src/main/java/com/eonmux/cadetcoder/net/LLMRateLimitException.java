@@ -6,26 +6,27 @@ import java.time.Duration;
  * The provider rate-limited the request (HTTP 429). Retryable, and carries the provider's
  * {@code Retry-After} hint when it sent one so the backoff can honour it.
  */
-public class LLMRateLimitException extends LLMException {
+public final class LLMRateLimitException extends LLMException {
 
     private static final long serialVersionUID = 1L;
 
-    public LLMRateLimitException(String provider,
-                                 String model,
-                                 String endpoint,
-                                 int statusCode,
-                                 String bodyExcerpt,
-                                 Duration retryAfter) {
+    /**
+     * @param exchange the limited exchange, carrying its status (normally 429), an already truncated
+     *                 and redacted excerpt of the response, and the provider's retry hint
+     */
+    public LLMRateLimitException(ProviderExchange exchange) {
         super(Kind.RATE_LIMITED,
-              withExcerpt(buildMessage(provider, model, statusCode, retryAfter), bodyExcerpt),
-              provider, model, endpoint, statusCode, bodyExcerpt, retryAfter, null);
+              withExcerpt(buildMessage(exchange), exchange.bodyExcerpt()),
+              exchange, null);
     }
 
-    private static String buildMessage(String provider, String model, int statusCode, Duration retryAfter) {
+    private static String buildMessage(ProviderExchange exchange) {
+        Duration retryAfter = exchange.retryAfter();
         String wait = retryAfter != null
                 ? " Retry after " + Math.max(1, retryAfter.toSeconds()) + "s."
                 : " Please retry later.";
-        return "Rate limited by provider '" + providerLabel(provider) + "'" + modelPhrase(model)
-                + " (HTTP " + statusCode + ") after exhausting retries." + wait;
+        return "Rate limited by provider '" + providerLabel(exchange.provider()) + "'"
+                + modelPhrase(exchange.model())
+                + " (HTTP " + exchange.statusCode() + ") after exhausting retries." + wait;
     }
 }

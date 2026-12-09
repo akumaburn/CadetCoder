@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import org.junit.After;
 import org.junit.Before;
@@ -43,7 +44,7 @@ public class AreadPastTheEndOfAfileIsNotAsuccessTest {
 
     @Before
     public void setUp() {
-        read   = new ReadCommand();
+        read   = TestServices.create().command(ReadCommand.class);
         output = new TestOutputCapture();
         output.startCapture();
     }
@@ -92,7 +93,7 @@ public class AreadPastTheEndOfAfileIsNotAsuccessTest {
         int onSmall = read.execute(new String[] {small.toString(), "--offset", "4"});
 
         Path large = fileOf(400, true);
-        int  onLarge = new ReadCommand().execute(new String[] {large.toString(), "--offset", "401"});
+        int  onLarge = TestServices.create().command(ReadCommand.class).execute(new String[] {large.toString(), "--offset", "401"});
 
         assertThat(onLarge).as("the same question, the same answer").isEqualTo(onSmall);
     }

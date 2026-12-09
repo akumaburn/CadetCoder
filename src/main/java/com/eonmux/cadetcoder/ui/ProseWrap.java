@@ -37,28 +37,36 @@ public final class ProseWrap {
         if (indent.length() >= width) {
             return List.of(text);
         }
+        List<String> pieces = fill(text.strip(), indent, width);
+        return pieces.isEmpty() ? List.of(text) : pieces;
+    }
+
+    /**
+     * Fills pieces with words, each piece opening with {@code indent}, starting a new piece when the
+     * next word would pass {@code width}.
+     *
+     * @return the pieces; none when the text holds no word
+     */
+    private static List<String> fill(String words, String indent, int width) {
         List<String>  pieces  = new ArrayList<>();
         StringBuilder current = new StringBuilder(indent);
-        boolean       empty   = true;
-        for (String word : text.strip().split("\\s+")) {
+        for (String word : words.split("\\s+")) {
             if (word.isEmpty()) {
                 continue;
             }
-            if (!empty && current.length() + 1 + word.length() > width) {
+            boolean started = current.length() > indent.length();
+            if (started && current.length() + 1 + word.length() > width) {
                 pieces.add(current.toString());
                 current = new StringBuilder(indent);
-                empty   = true;
-            }
-            if (!empty) {
+            } else if (started) {
                 current.append(' ');
             }
             current.append(word);
-            empty = false;
         }
-        if (!empty) {
+        if (current.length() > indent.length()) {
             pieces.add(current.toString());
         }
-        return pieces.isEmpty() ? List.of(text) : pieces;
+        return pieces;
     }
 
     /** The whitespace a line opens with, which its continuations keep. */

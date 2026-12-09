@@ -1,28 +1,28 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.ai.ContextWindow;
+import com.eonmux.cadetcoder.ai.ModelDirectory;
 import com.eonmux.cadetcoder.ai.catalog.ModelCatalog;
 import com.eonmux.cadetcoder.ai.catalog.ModelsDevModel;
-import com.eonmux.cadetcoder.ai.catalog.ModelsDevProvider;
 import com.eonmux.cadetcoder.ai.catalog.ProviderModelListing;
-import com.eonmux.cadetcoder.ai.providers.ProviderConnector;
+import com.eonmux.cadetcoder.ai.providers.ProviderRegistry;
+import com.eonmux.cadetcoder.test.PinnedCatalog;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.Mockito;
-import org.mockito.MockedStatic;
 
-import java.util.LinkedHashMap;
+import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
+import static com.eonmux.cadetcoder.test.PinnedCatalog.provider;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.doReturn;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * What {@code models} says a connector offers, and how it says a model is chosen.
@@ -51,56 +51,51 @@ public class AconnectorIsCountedByWhatItWillActuallyListTest {
     /** A connector the catalogue does not carry, which is the whole point of the fallback. */
     private static final String SELF_LISTING = "commandcode";
 
-    private TestOutputCapture output;
-
-    private MockedStatic<ModelCatalog> catalogue;
+    private TestOutputCapture    output;
+    private ProviderModelListing listing;
+    private ModelsCommand        models;
 
     @BeforeEach
     public void captureOutput() {
-        ProviderModelListing.resetForTesting();
-        catalogue = aCatalogueWithout(SELF_LISTING);
-        output = new TestOutputCapture();
+        TestServices     services  = TestServices.create();
+        ProviderSettings providers = services.providers();
+        listing = mock(ProviderModelListing.class);
+        models  = new ModelsCommand(new ProviderSettings(
+                providers.config(), providers.sessionId(),
+                directory(services.services().baseDir(), listing), providers.completions()));
+        output  = new TestOutputCapture();
         output.startCapture();
     }
 
     @AfterEach
     public void releaseOutput() {
         output.stopCapture();
-        catalogue.close();
-        ProviderModelListing.resetForTesting();
     }
 
     /**
-     * The catalogue this machine holds, less one provider.
+     * The connectors over a catalogue that carries Anthropic and not {@link #SELF_LISTING}, and
+     * over the providers' own lists as the test stubs them.
      *
-     * <p>The catalogue comes from models.dev through a cache in the user's home directory, and
-     * models.dev adds providers. The tests here are about a connector the catalogue does not carry,
-     * so they say so rather than depend on what models.dev lists today.</p>
+     * <p>The real catalogue comes from models.dev, and models.dev adds providers. The tests here
+     * are about a connector the catalogue does not carry, so they say what it carries rather than
+     * depend on what models.dev lists today.</p>
      *
-     * @param providerId the provider the catalogue leaves out
-     * @return the static mock, to be closed after the test
+     * @param baseDir  the directory the catalogue keeps its copy in
+     * @param listings what each provider says it serves
+     * @return the directory the command is given
      */
-    private static MockedStatic<ModelCatalog> aCatalogueWithout(String providerId) {
-        ModelCatalog real = ModelCatalog.getInstance();
-        Map<String, ModelsDevProvider> providers = new LinkedHashMap<>(real.getProviders());
-        providers.remove(providerId);
-
-        ModelCatalog without = spy(real);
-        doReturn(providers).when(without).getProviders();
-        doAnswer(call -> providers.get(call.<String>getArgument(0)))
-                .when(without).getProvider(anyString());
-
-        MockedStatic<ModelCatalog> mock =
-                mockStatic(ModelCatalog.class, Mockito.CALLS_REAL_METHODS);
-        mock.when(ModelCatalog::getInstance).thenReturn(without);
-        return mock;
+    private static ModelDirectory directory(Path baseDir, ProviderModelListing listings) {
+        ModelCatalog catalogue = PinnedCatalog.of(baseDir, Map.of(
+                "anthropic", provider(PinnedCatalog.model("claude-sonnet-4-5", 200_000, 64_000),
+                                      PinnedCatalog.model("claude-opus-4-1", 200_000, 32_000))));
+        return new ModelDirectory(new ProviderRegistry(), catalogue, listings,
+                                  new ContextWindow(catalogue));
     }
 
     @Test
     public void aconnectorThatPublishesItsOwnListIsCountedRatherThanCalledEmpty() {
-        try (MockedStatic<ProviderModelListing> listing = listing(named("a", "b", "c"))) {
-            new ModelsCommand().execute(new String[] {});
-        }
+        listing(named("a", "b", "c"));
+        models.execute(new String[] {});
 
         assertThat(rowFor(SELF_LISTING))
                 .as("the provider named three models, so the table must not say none")
@@ -109,9 +104,8 @@ public class AconnectorIsCountedByWhatItWillActuallyListTest {
 
     @Test
     public void aconnectorThatCouldAnswerButDidNotIsAdashRatherThanAzero() {
-        try (MockedStatic<ProviderModelListing> listing = listing(List.of())) {
-            new ModelsCommand().execute(new String[] {});
-        }
+        listing(List.of());
+        models.execute(new String[] {});
 
         assertThat(rowFor(SELF_LISTING)).endsWith("-");
         assertThat(output.getAllOutput())
@@ -121,9 +115,8 @@ public class AconnectorIsCountedByWhatItWillActuallyListTest {
 
     @Test
     public void aconnectorTheCatalogueCarriesIsCountedFromTheCatalogue() {
-        try (MockedStatic<ProviderModelListing> listing = listing(List.of())) {
-            new ModelsCommand().execute(new String[] {});
-        }
+        listing(List.of());
+        models.execute(new String[] {});
 
         // Anthropic is in the catalogue, so its count is known without asking anyone.
         assertThat(rowFor("anthropic")).doesNotEndWith("-").doesNotEndWith(" 0");
@@ -131,9 +124,8 @@ public class AconnectorIsCountedByWhatItWillActuallyListTest {
 
     @Test
     public void thesummarySaysWhichCommandSelectsAmodel() {
-        try (MockedStatic<ProviderModelListing> listing = listing(List.of())) {
-            new ModelsCommand().execute(new String[] {});
-        }
+        listing(List.of());
+        models.execute(new String[] {});
 
         String printed = output.getAllOutput();
         assertThat(printed).contains("Choosing a model");
@@ -145,9 +137,8 @@ public class AconnectorIsCountedByWhatItWillActuallyListTest {
 
     @Test
     public void alistingOfOneConnectorSaysWhatToTypeNext() {
-        try (MockedStatic<ProviderModelListing> listing = listing(named("gpt-x"))) {
-            new ModelsCommand().execute(new String[] {SELF_LISTING});
-        }
+        listing(named("gpt-x"));
+        models.execute(new String[] {SELF_LISTING});
 
         assertThat(output.getAllOutput()).contains("models use " + SELF_LISTING + " <model>");
     }
@@ -156,9 +147,8 @@ public class AconnectorIsCountedByWhatItWillActuallyListTest {
     public void searchFindsAmodelOnlyTheConnectorKnowsAbout() {
         // The catalogue has no entry for this provider, so before this the search covered every
         // provider except the ones the user had actually configured.
-        try (MockedStatic<ProviderModelListing> listing = listing(named("zzz-unique-model"))) {
-            new ModelsCommand().execute(new String[] {"find", "zzz-unique"});
-        }
+        listing(named("zzz-unique-model"));
+        models.execute(new String[] {"find", "zzz-unique"});
 
         String printed = output.getAllOutput();
         assertThat(printed).contains("zzz-unique-model");
@@ -168,21 +158,16 @@ public class AconnectorIsCountedByWhatItWillActuallyListTest {
     /**
      * Stubs the live listing so no test here depends on a provider being reachable.
      *
-     * @param models what every asked provider answers with
-     * @return the static mock, to be closed by the caller
+     * @param named what every asked provider answers with
      */
-    private static MockedStatic<ProviderModelListing> listing(List<ModelsDevModel> models) {
-        MockedStatic<ProviderModelListing> mock = mockStatic(ProviderModelListing.class);
-        mock.when(() -> ProviderModelListing.supports(any(ProviderConnector.class))).thenReturn(true);
-        mock.when(() -> ProviderModelListing.fetch(any(), any(), any())).thenReturn(models);
-        mock.when(() -> ProviderModelListing.fetchForEveryConnector(any(), any(), any()))
-            .thenReturn(models);
-        return mock;
+    private void listing(List<ModelsDevModel> named) {
+        when(listing.fetch(any(), any(), any())).thenReturn(named);
+        when(listing.fetchForEveryConnector(any(), any(), any())).thenReturn(named);
     }
 
     /** @return one catalogue-shaped entry per id */
     private static List<ModelsDevModel> named(String... ids) {
-        return java.util.Arrays.stream(ids).map(id -> {
+        return Arrays.stream(ids).map(id -> {
             ModelsDevModel model = new ModelsDevModel();
             model.setId(id);
             model.setName(id);

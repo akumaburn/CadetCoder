@@ -1,14 +1,24 @@
 package com.eonmux.cadetcoder.agents;
 
-import com.eonmux.cadetcoder.OutputFormatter;
+import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.jobs.BackgroundWork;
+import com.eonmux.cadetcoder.jobs.JobRegistry;
+import com.eonmux.cadetcoder.testing.Await;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.testing.TestClock;
+import com.eonmux.cadetcoder.timers.TimerRegistry;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
 import org.junit.After;
 import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.BrokenBarrierException;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -16,6 +26,13 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 
 /** Scheduling, isolation and attribution of a worker run. */
 public class WorkerPoolTest {
+
+    /** The registers a worker's ended timer scope is disposed of in. */
+    private final BackgroundWork background = new BackgroundWork(new TimerRegistry(TestClock.standing()),
+                                                                 new JobRegistry(ManualTicker.standing()),
+                                                                 new WorkerRegistry());
+    private final WorkerPool     pool       = new WorkerPool(new Configuration().getPerformance(),
+                                                             background::scopeEnded);
 
     @After
     public void tearDown() {
@@ -30,19 +47,24 @@ public class WorkerPoolTest {
         return tasks;
     }
 
-    @Test
+    @Test (timeout = 15_000)
     public void resultsComeBackInTaskOrderNotCompletionOrder() {
         // Worker 3 finishes first. If results followed completion order, "Worker 1" would name a
         // different worker on every run and `workers show 2` would be meaningless.
-        List<WorkerResult> results = WorkerPool.run(tasks(3), 0, null, (task, steps) -> {
-            try {
-                Thread.sleep((4 - task.index()) * 60L);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+        System.setProperty(WorkerPool.CONCURRENCY_PROPERTY, "3");
+        List<Integer>      finished = new CopyOnWriteArrayList<>();
+        CountDownLatch[]   done     = {null, new CountDownLatch(1), new CountDownLatch(1), new CountDownLatch(1)};
+        List<WorkerResult> results  = pool.run(tasks(3), 0, null, (task, steps) -> {
+            // Each waits for the one after it, so they finish 3, 2, 1.
+            if (task.index() < 3) {
+                await(done[task.index() + 1]);
             }
+            finished.add(task.index());
+            done[task.index()].countDown();
             return 0;
         });
 
+        assertThat(finished).as("the workers finished in reverse").containsExactly(3, 2, 1);
         assertThat(results).hasSize(3);
         assertThat(results.get(0).task().task()).isEqualTo("task 1");
         assertThat(results.get(1).task().task()).isEqualTo("task 2");
@@ -53,7 +75,7 @@ public class WorkerPoolTest {
     public void eachWorkersOutputIsKeptSeparateFromItsSiblings() {
         // The reason output is captured per thread at all. Concurrent writes to one stream cannot be
         // attributed afterwards, so a run of several workers would be one unreadable interleaving.
-        List<WorkerResult> results = WorkerPool.run(tasks(3), 0, null, (task, steps) -> {
+        List<WorkerResult> results = pool.run(tasks(3), 0, null, (task, steps) -> {
             for (int i = 0; i < 20; i++) {
                 OutputFormatter.println(task.name() + " line " + i);
                 Thread.yield();
@@ -71,7 +93,7 @@ public class WorkerPoolTest {
 
     @Test
     public void oneWorkerFailingDoesNotStopTheOthers() {
-        List<WorkerResult> results = WorkerPool.run(tasks(3), 0, null, (task, steps) -> {
+        List<WorkerResult> results = pool.run(tasks(3), 0, null, (task, steps) -> {
             if (task.index() == 2) {
                 throw new IllegalStateException("worker 2 exploded");
             }
@@ -86,7 +108,7 @@ public class WorkerPoolTest {
     @Test
     public void aNonZeroExitIsReportedAsFailureRatherThanSuccess() {
         List<WorkerResult> results =
-                WorkerPool.run(tasks(1), 0, null, (task, steps) -> 1);
+                pool.run(tasks(1), 0, null, (task, steps) -> 1);
 
         assertThat(results.get(0).status()).isEqualTo(WorkerResult.Status.FAILED);
         assertThat(results.get(0).failure()).contains("exit code 1");
@@ -96,8 +118,8 @@ public class WorkerPoolTest {
     public void aWorkerCannotStartMoreWorkers() {
         // AgentCommand's recursion guard is thread-local, and a worker runs on a new thread, so it
         // does not inherit one. Without an explicit refusal, workers could multiply without bound.
-        List<WorkerResult> results = WorkerPool.run(tasks(1), 0, null, (task, steps) -> {
-            Throwable thrown = catchThrowable(() -> WorkerPool.run(tasks(2), 0, null, (t, s) -> 0));
+        List<WorkerResult> results = pool.run(tasks(1), 0, null, (task, steps) -> {
+            Throwable thrown = catchThrowable(() -> pool.run(tasks(2), 0, null, (t, s) -> 0));
             assertThat(thrown).isInstanceOf(IllegalStateException.class);
             return 0;
         });
@@ -105,30 +127,32 @@ public class WorkerPoolTest {
         assertThat(results.get(0).succeeded()).isTrue();
     }
 
-    @Test
+    @Test (timeout = 15_000)
     public void noMoreThanTheConfiguredNumberRunAtOnce() throws Exception {
         // The provider, not the machine, is the limit: every worker is a full agentic loop against
         // one account and one rate limit.
         System.setProperty(WorkerPool.CONCURRENCY_PROPERTY, "2");
         AtomicInteger live = new AtomicInteger();
         AtomicInteger peak = new AtomicInteger();
-        CountDownLatch done = new CountDownLatch(1);
+        // Workers meet in pairs, so two are certainly running together each time: a third let in
+        // alongside them would be counted.
+        CyclicBarrier pair = new CyclicBarrier(2);
 
-        WorkerPool.run(tasks(6), 0, null, (task, steps) -> {
+        pool.run(tasks(6), 0, null, (task, steps) -> {
             int now = live.incrementAndGet();
             peak.accumulateAndGet(now, Math::max);
             try {
-                Thread.sleep(40);
+                pair.await(10, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+            } catch (BrokenBarrierException | TimeoutException e) {
+                throw new IllegalStateException("a worker was left without a partner", e);
             }
             live.decrementAndGet();
             return 0;
         });
-        done.countDown();
-        assertThat(done.await(1, TimeUnit.SECONDS)).isTrue();
 
-        assertThat(peak.get()).isLessThanOrEqualTo(2);
+        assertThat(peak.get()).isEqualTo(2);
     }
 
     /**
@@ -143,7 +167,7 @@ public class WorkerPoolTest {
     public void progressIsReportedOncePerWorker() {
         List<String> seen = new CopyOnWriteArrayList<>();
 
-        WorkerPool.run(tasks(3), 0, r -> seen.add(r.task().name()), (task, steps) -> 0);
+        pool.run(tasks(3), 0, r -> seen.add(r.task().name()), (task, steps) -> 0);
 
         assertThat(seen).containsExactlyInAnyOrder("Worker 1", "Worker 2", "Worker 3");
     }
@@ -151,23 +175,46 @@ public class WorkerPoolTest {
     @Test
     public void moreWorkersThanTheCapIsRefusedRatherThanSilentlyTrimmed() {
         Throwable thrown = catchThrowable(
-                () -> WorkerPool.run(tasks(WorkerPool.MAX_WORKERS + 1), 0, null, (t, s) -> 0));
+                () -> pool.run(tasks(WorkerPool.MAX_WORKERS + 1), 0, null, (t, s) -> 0));
 
         assertThat(thrown).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
     public void anEmptyRunIsAllowedAndDoesNothing() {
-        assertThat(WorkerPool.run(List.of(), 0, null, (t, s) -> 0)).isEmpty();
+        assertThat(pool.run(List.of(), 0, null, (t, s) -> 0)).isEmpty();
     }
 
     @Test
-    public void theActivityCounterIsClearedWhenTheRunEnds() {
-        WorkerPool.run(tasks(2), 0, null, (task, steps) -> 0);
+    public void theProgressIsGoneWhenTheRunEnds() {
+        WorkerRegistry workers = new WorkerRegistry();
+        WorkerRun      run     = pool.start(tasks(2), 0, null, (task, steps) -> 0);
+        workers.setActive(run);
 
-        // Left set, the status line would claim workers were running for the rest of the session.
-        assertThat(WorkerActivity.active()).isFalse();
-        assertThat(WorkerActivity.describe()).isEmpty();
+        assertThat(run.await(10_000)).isTrue();
+        // Left showing, the status line would claim workers were running for the rest of the
+        // session.
+        assertThat(workers.progress()).isEmpty();
+    }
+
+    @Test (timeout = 15_000)
+    public void theProgressCountsTheWorkersThatHaveFinished() throws InterruptedException {
+        WorkerRegistry workers = new WorkerRegistry();
+        CountDownLatch release = new CountDownLatch(1);
+        WorkerRun      run     = pool.start(tasks(2), 0, null, (task, steps) -> {
+            if (task.index() == 2) {
+                await(release);
+            }
+            return 0;
+        });
+        workers.setActive(run);
+        try {
+            Await.until("the first worker to finish", () -> run.finishedCount() >= 1);
+            assertThat(workers.progress()).contains("1/2 workers done");
+        } finally {
+            release.countDown();
+        }
+        assertThat(run.await(10_000)).isTrue();
     }
 
     @Test (timeout = 15_000)
@@ -176,18 +223,20 @@ public class WorkerPoolTest {
         // every submission is rejected. Before, that escaped the coordinator before its finally
         // block, and nothing ever counted the latch down -- await(0) below would never return, and
         // the status line would claim workers were running for the rest of the session.
-        WorkerRun run = WorkerPool.start(tasks(3), 0, null, (task, steps) -> 0);
+        WorkerRegistry workers = new WorkerRegistry();
+        WorkerRun      run     = pool.start(tasks(3), 0, null, (task, steps) -> 0);
+        workers.setActive(run);
         run.cancel();
 
         assertThat(run.await(10_000)).isTrue();
-        assertThat(WorkerActivity.active()).isFalse();
+        assertThat(workers.progress()).isEmpty();
     }
 
     @Test (timeout = 15_000)
     public void aWorkerThatThrowsAnErrorIsReportedRatherThanLosingTheRun() {
         // An Error is not a RuntimeException, so it passes the worker's own guard and surfaces
         // through the coordinator. The run must still complete and say what happened.
-        List<WorkerResult> results = WorkerPool.run(tasks(2), 0, null, (task, steps) -> {
+        List<WorkerResult> results = pool.run(tasks(2), 0, null, (task, steps) -> {
             if (task.index() == 1) {
                 throw new StackOverflowError("too deep");
             }
@@ -197,7 +246,6 @@ public class WorkerPoolTest {
         assertThat(results).hasSize(2);
         assertThat(results.get(0).status()).isEqualTo(WorkerResult.Status.FAILED);
         assertThat(results.get(1).status()).isEqualTo(WorkerResult.Status.COMPLETED);
-        assertThat(WorkerActivity.active()).isFalse();
     }
 
     /**
@@ -215,7 +263,7 @@ public class WorkerPoolTest {
         CountDownLatch      letSlowGo   = new CountDownLatch(1);
         List<String>        told        = new CopyOnWriteArrayList<>();
 
-        WorkerRun run = WorkerPool.start(tasks(2), 0, result -> told.add(result.task().name()),
+        WorkerRun run = pool.start(tasks(2), 0, result -> told.add(result.task().name()),
                                          (task, steps) -> {
             if (task.index() == 1) {
                 await(letSlowGo);
@@ -228,9 +276,7 @@ public class WorkerPoolTest {
         assertThat(fastOneDone.await(10, TimeUnit.SECONDS)).isTrue();
         // The second worker has returned. Its result has to reach the run without waiting on the
         // first, which is still blocked.
-        for (int waited = 0; waited < 1_000 && told.isEmpty(); waited++) {
-            Thread.sleep(10);
-        }
+        Await.until("the finished worker to be reported", () -> !told.isEmpty());
 
         assertThat(told)
                 .as("the worker that finished is the one reported, while the other is still going")
@@ -251,7 +297,7 @@ public class WorkerPoolTest {
      */
     @Test (timeout = 15_000)
     public void whatAworkerSaidBeforeItFailedIsInItsResult() {
-        List<WorkerResult> results = WorkerPool.run(tasks(1), 0, null, (task, steps) -> {
+        List<WorkerResult> results = pool.run(tasks(1), 0, null, (task, steps) -> {
             OutputFormatter.printInfo("got as far as here");
             throw new IllegalStateException("and then broke");
         });

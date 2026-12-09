@@ -1,11 +1,17 @@
 package com.eonmux.cadetcoder.util;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-
+import java.io.IOException;
+import java.nio.file.FileVisitOption;
+import java.nio.file.FileVisitResult;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.EnumSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
@@ -16,13 +22,18 @@ import java.util.regex.PatternSyntaxException;
  * <h2>Why the start directory is the whole point</h2>
  *
  * <p>Every project walk in this codebase starts at {@code Paths.get(".")}, and
- * {@code Paths.get(".").getFileName()} is {@code "."} -- which {@code startsWith(".")}. Four copies
- * of this predicate tested the name without exempting the directory the walk began at, so they
- * pruned the start directory and visited <em>nothing</em>. They did not fail; they returned "not
- * found" for every input, which is indistinguishable from an honest miss. Three other copies had
- * already been fixed individually, which is exactly why the remaining four were never noticed.</p>
+ * {@code Paths.get(".").getFileName()} is {@code "."} -- which {@code startsWith(".")}. A
+ * predicate that tests the name without exempting the directory the walk begins at prunes the
+ * start directory and visits <em>nothing</em>; it does not fail, it reports "not found" for every
+ * input, which is indistinguishable from an honest miss. Copies of it fixed one at a time hide the
+ * ones that were not.</p>
  *
- * <p>So there is one copy now. The start directory is never pruned, whatever it is called.</p>
+ * <p>So this is the one copy, and the start directory is never pruned, whatever it is called.</p>
+ *
+ * <p>One instance serves a run, over its indexing settings, so every walk agrees on what is
+ * excluded.</p>
+ *
+ * <p>Thread-safe: the compiled exclude list is read and replaced under the instance's lock.</p>
  */
 public final class ProjectTreeWalk {
 
@@ -35,7 +46,20 @@ public final class ProjectTreeWalk {
     private static final Set<String> BUILD_OUTPUT_DIRECTORIES =
             Set.of("target", "build", "node_modules", "dist", "out", "bin", "obj");
 
-    private ProjectTreeWalk() {
+    /** The exclude list, followed as it stands at each walk. */
+    private final WalkExclusions exclusions;
+
+    /** The configured array the {@link #compiled} list was built from; null until one is. */
+    private String[]        compiledFor;
+    /** {@link #compiledFor}, compiled. Patterns are matched per directory, so this is not rebuilt. */
+    private List<Exclusion> compiled = List.of();
+
+    /**
+     * @param exclusions what a walk skips: the indexing settings, whose {@code excludePatterns}
+     *                   name it
+     */
+    public ProjectTreeWalk(WalkExclusions exclusions) {
+        this.exclusions = Objects.requireNonNull(exclusions, "exclusions");
     }
 
     /**
@@ -60,7 +84,7 @@ public final class ProjectTreeWalk {
      * @param directory the directory the visitor is about to descend into
      * @return {@code true} to skip the subtree
      */
-    public static boolean isPruned(Path startPath, Path directory) {
+    public boolean isPruned(Path startPath, Path directory) {
         if (directory == null || directory.equals(startPath)) {
             return false;
         }
@@ -72,6 +96,79 @@ public final class ProjectTreeWalk {
     }
 
     /**
+     * Walks {@code start} for the first file of exactly this name.
+     *
+     * @param start    the directory to walk
+     * @param fileName the name to look for
+     * @return where it is, or {@code null} when that directory does not have one
+     * @throws IOException if a directory of the walk cannot be read
+     */
+    public String firstFileNamed(Path start, String fileName) throws IOException {
+        FirstNamed search = new FirstNamed(start, fileName, Kind.FILE);
+        Files.walkFileTree(start, search);
+        return search.found;
+    }
+
+    /**
+     * Walks {@code start}, at most {@code maxDepth} levels down, for the first directory of exactly
+     * this name.
+     *
+     * @param start    the directory to walk
+     * @param dirName  the name to look for
+     * @param maxDepth how many levels below {@code start} are looked at
+     * @return where it is, or {@code null} when there is none that close
+     * @throws IOException if a directory of the walk cannot be read
+     */
+    public String firstDirectoryNamed(Path start, String dirName, int maxDepth) throws IOException {
+        FirstNamed search = new FirstNamed(start, dirName, Kind.DIRECTORY);
+        Files.walkFileTree(start, EnumSet.noneOf(FileVisitOption.class), maxDepth, search);
+        return search.found;
+    }
+
+    /** What a {@link FirstNamed} walk is looking for. */
+    private enum Kind { FILE, DIRECTORY }
+
+    /**
+     * Stops at the first entry of the kind and name searched for, skipping what this walk prunes.
+     *
+     * <p>Not thread-safe; one instance serves one walk.</p>
+     */
+    private final class FirstNamed extends SimpleFileVisitor<Path> {
+        private final Path   start;
+        private final String name;
+        private final Kind   kind;
+        private       String found;
+
+        FirstNamed(Path start, String name, Kind kind) {
+            this.start = start;
+            this.name  = name;
+            this.kind  = kind;
+        }
+
+        @Override
+        public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+            if (isPruned(start, dir)) {
+                return FileVisitResult.SKIP_SUBTREE;
+            }
+            return kind == Kind.DIRECTORY ? stopAtMatch(dir) : FileVisitResult.CONTINUE;
+        }
+
+        @Override
+        public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+            return kind == Kind.FILE ? stopAtMatch(file) : FileVisitResult.CONTINUE;
+        }
+
+        private FileVisitResult stopAtMatch(Path entry) {
+            Path entryName = entry.getFileName();
+            if (entryName != null && entryName.toString().equals(name)) {
+                found = entry.toString();
+                return FileVisitResult.TERMINATE;
+            }
+            return FileVisitResult.CONTINUE;
+        }
+    }
+
+    /**
      * Whether a single path component names a directory a project walk skips.
      *
      * <p>{@code "."} and {@code ".."} are relative-path components, not hidden directories, and are
@@ -80,7 +177,7 @@ public final class ProjectTreeWalk {
      * @param name one path component
      * @return {@code true} when a directory of that name is skipped
      */
-    public static boolean isPrunedName(String name) {
+    public boolean isPrunedName(String name) {
         if (name == null || name.isEmpty() || name.equals(".") || name.equals("..")) {
             return false;
         }
@@ -106,7 +203,7 @@ public final class ProjectTreeWalk {
      * @param name one path component
      * @return {@code true} when a directory of that name is excluded by configuration
      */
-    public static boolean isExcludedName(String name) {
+    public boolean isExcludedName(String name) {
         if (name == null || name.isEmpty()) {
             return false;
         }
@@ -116,17 +213,6 @@ public final class ProjectTreeWalk {
             }
         }
         return false;
-    }
-
-    /**
-     * Drops the compiled exclude list so the next walk reads the configuration again.
-     *
-     * <p>For {@code config indexing.excludePatterns}, which changes the answer, and for tests, which
-     * would otherwise inherit whichever configuration happened to be loaded first.</p>
-     */
-    public static synchronized void forgetConfiguredExclusions() {
-        compiledFor = null;
-        compiled    = List.of();
     }
 
     /** One configured pattern, resolved once into the way it will be matched. */
@@ -151,17 +237,12 @@ public final class ProjectTreeWalk {
         }
     }
 
-    /** The configured array the {@link #compiled} list was built from; null until one is. */
-    private static String[]        compiledFor;
-    /** {@link #compiledFor}, compiled. Patterns are matched per directory, so this is not rebuilt. */
-    private static List<Exclusion> compiled = List.of();
-
     /**
      * The exclude list, compiled, rebuilt only when the configuration has changed.
      *
      * @return one entry per configured pattern
      */
-    private static synchronized List<Exclusion> exclusions() {
+    private synchronized List<Exclusion> exclusions() {
         String[] configured = configuredPatterns();
         if (!Arrays.equals(configured, compiledFor)) {
             List<Exclusion> rebuilt = new ArrayList<>(configured.length);
@@ -179,21 +260,10 @@ public final class ProjectTreeWalk {
     /**
      * What the user's configuration says to exclude.
      *
-     * @return the configured patterns, or the shipped list when the configuration cannot be read --
-     *         a walk is not worth failing over a setting, and the shipped list is what the setting
-     *         holds by default anyway
+     * @return the configured patterns, compared with the last ones compiled on every walk, so a
+     *         change made with {@code config indexing.excludePatterns} applies to the next walk
      */
-    private static String[] configuredPatterns() {
-        try {
-            String[] configured = ConfigManager.getInstance().getConfig()
-                                               .getIndexing().getExcludePatterns();
-            return configured == null ? shippedPatterns() : configured;
-        } catch (RuntimeException unreadable) {
-            return shippedPatterns();
-        }
-    }
-
-    private static String[] shippedPatterns() {
-        return BUILD_OUTPUT_DIRECTORIES.stream().sorted().toArray(String[]::new);
+    private String[] configuredPatterns() {
+        return exclusions.getExcludePatterns();
     }
 }

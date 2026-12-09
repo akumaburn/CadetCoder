@@ -1,9 +1,10 @@
 package com.eonmux.cadetcoder.jobs;
 
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import com.eonmux.cadetcoder.testing.Await;
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.eonmux.cadetcoder.timers.TimerScope;
 
 import java.io.File;
@@ -43,15 +44,16 @@ public class AjobOutlivesTheStepThatStartedItTest {
 
     private static final File HERE = new File(System.getProperty("user.dir"));
 
-    @BeforeEach
+    private final JobRegistry jobs = new JobRegistry(ManualTicker.standing());
+
     @AfterEach
-    public void noJobsLeftOver() {
-        JobRegistry.clear();
+    public void noJobsLeftRunning() {
+        jobs.stopAll();
     }
 
     /** Starts a command and waits for it to finish, so what it printed is all in. */
     private BackgroundJob ran(String command) throws IOException, InterruptedException {
-        BackgroundJob job = JobRegistry.start(command, null, HERE);
+        BackgroundJob job = jobs.start(command, null, HERE);
         assertThat(job.awaitEnd(Duration.ofSeconds(20)))
                 .as("the command should have finished well inside the wait")
                 .isTrue();
@@ -62,13 +64,13 @@ public class AjobOutlivesTheStepThatStartedItTest {
     void thecallReturnsWhileTheCommandIsStillRunning() throws Exception {
         long started = System.currentTimeMillis();
 
-        BackgroundJob job = JobRegistry.start("sleep 5", "a slow one", HERE);
+        BackgroundJob job = jobs.start("sleep 5", "a slow one", HERE);
         long elapsed = System.currentTimeMillis() - started;
 
         assertThat(elapsed).as("starting must not wait for the command").isLessThan(3000L);
         assertThat(job.state()).isEqualTo(BackgroundJob.State.RUNNING);
         assertThat(job.isDone()).isFalse();
-        assertThat(JobRegistry.running()).contains(job);
+        assertThat(jobs.running()).contains(job);
         assertThat(job.description()).isEqualTo("a slow one");
     }
 
@@ -103,7 +105,7 @@ public class AjobOutlivesTheStepThatStartedItTest {
 
     @Test
     void ajobCanBeStoppedAndSaysThatIsWhatHappened() throws Exception {
-        BackgroundJob job = JobRegistry.start("sleep 30", null, HERE);
+        BackgroundJob job = jobs.start("sleep 30", null, HERE);
 
         assertThat(job.stop()).isTrue();
         assertThat(job.isDone()).isTrue();
@@ -114,13 +116,10 @@ public class AjobOutlivesTheStepThatStartedItTest {
 
     @Test
     void stoppingAjobEndsWhatItLeftRunning() throws Exception {
-        BackgroundJob job = JobRegistry.start("sleep 30 & sleep 30", null, HERE);
-        List<ProcessHandle> children = List.of();
-        for (int i = 0; i < 250 && children.size() < 2; i++) {
-            Thread.sleep(20);
-            children = ProcessHandle.of(job.pid().orElseThrow()).orElseThrow()
-                                    .descendants().toList();
-        }
+        BackgroundJob job = jobs.start("sleep 30 & sleep 30", null, HERE);
+        ProcessHandle shell = ProcessHandle.of(job.pid().orElseThrow()).orElseThrow();
+        Await.until("both children to start", () -> shell.descendants().count() >= 2);
+        List<ProcessHandle> children = shell.descendants().toList();
         assertThat(children).hasSize(2);
 
         assertThat(job.stop()).isTrue();
@@ -134,10 +133,10 @@ public class AjobOutlivesTheStepThatStartedItTest {
     @Test
     void thereIsAceilingOnHowManyRunAtOnce() throws Exception {
         for (int i = 0; i < JobRegistry.MAX_RUNNING; i++) {
-            JobRegistry.start("sleep 20", null, HERE);
+            jobs.start("sleep 20", null, HERE);
         }
 
-        assertThatThrownBy(() -> JobRegistry.start("sleep 20", null, HERE))
+        assertThatThrownBy(() -> jobs.start("sleep 20", null, HERE))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("stop one before starting another");
     }
@@ -146,11 +145,11 @@ public class AjobOutlivesTheStepThatStartedItTest {
     void afinishedJobIsAnnouncedOnceAndOnlyOnce() throws Exception {
         BackgroundJob job = ran("echo done");
 
-        List<BackgroundJob> first = JobRegistry.takeFinished();
-        JobRegistry.delivered();
+        List<BackgroundJob> first = jobs.takeFinished();
+        jobs.delivered();
 
         assertThat(first).containsExactly(job);
-        assertThat(JobRegistry.takeFinished())
+        assertThat(jobs.takeFinished())
                 .as("announced twice, the model is told the build finished again")
                 .isEmpty();
     }
@@ -159,9 +158,9 @@ public class AjobOutlivesTheStepThatStartedItTest {
     void anAnnouncementThatNeverReachedThemodelIsOwedAgain() throws Exception {
         BackgroundJob job = ran("echo done");
 
-        assertThat(JobRegistry.takeFinished()).containsExactly(job);
-        assertThat(JobRegistry.returnUndelivered()).isEqualTo(1);
-        assertThat(JobRegistry.takeFinished())
+        assertThat(jobs.takeFinished()).containsExactly(job);
+        assertThat(jobs.returnUndelivered()).isEqualTo(1);
+        assertThat(jobs.takeFinished())
                 .as("the prompt was never sent, so nobody has been told yet")
                 .containsExactly(job);
     }
@@ -169,14 +168,14 @@ public class AjobOutlivesTheStepThatStartedItTest {
 
     @Test
     void ajobIsAnnouncedToTheScopeThatStartedItAndNotToAnother() {
-        TimerScope.in("Worker 1", () -> {
+        TimerScope.in("Worker 1", jobs::scopeEnded, () -> {
             BackgroundJob job = ranQuietly("echo done");
 
-            TimerScope.in("Worker 2", () -> assertThat(JobRegistry.takeFinished())
+            TimerScope.in("Worker 2", jobs::scopeEnded, () -> assertThat(jobs.takeFinished())
                     .as("Worker 2 did not start it and must not be told it has finished")
                     .isEmpty());
 
-            assertThat(JobRegistry.takeFinished())
+            assertThat(jobs.takeFinished())
                     .as("the scope that started it is the scope that is owed the ending")
                     .containsExactly(job);
         });
@@ -185,11 +184,11 @@ public class AjobOutlivesTheStepThatStartedItTest {
     @Test
     void ajobOutlivingItsWorkerIsAnnouncedToTheSession() throws Exception {
         BackgroundJob[] started = new BackgroundJob[1];
-        TimerScope.in("Worker 1", () -> started[0] = ranQuietly("echo done"));
+        TimerScope.in("Worker 1", jobs::scopeEnded, () -> started[0] = ranQuietly("echo done"));
 
         // The worker is gone. Its name will be given to the next run's first worker, so a notice
         // still owed to it would be read by somebody who never started anything.
-        assertThat(JobRegistry.takeFinished())
+        assertThat(jobs.takeFinished())
                 .as("the session inherits what the worker never collected")
                 .containsExactly(started[0]);
     }
@@ -197,13 +196,13 @@ public class AjobOutlivesTheStepThatStartedItTest {
     @Test
     void aworkerThatTookAnAnnouncementAndVanishedDoesNotTakeItAway() throws Exception {
         BackgroundJob[] started = new BackgroundJob[1];
-        TimerScope.in("Worker 1", () -> {
+        TimerScope.in("Worker 1", jobs::scopeEnded, () -> {
             started[0] = ranQuietly("echo done");
-            assertThat(JobRegistry.takeFinished()).containsExactly(started[0]);
+            assertThat(jobs.takeFinished()).containsExactly(started[0]);
             // No delivered() and no returnUndelivered(): the worker ends holding it.
         });
 
-        assertThat(JobRegistry.takeFinished())
+        assertThat(jobs.takeFinished())
                 .as("a prompt nobody sent leaves the ending still owed to somebody")
                 .containsExactly(started[0]);
     }
@@ -211,7 +210,7 @@ public class AjobOutlivesTheStepThatStartedItTest {
     /** More than a pipe holds, so the process ends while the reader still has lines to copy. */
     @Test
     void ajobIsDoneOnlyOnceWhatItPrintedIsAllRead() throws Exception {
-        BackgroundJob job = JobRegistry.start("seq 1 200000", null, HERE);
+        BackgroundJob job = jobs.start("seq 1 200000", null, HERE);
 
         assertThat(job.awaitEnd(Duration.ofSeconds(20))).isTrue();
 
@@ -224,7 +223,7 @@ public class AjobOutlivesTheStepThatStartedItTest {
     /** A child left running holds the pipe open, and must not keep the job from ending. */
     @Test
     void achildHoldingTheOutputOpenDoesNotKeepTheJobRunning() throws Exception {
-        BackgroundJob job = JobRegistry.start("echo started; sleep 10 &", null, HERE);
+        BackgroundJob job = jobs.start("echo started; sleep 10 &", null, HERE);
 
         assertThat(job.awaitEnd(Duration.ofSeconds(5))).isTrue();
 
@@ -259,9 +258,9 @@ public class AjobOutlivesTheStepThatStartedItTest {
 
     @Test
     void ajobStillRunningIsNotAnnounced() throws Exception {
-        JobRegistry.start("sleep 20", null, HERE);
+        jobs.start("sleep 20", null, HERE);
 
-        assertThat(JobRegistry.takeFinished()).isEmpty();
+        assertThat(jobs.takeFinished()).isEmpty();
     }
 
     @Test
@@ -297,26 +296,26 @@ public class AjobOutlivesTheStepThatStartedItTest {
     void thereIsNoNoticeWhenNothingHasEnded() {
         assertThat(JobNotice.render(List.of())).isEmpty();
         assertThat(JobNotice.render(null)).isEmpty();
-        assertThat(JobNotice.dueNow()).isEmpty();
+        assertThat(JobNotice.render(jobs.takeFinished())).isEmpty();
     }
 
     @Test
     void ajobIsFoundByItsIdWithOrWithoutTheLetter() throws Exception {
-        BackgroundJob job = JobRegistry.start("sleep 20", null, HERE);
+        BackgroundJob job = jobs.start("sleep 20", null, HERE);
 
-        assertThat(JobRegistry.find(job.id())).contains(job);
-        assertThat(JobRegistry.find(job.id().substring(1))).contains(job);
-        assertThat(JobRegistry.find("j99")).isEmpty();
-        assertThat(JobRegistry.find(null)).isEmpty();
+        assertThat(jobs.find(job.id())).contains(job);
+        assertThat(jobs.find(job.id().substring(1))).contains(job);
+        assertThat(jobs.find("j99")).isEmpty();
+        assertThat(jobs.find(null)).isEmpty();
     }
 
     @Test
     void stoppingEverythingLeavesNothingRunning() throws Exception {
-        JobRegistry.start("sleep 20", null, HERE);
-        JobRegistry.start("sleep 20", null, HERE);
+        jobs.start("sleep 20", null, HERE);
+        jobs.start("sleep 20", null, HERE);
 
-        assertThat(JobRegistry.stopAll()).hasSize(2);
-        assertThat(JobRegistry.running()).isEmpty();
-        assertThat(JobRegistry.all()).as("they are still on the list, they are just over").hasSize(2);
+        assertThat(jobs.stopAll()).hasSize(2);
+        assertThat(jobs.running()).isEmpty();
+        assertThat(jobs.all()).as("they are still on the list, they are just over").hasSize(2);
     }
 }

@@ -1,15 +1,24 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
+import com.eonmux.cadetcoder.ai.AIClient;
 import com.eonmux.cadetcoder.ai.AIClientFactory;
-import com.eonmux.cadetcoder.ai.AIManager;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
-import com.eonmux.cadetcoder.error.ErrorHandler;
-import com.eonmux.cadetcoder.session.SessionManager;
+import com.eonmux.cadetcoder.ai.ClientSelection;
+import com.eonmux.cadetcoder.ai.ClientSettings;
+import com.eonmux.cadetcoder.ai.ConnectorClients;
+import com.eonmux.cadetcoder.ai.DefaultAIClientFactory;
+import com.eonmux.cadetcoder.ai.ImageChannel;
+import com.eonmux.cadetcoder.ai.ModelChoice;
+import com.eonmux.cadetcoder.ai.RequestShaping;
+import com.eonmux.cadetcoder.ai.parsing.AIAction;
+import com.eonmux.cadetcoder.ai.templates.ChatTemplateRegistry;
+import com.eonmux.cadetcoder.config.AiConfig;
+import com.eonmux.cadetcoder.config.UiConfig;
+import com.eonmux.cadetcoder.net.WireKnowledge;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestClock;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.*;
-import org.mockito.MockedStatic;
+import org.junit.rules.TemporaryFolder;
 
 import java.util.*;
 
@@ -19,15 +28,34 @@ import static org.mockito.Mockito.*;
 
 public class ChatCommandTest {
 
+    /** Inside the project, because an action may only reach files there; removed after each test. */
+    @Rule
+    public TemporaryFolder folder = TemporaryFolder.builder()
+                                                   .parentFolder(new java.io.File("target"))
+                                                   .assureDeletion()
+                                                   .build();
+
+    private TestServices      services;
     private ChatCommand       chatCommand;
     private TestOutputCapture outputCapture;
 
+    /** The clients the model is chosen from, when a test stands its own in for the program's. */
+    private AIClientFactory clients;
+
     @Before
     public void setUp() {
-        // Enable test mode to skip network calls
-        System.setProperty("cadet.test.mode", "true");
+        services      = TestServices.answeredBy(new ModelChoice() {
+            @Override
+            public AIClient choose() {
+                return theProgramsSelection().choose();
+            }
 
-        chatCommand   = new ChatCommand();
+            @Override
+            public AIClient forModel(String model) {
+                return theProgramsSelection().forModel(model);
+            }
+        });
+        chatCommand   = services.command(ChatCommand.class);
         outputCapture = new TestOutputCapture();
 
         // Reset output capture after any initialization messages
@@ -37,36 +65,36 @@ public class ChatCommandTest {
     @After
     public void tearDown() {
         outputCapture.restore();
-        // Reset singletons
-        resetSingletons();
-        // Clear test mode property
-        System.clearProperty("cadet.test.mode");
+        services.settings().getUi().setVerbosityLevel(UiConfig.VERBOSITY.NORMAL.ordinal());
     }
 
-    private void resetSingletons() {
-        try {
-            // Reset AIManager
-            java.lang.reflect.Field aiInstance = AIManager.class.getDeclaredField("instance");
-            aiInstance.setAccessible(true);
-            aiInstance.set(null, null);
+    /**
+     * The selection the program makes, over these services' own settings: no provider is
+     * configured, so the model is the local or the API client of {@link #clients}, or of the
+     * program's own factory when no test stood one in.
+     */
+    private ModelChoice theProgramsSelection() {
+        AiConfig ai       = services.settings().getAi();
+        ClientSettings         settings = new ClientSettings(
+                ai, services.settings().getUi(), services.services().baseDir(),
+                () -> services.session().getCurrentSessionId());
+        RequestShaping         shaping  = new RequestShaping(
+                new ChatTemplateRegistry(), new ImageChannel(services.directory().catalog()),
+                WireKnowledge.none());
+        return new ClientSelection(
+                ai, new ConnectorClients(settings, services.directory().providers(), shaping,
+                                         services.clock()),
+                clients != null ? clients : new DefaultAIClientFactory(settings, shaping, TestClock.standing()));
+    }
 
-            // Reset SessionManager
-            java.lang.reflect.Field sessionInstance = SessionManager.class.getDeclaredField("instance");
-            sessionInstance.setAccessible(true);
-            sessionInstance.set(null, null);
-
-            // Reset ConfigManager
-            java.lang.reflect.Field configInstance = ConfigManager.class.getDeclaredField("instance");
-            configInstance.setAccessible(true);
-            configInstance.set(null, null);
-
-            // Reset ErrorHandler
-            java.lang.reflect.Field errorInstance = ErrorHandler.class.getDeclaredField("instance");
-            errorInstance.setAccessible(true);
-            errorInstance.set(null, null);
-        } catch (Exception e) {
-            // Ignore
-        }
+    /** Points the run's settings at the model the mock client factory stands in for. */
+    private void aMockModel() {
+        AiConfig ai = services.settings().getAi();
+        ai.setModel("mock-model");
+        ai.setApiKey("test-key");
+        ai.setApiEndpoint("https://api.openai.com/v1");
+        ai.setLocalEndpoint("http://localhost:8012");
+        ai.setLocalModel("local-model");
     }
 
     @Test
@@ -79,69 +107,21 @@ public class ChatCommandTest {
         mockFactory.setApiResponse("no request provided");
         mockFactory.setApiClientAvailable(true);
 
-        // Save original factory and set mock
-        java.lang.reflect.Field factoryField = AIManager.class.getDeclaredField("clientFactory");
-        factoryField.setAccessible(true);
-        AIClientFactory originalFactory = (AIClientFactory) factoryField.get(null);
+        clients = mockFactory;
 
-        try {
-            // Use reflection to call package-private method
-            java.lang.reflect.Method setFactoryMethod =
-                    AIManager.class.getDeclaredMethod("setClientFactory", AIClientFactory.class);
-            setFactoryMethod.setAccessible(true);
-            setFactoryMethod.invoke(null, mockFactory);
+        aMockModel();
+        services.settings().getUi().setVerbosityLevel(0);
+        services.settings().getUi().setColorEnabled(true);
 
-            try (MockedStatic<SessionManager> sessionMock = mockStatic(SessionManager.class);
-                 MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class);
-                 MockedStatic<ErrorHandler> errorMock = mockStatic(ErrorHandler.class)) {
+        // Reset output capture just before executing
+        outputCapture.reset();
 
-                // Mock dependencies
-                SessionManager mockSessionManager = mock(SessionManager.class);
-                ConfigManager  mockConfigManager  = mock(ConfigManager.class);
-                Configuration  mockConfig         = mock(Configuration.class);
-                ErrorHandler   mockErrorHandler   = mock(ErrorHandler.class);
+        int result = chatCommand.execute(new String[0]);
 
-                sessionMock.when(SessionManager::getInstance).thenReturn(mockSessionManager);
-                configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-                errorMock.when(ErrorHandler::getInstance).thenReturn(mockErrorHandler);
-
-                // Mock ErrorHandler to not throw exceptions
-                doNothing().when(mockErrorHandler).handleException(any(Exception.class));
-
-                // Mock configuration properly
-                Configuration.AiConfig mockAiConfig = mock(Configuration.AiConfig.class);
-                when(mockAiConfig.getModel()).thenReturn("mock-model");
-                when(mockAiConfig.getApiKey()).thenReturn("test-key");
-                when(mockAiConfig.getApiEndpoint()).thenReturn("https://api.openai.com/v1");
-                when(mockAiConfig.getLocalEndpoint()).thenReturn("http://localhost:8012");
-                when(mockAiConfig.getLocalModel()).thenReturn("local-model");
-                when(mockConfig.getAi()).thenReturn(mockAiConfig);
-                // Mock UI config
-                Configuration.UiConfig mockUiConfig = mock(Configuration.UiConfig.class);
-                when(mockUiConfig.getVerbosityLevel()).thenReturn(0);
-                when(mockUiConfig.isColorEnabled()).thenReturn(true);
-                when(mockConfig.getUi()).thenReturn(mockUiConfig);
-
-                when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-                when(mockSessionManager.getTodoList()).thenReturn(new ArrayList<>());
-
-                // Reset output capture just before executing
-                outputCapture.reset();
-
-                int result = chatCommand.execute(new String[0]);
-
-                assertThat(result).isEqualTo(1);
-                String allOutput = outputCapture.getStdout() + outputCapture.getStderr();
-                assertThat(allOutput).contains("No request provided");
-                assertThat(allOutput).contains("cancelled");
-            }
-        } finally {
-            // Restore original factory
-            java.lang.reflect.Method setFactoryMethod =
-                    AIManager.class.getDeclaredMethod("setClientFactory", AIClientFactory.class);
-            setFactoryMethod.setAccessible(true);
-            setFactoryMethod.invoke(null, originalFactory);
-        }
+        assertThat(result).isEqualTo(1);
+        String allOutput = outputCapture.getStdout() + outputCapture.getStderr();
+        assertThat(allOutput).contains("No request provided");
+        assertThat(allOutput).contains("cancelled");
     }
 
     // Removed testExecute_NoArgumentsWithUserInput as it would require complex mocking
@@ -159,100 +139,40 @@ public class ChatCommandTest {
         mockFactory.setApiResponse(aiResponse);
         mockFactory.setApiClientAvailable(true);
 
-        // Save original factory and set mock
-        java.lang.reflect.Field factoryField = AIManager.class.getDeclaredField("clientFactory");
-        factoryField.setAccessible(true);
-        AIClientFactory originalFactory = (AIClientFactory) factoryField.get(null);
+        clients = mockFactory;
 
-        try {
-            // Use reflection to call package-private method
-            java.lang.reflect.Method setFactoryMethod =
-                    AIManager.class.getDeclaredMethod("setClientFactory", AIClientFactory.class);
-            setFactoryMethod.setAccessible(true);
-            setFactoryMethod.invoke(null, mockFactory);
+        aMockModel();
+        // Normal verbosity: which client was selected is reported on the information
+        // channel, which QUIET (0) legitimately suppresses. This test is about the
+        // request flow, not about verbosity.
+        services.settings().getUi()
+                .setVerbosityLevel(UiConfig.VERBOSITY.NORMAL.ordinal());
+        services.settings().getUi().setColorEnabled(true);
 
-            try (MockedStatic<SessionManager> sessionMock = mockStatic(SessionManager.class);
-                 MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class);
-                 MockedStatic<ErrorHandler> errorMock = mockStatic(ErrorHandler.class)) {
+        // Mock command registry
+        CommandRegistry mockRegistry = mock(CommandRegistry.class);
+        when(mockRegistry.executeCommand(eq("read"), any(String[].class))).thenReturn(0);
+        chatCommand = new ChatCommand(mockRegistry, services.conversation(), services.actionRules());
 
-                // Mock dependencies
-                SessionManager mockSessionManager = mock(SessionManager.class);
-                ConfigManager  mockConfigManager  = mock(ConfigManager.class);
-                Configuration  mockConfig         = mock(Configuration.class);
-                ErrorHandler   mockErrorHandler   = mock(ErrorHandler.class);
+        // Reset output capture just before executing
+        outputCapture.reset();
 
-                sessionMock.when(SessionManager::getInstance).thenReturn(mockSessionManager);
-                configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-                errorMock.when(ErrorHandler::getInstance).thenReturn(mockErrorHandler);
+        // Execute
+        int result = chatCommand.execute(new String[] {"show me test.txt"});
 
-                // Mock ErrorHandler to not throw exceptions
-                doNothing().when(mockErrorHandler).handleException(any(Exception.class));
-
-                // Mock configuration properly
-                Configuration.AiConfig mockAiConfig = mock(Configuration.AiConfig.class);
-                when(mockAiConfig.getModel()).thenReturn("mock-model");
-                when(mockAiConfig.getApiKey()).thenReturn("test-key");
-                when(mockAiConfig.getApiEndpoint()).thenReturn("https://api.openai.com/v1");
-                when(mockAiConfig.getLocalEndpoint()).thenReturn("http://localhost:8012");
-                when(mockAiConfig.getLocalModel()).thenReturn("local-model");
-                when(mockConfig.getAi()).thenReturn(mockAiConfig);
-                // Mock UI config
-                Configuration.UiConfig mockUiConfig = mock(Configuration.UiConfig.class);
-                // Normal verbosity: which client was selected is reported on the information
-                // channel, which QUIET (0) legitimately suppresses. This test is about the
-                // request flow, not about verbosity.
-                when(mockUiConfig.getVerbosityLevel())
-                        .thenReturn(Configuration.UiConfig.VERBOSITY.NORMAL.ordinal());
-                when(mockUiConfig.isColorEnabled()).thenReturn(true);
-                when(mockConfig.getUi()).thenReturn(mockUiConfig);
-
-                when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-                when(mockSessionManager.getTodoList()).thenReturn(new ArrayList<>());
-
-                // Mock command registry
-                CommandRegistry mockRegistry = mock(CommandRegistry.class);
-                when(mockRegistry.executeCommand(eq("read"), any(String[].class))).thenReturn(0);
-                setCommandRegistry(chatCommand, mockRegistry);
-
-                // Reset output capture just before executing
-                outputCapture.reset();
-
-                // Execute
-                int result = chatCommand.execute(new String[] {"show me test.txt"});
-
-                // Print debug output if test fails
-                String output = outputCapture.getStdout() + outputCapture.getStderr();
-                if (result != 0) {
-                    System.err.println("Test failed with result: " + result);
-                    System.err.println("Output: " + output);
-                    System.err.println("AI Response was: " + aiResponse);
-                }
-
-                // Verify - The core functionality works (AI response processing)
-                // The specific command execution details depend on mock setup
-                // The request itself is no longer echoed back: it is already on screen, twice,
-                // before the run starts. What says the chat loop ran is that it reached the model.
-                assertThat(output).contains("Using API client: mock-api-model");
-            }
-        } finally {
-            // Restore original factory
-            // Restore original factory using reflection
-            java.lang.reflect.Method setFactoryMethod =
-                    AIManager.class.getDeclaredMethod("setClientFactory", AIClientFactory.class);
-            setFactoryMethod.setAccessible(true);
-            setFactoryMethod.invoke(null, originalFactory);
+        // Print debug output if test fails
+        String output = outputCapture.getStdout() + outputCapture.getStderr();
+        if (result != 0) {
+            System.err.println("Test failed with result: " + result);
+            System.err.println("Output: " + output);
+            System.err.println("AI Response was: " + aiResponse);
         }
-    }
 
-    // Helper method to set command registry via reflection
-    private void setCommandRegistry(ChatCommand command, CommandRegistry registry) {
-        try {
-            java.lang.reflect.Field field = ChatCommand.class.getDeclaredField("commandRegistry");
-            field.setAccessible(true);
-            field.set(command, registry);
-        } catch (Exception e) {
-            fail("Failed to set command registry: " + e.getMessage());
-        }
+        // Verify - The core functionality works (AI response processing)
+        // The specific command execution details depend on mock setup
+        // The request itself is no longer echoed back: it is already on screen, twice,
+        // before the run starts. What says the chat loop ran is that it reached the model.
+        assertThat(output).contains("Using API client: mock-api-model");
     }
 
     @Test
@@ -277,74 +197,29 @@ public class ChatCommandTest {
         mockFactory.setApiResponse(aiResponse);
         mockFactory.setApiClientAvailable(true);
 
-        // Save original factory and set mock
-        java.lang.reflect.Field factoryField = AIManager.class.getDeclaredField("clientFactory");
-        factoryField.setAccessible(true);
-        AIClientFactory originalFactory = (AIClientFactory) factoryField.get(null);
+        clients = mockFactory;
 
-        try {
-            // Use reflection to call package-private method
-            java.lang.reflect.Method setFactoryMethod =
-                    AIManager.class.getDeclaredMethod("setClientFactory", AIClientFactory.class);
-            setFactoryMethod.setAccessible(true);
-            setFactoryMethod.invoke(null, mockFactory);
+        aMockModel();
 
-            try (MockedStatic<SessionManager> sessionMock = mockStatic(SessionManager.class);
-                 MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class);
-                 MockedStatic<ErrorHandler> errorMock = mockStatic(ErrorHandler.class)) {
+        // Mock command registry
+        CommandRegistry mockRegistry = mock(CommandRegistry.class);
+        when(mockRegistry.executeCommand(eq("todowrite"), any())).thenReturn(0);
+        when(mockRegistry.executeCommand(eq("read"), any())).thenReturn(0);
+        when(mockRegistry.executeCommand(eq("edit"), any())).thenReturn(0);
+        chatCommand = new ChatCommand(mockRegistry, services.conversation(), services.actionRules());
 
-                // Mock dependencies
-                SessionManager mockSessionManager = mock(SessionManager.class);
-                ConfigManager  mockConfigManager  = mock(ConfigManager.class);
-                Configuration  mockConfig         = mock(Configuration.class);
-                ErrorHandler   mockErrorHandler   = mock(ErrorHandler.class);
+        // Reset output capture just before executing
+        outputCapture.reset();
 
-                sessionMock.when(SessionManager::getInstance).thenReturn(mockSessionManager);
-                configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-                errorMock.when(ErrorHandler::getInstance).thenReturn(mockErrorHandler);
+        // Execute
+        int result = chatCommand.execute(new String[] {"fix the bug in Main.java"});
 
-                // Mock ErrorHandler to not throw exceptions
-                doNothing().when(mockErrorHandler).handleException(any(Exception.class));
-
-                // Mock configuration properly
-                Configuration.AiConfig mockAiConfig = mock(Configuration.AiConfig.class);
-                when(mockAiConfig.getModel()).thenReturn("mock-model");
-                when(mockAiConfig.getApiKey()).thenReturn("test-key");
-                when(mockAiConfig.getApiEndpoint()).thenReturn("https://api.openai.com/v1");
-                when(mockAiConfig.getLocalEndpoint()).thenReturn("http://localhost:8012");
-                when(mockAiConfig.getLocalModel()).thenReturn("local-model");
-                when(mockConfig.getAi()).thenReturn(mockAiConfig);
-                when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-                when(mockSessionManager.getTodoList()).thenReturn(new ArrayList<>());
-
-                // Mock command registry
-                CommandRegistry mockRegistry = mock(CommandRegistry.class);
-                when(mockRegistry.executeCommand(eq("todowrite"), any())).thenReturn(0);
-                when(mockRegistry.executeCommand(eq("read"), any())).thenReturn(0);
-                when(mockRegistry.executeCommand(eq("edit"), any())).thenReturn(0);
-                setCommandRegistry(chatCommand, mockRegistry);
-
-                // Reset output capture just before executing
-                outputCapture.reset();
-
-                // Execute
-                int result = chatCommand.execute(new String[] {"fix the bug in Main.java"});
-
-                // Verify - The core functionality works (AI response processing)
-                // The specific command execution details depend on mock setup
-                String output = outputCapture.getStdout() + outputCapture.getStderr();
-                // The request itself is no longer echoed back: it is already on screen, twice,
-                // before the run starts. What says the chat loop ran is that it reached the model.
-                assertThat(output).contains("Using API client: mock-api-model");
-            }
-        } finally {
-            // Restore original factory
-            // Restore original factory using reflection
-            java.lang.reflect.Method setFactoryMethod =
-                    AIManager.class.getDeclaredMethod("setClientFactory", AIClientFactory.class);
-            setFactoryMethod.setAccessible(true);
-            setFactoryMethod.invoke(null, originalFactory);
-        }
+        // Verify - The core functionality works (AI response processing)
+        // The specific command execution details depend on mock setup
+        String output = outputCapture.getStdout() + outputCapture.getStderr();
+        // The request itself is no longer echoed back: it is already on screen, twice,
+        // before the run starts. What says the chat loop ran is that it reached the model.
+        assertThat(output).contains("Using API client: mock-api-model");
     }
 
     @Test
@@ -355,80 +230,31 @@ public class ChatCommandTest {
         mockFactory.setApiResponse(aiResponse);
         mockFactory.setApiClientAvailable(true);
 
-        // Save original factory and set mock
-        java.lang.reflect.Field factoryField = AIManager.class.getDeclaredField("clientFactory");
-        factoryField.setAccessible(true);
-        AIClientFactory originalFactory = (AIClientFactory) factoryField.get(null);
+        clients = mockFactory;
 
-        try {
-            // Use reflection to call package-private method
-            java.lang.reflect.Method setFactoryMethod =
-                    AIManager.class.getDeclaredMethod("setClientFactory", AIClientFactory.class);
-            setFactoryMethod.setAccessible(true);
-            setFactoryMethod.invoke(null, mockFactory);
+        aMockModel();
+        services.settings().getUi().setVerbosityLevel(0);
+        services.settings().getUi().setColorEnabled(true);
 
-            try (MockedStatic<SessionManager> sessionMock = mockStatic(SessionManager.class);
-                 MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class);
-                 MockedStatic<ErrorHandler> errorMock = mockStatic(ErrorHandler.class)) {
+        // Reset output capture just before executing
+        outputCapture.reset();
 
-                // Mock dependencies
-                SessionManager mockSessionManager = mock(SessionManager.class);
-                ConfigManager  mockConfigManager  = mock(ConfigManager.class);
-                Configuration  mockConfig         = mock(Configuration.class);
-                ErrorHandler   mockErrorHandler   = mock(ErrorHandler.class);
+        // Execute
+        int result = chatCommand.execute(new String[] {"do something weird"});
 
-                sessionMock.when(SessionManager::getInstance).thenReturn(mockSessionManager);
-                configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-                errorMock.when(ErrorHandler::getInstance).thenReturn(mockErrorHandler);
-
-                // Mock ErrorHandler to not throw exceptions
-                doNothing().when(mockErrorHandler).handleException(any(Exception.class));
-
-                // Mock configuration properly
-                Configuration.AiConfig mockAiConfig = mock(Configuration.AiConfig.class);
-                when(mockAiConfig.getModel()).thenReturn("mock-model");
-                when(mockAiConfig.getApiKey()).thenReturn("test-key");
-                when(mockAiConfig.getApiEndpoint()).thenReturn("https://api.openai.com/v1");
-                when(mockAiConfig.getLocalEndpoint()).thenReturn("http://localhost:8012");
-                when(mockAiConfig.getLocalModel()).thenReturn("local-model");
-                when(mockConfig.getAi()).thenReturn(mockAiConfig);
-                // Mock UI config
-                Configuration.UiConfig mockUiConfig = mock(Configuration.UiConfig.class);
-                when(mockUiConfig.getVerbosityLevel()).thenReturn(0);
-                when(mockUiConfig.isColorEnabled()).thenReturn(true);
-                when(mockConfig.getUi()).thenReturn(mockUiConfig);
-
-                when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-                when(mockSessionManager.getTodoList()).thenReturn(new ArrayList<>());
-
-                // Reset output capture just before executing
-                outputCapture.reset();
-
-                // Execute
-                int result = chatCommand.execute(new String[] {"do something weird"});
-
-                // INVERTED (previously asserted exit 0, i.e. the prose was accepted as an "answer").
-                // A reply with no ACTION block and no SUCCESS: marker is a FORMAT failure, not an
-                // answer: the harness must re-prompt for the documented format and, when the model
-                // keeps ignoring it, fail loudly. Reporting success having executed nothing - or
-                // executing the parameterless "read" that error recovery fabricates - is what made
-                // the agent look like it "did" something it never did.
-                String output = outputCapture.getStdout() + outputCapture.getStderr();
-                assertThat(result).isEqualTo(1);
-                assertThat(output).contains("Format error attempt 1");
-                assertThat(output).contains("AI failed to provide proper ACTION format");
-                // No fabricated action may be executed for an unparseable response.
-                assertThat(output).doesNotContain("Executing: read");
-                assertThat(output).doesNotContain("Best guess based on context");
-            }
-        } finally {
-            // Restore original factory
-            // Restore original factory using reflection
-            java.lang.reflect.Method setFactoryMethod =
-                    AIManager.class.getDeclaredMethod("setClientFactory", AIClientFactory.class);
-            setFactoryMethod.setAccessible(true);
-            setFactoryMethod.invoke(null, originalFactory);
-        }
+        // INVERTED (previously asserted exit 0, i.e. the prose was accepted as an "answer").
+        // A reply with no ACTION block and no SUCCESS: marker is a FORMAT failure, not an
+        // answer: the harness must re-prompt for the documented format and, when the model
+        // keeps ignoring it, fail loudly. Reporting success having executed nothing - or
+        // executing the parameterless "read" that error recovery fabricates - is what made
+        // the agent look like it "did" something it never did.
+        String output = outputCapture.getStdout() + outputCapture.getStderr();
+        assertThat(result).isEqualTo(1);
+        assertThat(output).contains("Format error attempt 1");
+        assertThat(output).contains("AI failed to provide proper ACTION format");
+        // No fabricated action may be executed for an unparseable response.
+        assertThat(output).doesNotContain("Executing: read");
+        assertThat(output).doesNotContain("Best guess based on context");
     }
 
     /**
@@ -439,22 +265,19 @@ public class ChatCommandTest {
      */
     @Test
     public void testExecuteActionWithCapture_doesNotMutateParsedAgentAction() throws Exception {
-        ChatCommand cmd = new ChatCommand();
+        ChatCommand cmd = services.command(ChatCommand.class);
 
         // A mocked registry so no real command runs; the agent-arg join happens before this call.
         CommandRegistry mockRegistry = mock(CommandRegistry.class);
         when(mockRegistry.executeCommand(any(), any())).thenReturn(0);
 
         // Build an agent action with multiple arguments.
-        ChatCommand.AIAction action = new ChatCommand.AIAction(
+        AIAction action = new AIAction(
                 "agent", new String[] {"investigate", "the", "bug"}, "delegate to agent");
-        String[] originalArgsRef = action.arguments;
+        actionRun(cmd).run(action, new ChatContext(), mockRegistry);
 
-        new ActionRun(cmd, new ActionPaths(cmd)).run(action, new ChatContext(), mockRegistry);
-
-        // The parsed action's arguments array must be the SAME reference and unchanged (NOT joined).
-        assertThat(action.arguments).isSameAs(originalArgsRef);
-        assertThat(action.arguments).containsExactly("investigate", "the", "bug");
+        // The parsed action is unchanged: the agent-argument join applies only to what is dispatched.
+        assertThat(action.arguments()).containsExactly("investigate", "the", "bug");
     }
 
     @Test
@@ -475,7 +298,7 @@ public class ChatCommandTest {
      */
     @Test
     public void testNextStep_bareActionHeaderDoesNotFalselyComplete() {
-        ChatCommand cmd = new ChatCommand();
+        ChatCommand cmd = services.command(ChatCommand.class);
 
         Map<String, Object> ctx = new HashMap<>();
         ctx.put("step", "next_step");
@@ -541,7 +364,7 @@ public class ChatCommandTest {
      */
     @Test
     public void testNextStep_genuineExplanationStillCompletes() {
-        ChatCommand cmd = new ChatCommand();
+        ChatCommand cmd = services.command(ChatCommand.class);
 
         Map<String, Object> ctx = new HashMap<>();
         ctx.put("step", "next_step");
@@ -563,7 +386,7 @@ public class ChatCommandTest {
      */
     @Test
     public void testGetIterativeSystemPrompt_isCatalogAware() {
-        String prompt = new ChatCommand().getIterativeSystemPrompt();
+        String prompt = services.command(ChatCommand.class).getIterativeSystemPrompt();
         assertThat(prompt).isNotNull().isNotEmpty();
         assertThat(prompt).contains("ACTION_START");
         assertThat(prompt).contains("read");
@@ -571,11 +394,18 @@ public class ChatCommandTest {
 
     // ------------------------------------------------------------------ dispatch: path arguments
 
+    /** The step that runs one of {@code command}'s actions, as the chat loop builds it. */
+    private ActionRun actionRun(ChatCommand command) {
+        ActionPaths paths = new ActionPaths(command, services.services().treeWalk(),
+                                            services.services().foundFiles());
+        return new ActionRun(command, paths, services.services().safeguards());
+    }
+
     /** Runs one action the way the chat loop does, and reports whether it worked and what it said. */
-    private Object[] executeActionWithCapture(ChatCommand command, ChatCommand.AIAction action) {
-        ActionOutcome outcome = new ActionRun(command, new ActionPaths(command))
-                .run(action, new ChatContext(), new CommandRegistry());
-        return new Object[] {outcome.success, outcome.output};
+    private Object[] executeActionWithCapture(ChatCommand command, AIAction action) {
+        ActionOutcome outcome = actionRun(command)
+                .run(action, new ChatContext(), services.registry());
+        return new Object[] {outcome.success(), outcome.output()};
     }
 
     /**
@@ -589,7 +419,7 @@ public class ChatCommandTest {
     @Test
     public void anUnknownVerbIsReportedRatherThanAnsweredByTheModel() {
         Object[] result = executeActionWithCapture(chatCommand,
-                new ChatCommand.AIAction("raed", new String[] {"pom.xml"}, "a typo"));
+                new AIAction("raed", new String[] {"pom.xml"}, "a typo"));
 
         assertThat((Boolean) result[0]).isFalse();
         assertThat((String) result[1]).contains("Unknown command: raed");
@@ -607,7 +437,7 @@ public class ChatCommandTest {
     public void testPathArgumentIndex_coversEveryRegisteredCommand() {
         assertThat(PathArgument.mappedCommands())
                 .as("every registered command must declare which argument (if any) is a path")
-                .containsAll(new CommandRegistry().getCommands().keySet());
+                .containsAll(TestServices.create().registry().getCommands().keySet());
     }
 
     /**
@@ -639,22 +469,21 @@ public class ChatCommandTest {
      */
     @Test
     public void testExecuteAction_grepReachesGrepCommand() throws Exception {
-        java.io.File dir = new java.io.File("target/chat-dispatch-test");
-        dir.mkdirs();
-        java.io.File file = new java.io.File(dir, "SessionManagerSample.java");
+        java.io.File dir = folder.getRoot();
+        java.io.File file = new java.io.File(dir, "SessionStoreSample.java");
         java.nio.file.Files.write(file.toPath(),
-                "public class SessionManager {}\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                "public class SessionStore {}\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
 
-        ChatCommand.AIAction action = new ChatCommand.AIAction("grep",
-                new String[] {"SessionManager", "--path=target/chat-dispatch-test", "--include=*.java"},
-                "Find the SessionManager class");
+        AIAction action = new AIAction("grep",
+                new String[] {"SessionStore", "--path=" + dir.getPath(), "--include=*.java"},
+                "Find the SessionStore class");
 
         Object[] result = executeActionWithCapture(chatCommand, action);
         String output = (String) result[1];
 
         assertThat(output).doesNotContain("File not found");
         assertThat((Boolean) result[0]).as("grep must be dispatched, not rejected as a missing file").isTrue();
-        assertThat(output).contains("SessionManagerSample.java");
+        assertThat(output).contains("SessionStoreSample.java");
     }
 
     /**
@@ -664,14 +493,13 @@ public class ChatCommandTest {
      */
     @Test
     public void testExecuteAction_grepPatternIsNotPathSanitized() throws Exception {
-        java.io.File dir = new java.io.File("target/chat-dispatch-test");
-        dir.mkdirs();
+        java.io.File dir = folder.getRoot();
         java.io.File file = new java.io.File(dir, "SessionManagerSample.java");
         java.nio.file.Files.write(file.toPath(),
                 "public class SessionManager {}\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
 
-        ChatCommand.AIAction action = new ChatCommand.AIAction("grep",
-                new String[] {"Session..nager", "--path=target/chat-dispatch-test", "--include=*.java"},
+        AIAction action = new AIAction("grep",
+                new String[] {"Session..nager", "--path=" + dir.getPath(), "--include=*.java"},
                 "Find the class with a wildcard pattern");
 
         Object[] result = executeActionWithCapture(chatCommand, action);
@@ -687,11 +515,9 @@ public class ChatCommandTest {
      */
     @Test
     public void testExecuteAction_writeReceivesPathAndContent() throws Exception {
-        java.io.File dir = new java.io.File("target/chat-dispatch-test");
-        dir.mkdirs();
-        java.io.File target = new java.io.File(dir, "written-" + System.nanoTime() + ".txt");
+        java.io.File target = new java.io.File(folder.getRoot(), "written.txt");
 
-        ChatCommand.AIAction action = new ChatCommand.AIAction("write",
+        AIAction action = new AIAction("write",
                 new String[] {target.getPath(), "hello world"}, "Create the file");
 
         Object[] result = executeActionWithCapture(chatCommand, action);
@@ -701,7 +527,6 @@ public class ChatCommandTest {
         assertThat(new String(java.nio.file.Files.readAllBytes(target.toPath()),
                               java.nio.charset.StandardCharsets.UTF_8))
                 .contains("hello world");
-        target.delete();
     }
 
     /**
@@ -711,7 +536,7 @@ public class ChatCommandTest {
      */
     @Test
     public void testExecuteAction_theCurrentDirectoryReachesLsAsWritten() throws Exception {
-        ChatCommand.AIAction action = new ChatCommand.AIAction("ls", new String[] {"."}, "Look around");
+        AIAction action = new AIAction("ls", new String[] {"."}, "Look around");
 
         Object[] result = executeActionWithCapture(chatCommand, action);
 

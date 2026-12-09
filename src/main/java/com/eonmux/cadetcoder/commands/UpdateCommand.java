@@ -1,11 +1,13 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
-import com.eonmux.cadetcoder.OutputFormatter;
 import com.eonmux.cadetcoder.build.BuildInfo;
 import com.eonmux.cadetcoder.build.Release;
 import com.eonmux.cadetcoder.build.SelfUpdate;
 import com.eonmux.cadetcoder.build.UpdateCheck;
+import com.eonmux.cadetcoder.ui.CommandUsage;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
+
+import java.util.Objects;
 
 /**
  * Checks the origin repository for a newer build, and installs it.
@@ -26,10 +28,20 @@ import com.eonmux.cadetcoder.build.UpdateCheck;
  * is running inside, which is a decision about the machine and belongs to the person who owns it.
  * A model that replaced its own jar mid-session would be discarding its own context and the user's
  * along with it.</p>
+ *
+ * <p>Holds no state of its own, so one instance serves every thread.</p>
  */
 @picocli.CommandLine.Command (name = "update",
         description = "Check the origin repository for a newer build, and install it")
-public class UpdateCommand implements CommandRegistry.Command {
+public final class UpdateCommand implements CommandRegistry.Command {
+
+    /** Whether a newer build is available. */
+    private final UpdateCheck updates;
+
+    /** @param updates whether a newer build is available, asked of the origin repository */
+    public UpdateCommand(UpdateCheck updates) {
+        this.updates = Objects.requireNonNull(updates, "updates");
+    }
 
     @Override
     public int execute(String[] args) {
@@ -60,14 +72,9 @@ public class UpdateCommand implements CommandRegistry.Command {
         OutputFormatter.printHeader("Update check");
         OutputFormatter.println("  This build   " + BuildInfo.current().describe());
 
-        UpdateCheck.Result result = UpdateCheck.checkNow();
+        UpdateCheck.Result result = updates.checkNow();
         if (result.release() != null) {
-            OutputFormatter.println("  Latest       " + result.release().tag() + " (build "
-                                    + result.release().commitShort() + ", published "
-                                    + result.release().publishedAt() + ")");
-            if (result.release().htmlUrl() != null) {
-                OutputFormatter.println("  Release page " + result.release().htmlUrl());
-            }
+            printLatest(result.release());
         }
         switch (result.state()) {
             case UP_TO_DATE:
@@ -85,6 +92,14 @@ public class UpdateCommand implements CommandRegistry.Command {
         return 1; // Not reached; the switch covers every state.
     }
 
+    private static void printLatest(Release release) {
+        OutputFormatter.println("  Latest       " + release.tag() + " (build " + release.commitShort()
+                                + ", published " + release.publishedAt() + ")");
+        if (release.htmlUrl() != null) {
+            OutputFormatter.println("  Release page " + release.htmlUrl());
+        }
+    }
+
     /**
      * Checks, and installs what the check found.
      *
@@ -92,7 +107,7 @@ public class UpdateCommand implements CommandRegistry.Command {
      *         when nothing could be installed
      */
     private int now() {
-        UpdateCheck.Result result = UpdateCheck.checkNow();
+        UpdateCheck.Result result = updates.checkNow();
         switch (result.state()) {
             case UP_TO_DATE:
                 OutputFormatter.printSuccess("This build (" + BuildInfo.current().shortCommit()

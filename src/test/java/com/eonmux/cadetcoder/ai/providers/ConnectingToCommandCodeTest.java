@@ -1,8 +1,10 @@
 package com.eonmux.cadetcoder.ai.providers;
 
 import com.eonmux.cadetcoder.net.AnthropicBackend;
+import com.eonmux.cadetcoder.net.AuthScheme;
 import com.eonmux.cadetcoder.net.OpenAICompatibleBackend;
 import com.eonmux.cadetcoder.security.SecretRedactor;
+import com.eonmux.cadetcoder.testing.TestClock;
 
 import org.junit.Test;
 
@@ -33,11 +35,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class ConnectingToCommandCodeTest {
 
-    private final ProviderConnector connector = ProviderRegistry.getInstance().get("commandcode");
+    private final ProviderConnector connector = new ProviderRegistry().get("commandcode")
+                                                                       .onClock(TestClock.standing());
 
     @Test
     public void theConnectorIsRegistered() {
-        assertThat(ProviderRegistry.getInstance().has("commandcode")).isTrue();
+        assertThat(new ProviderRegistry().has("commandcode")).isTrue();
         assertThat(connector.getDisplayName()).isEqualTo("Command Code");
     }
 
@@ -105,9 +108,9 @@ public class ConnectingToCommandCodeTest {
 
     @Test
     public void aconnectorWithOneWireIsStillDescribedByItsName() {
-        assertThat(ProviderRegistry.getInstance().get("openai").protocolLabel())
+        assertThat(new ProviderRegistry().get("openai").protocolLabel())
                 .isEqualTo("OPENAI_CHAT");
-        assertThat(ProviderRegistry.getInstance().get("anthropic").protocolLabel())
+        assertThat(new ProviderRegistry().get("anthropic").protocolLabel())
                 .isEqualTo("ANTHROPIC_MESSAGES");
     }
 }

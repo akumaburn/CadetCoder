@@ -1,20 +1,14 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
-import com.eonmux.cadetcoder.ai.AIManager;
 import com.eonmux.cadetcoder.ai.CommandApproval;
-import com.eonmux.cadetcoder.ai.PromptData;
+import com.eonmux.cadetcoder.test.StubbedProvider;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.MockedStatic;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * A CadetCoder command given to {@code bash} is pointed at the action it should have been.
@@ -24,16 +18,11 @@ import static org.mockito.Mockito.when;
  */
 class AcommandRunAsAprogramIsPointedAtItsOwnActionTest {
 
-    private TestOutputCapture       output;
-    private MockedStatic<AIManager> managers;
+    private TestOutputCapture output;
 
     @BeforeEach
     void setUp() throws Exception {
         System.setProperty(CommandApproval.PROPERTY, "auto");
-        AIManager model = mock(AIManager.class);
-        when(model.completeUnrecorded(any(PromptData.class))).thenReturn("ALLOW: it only lists jobs.");
-        managers = mockStatic(AIManager.class);
-        managers.when(AIManager::getInstance).thenReturn(model);
         output = new TestOutputCapture();
         output.startCapture();
     }
@@ -41,14 +30,15 @@ class AcommandRunAsAprogramIsPointedAtItsOwnActionTest {
     @AfterEach
     void tearDown() {
         output.stopCapture();
-        managers.close();
         System.clearProperty(CommandApproval.PROPERTY);
     }
 
     @Test
     void themodelIsToldToRunItAsItsOwnAction() {
-        // The registered instance, run on this thread: the model is stubbed for this thread only.
-        CommandRegistry.Command bash = new CommandRegistry().getCommand("bash");
+        // The registered instance, over services whose safety check lets the line run.
+        StubbedProvider         model = StubbedProvider.answering("ALLOW: it only lists jobs.");
+        CommandRegistry.Command bash  =
+                TestServices.answeredBy(model).registry().getCommand("bash");
 
         int exit = ModelDispatch.run("bash", () -> bash.execute(new String[] {"job list"}));
 

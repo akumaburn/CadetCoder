@@ -1,8 +1,7 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.ui.ProgramOutput;
 import com.eonmux.cadetcoder.ui.TuiMode;
 
@@ -11,16 +10,12 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import org.mockito.MockedStatic;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * The {@code diff} command.
@@ -69,15 +64,10 @@ public class TheToolCanSayWhatTwoFilesDifferByTest {
 
     /** Runs one diff and returns its exit code; {@link #shown()} has the output. */
     private int diff(String... args) {
-        try (MockedStatic<ConfigManager> configured = mockStatic(ConfigManager.class)) {
-            ConfigManager manager = mock(ConfigManager.class);
-            Configuration config  = new Configuration();
-            config.getUi().setColorEnabled(false);
-            config.getSecurity().setAllowOutsideProject(true);
-            when(manager.getConfig()).thenReturn(config);
-            configured.when(ConfigManager::getInstance).thenReturn(manager);
-            return new DiffCommand().execute(args);
-        }
+        TestServices services = TestServices.create();
+        services.settings().getUi().setColorEnabled(false);
+        services.settings().getSecurity().setAllowOutsideProject(true);
+        return new DiffCommand(services.services().safeguards()).execute(args);
     }
 
     private String shown() {

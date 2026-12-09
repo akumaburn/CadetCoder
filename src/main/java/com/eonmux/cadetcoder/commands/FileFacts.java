@@ -3,6 +3,7 @@ package com.eonmux.cadetcoder.commands;
 import com.eonmux.cadetcoder.util.TextFiles;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -61,15 +62,15 @@ record FileFacts(Path path, boolean exists, boolean directory, long sizeBytes, I
                                  attributes.lastModifiedTime().toInstant(), false, -1,
                                  entriesIn(path), permissions);
         }
-        boolean text = TextFiles.isTextFile(path);
+        boolean text  = TextFiles.isTextFile(path);
+        long    lines = text ? countedLines(path, attributes.size()) : -1;
         return new FileFacts(path, true, false, attributes.size(),
-                             attributes.lastModifiedTime().toInstant(), text,
-                             countedLines(path, text, attributes.size()), -1, permissions);
+                             attributes.lastModifiedTime().toInstant(), text, lines, -1, permissions);
     }
 
     /** How many lines a text file has, or {@code -1} when counting them is not worth it. */
-    private static long countedLines(Path file, boolean text, long size) {
-        if (!text || size > TOO_LARGE_TO_COUNT) {
+    private static long countedLines(Path file, long size) {
+        if (size > TOO_LARGE_TO_COUNT) {
             return -1;
         }
         if (size == 0) {
@@ -77,7 +78,7 @@ record FileFacts(Path path, boolean exists, boolean directory, long sizeBytes, I
         }
         try (Stream<String> lines = Files.lines(file)) {
             return lines.count();
-        } catch (IOException | RuntimeException unreadable) {
+        } catch (IOException | UncheckedIOException unreadable) {
             // Sniffing said text and the read disagreed. The rest of the facts still stand.
             return -1;
         }

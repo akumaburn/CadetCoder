@@ -1,7 +1,9 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.jobs.BackgroundJob;
-import com.eonmux.cadetcoder.jobs.JobNotice;
+import com.eonmux.cadetcoder.jobs.BackgroundNotices;
+import com.eonmux.cadetcoder.jobs.BackgroundWork;
 import com.eonmux.cadetcoder.jobs.JobRegistry;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import com.eonmux.cadetcoder.timers.TimerScope;
@@ -30,12 +32,14 @@ class AwaitCarriesOnForTheJobsStillRunningTest {
 
     private static final File HERE = new File(System.getProperty("user.dir"));
 
-    private final JobCommand        job = new JobCommand();
+    private final TestServices      services = TestServices.create();
+    private final JobCommand        job      = services.command(JobCommand.class);
+    private final BackgroundWork    work     = services.background();
+    private final JobRegistry       jobs     = work.jobs();
     private       TestOutputCapture output;
 
     @BeforeEach
     void setUp() {
-        JobRegistry.clear();
         output = new TestOutputCapture();
         output.startCapture();
     }
@@ -43,16 +47,16 @@ class AwaitCarriesOnForTheJobsStillRunningTest {
     @AfterEach
     void tearDown() {
         output.stopCapture();
-        JobRegistry.stopAll();
-        JobRegistry.clear();
+        jobs.stopAll();
     }
 
     /** Starts a job that ends at once, and reports its ending the way a prompt does. */
-    private static BackgroundJob endedAndReported() throws Exception {
-        BackgroundJob ended = JobRegistry.start("true", null, HERE);
+    private BackgroundJob endedAndReported() throws Exception {
+        BackgroundJob ended = jobs.start("true", null, HERE);
         assertThat(ended.awaitEnd(Duration.ofSeconds(10))).isTrue();
-        assertThat(JobNotice.dueNow()).contains(ended.id());
-        JobNotice.delivered();
+        BackgroundNotices notices = work.notices();
+        assertThat(notices.dueNow()).contains(ended.id());
+        notices.delivered();
         return ended;
     }
 
@@ -65,7 +69,7 @@ class AwaitCarriesOnForTheJobsStillRunningTest {
     @Test
     void ajobWhoseEndingWasReportedDoesNotEndTheWait() throws Exception {
         BackgroundJob ended = endedAndReported();
-        BackgroundJob slow  = JobRegistry.start("sleep 30", null, HERE);
+        BackgroundJob slow  = jobs.start("sleep 30", null, HERE);
 
         long   started = System.nanoTime();
         String said    = said("wait", "-t", "1", ended.id(), slow.id());
@@ -77,9 +81,9 @@ class AwaitCarriesOnForTheJobsStillRunningTest {
 
     @Test
     void ajobThatEndedButWasNotYetReportedEndsTheWaitAtOnce() throws Exception {
-        BackgroundJob ended = JobRegistry.start("true", null, HERE);
+        BackgroundJob ended = jobs.start("true", null, HERE);
         assertThat(ended.awaitEnd(Duration.ofSeconds(10))).isTrue();
-        BackgroundJob slow = JobRegistry.start("sleep 30", null, HERE);
+        BackgroundJob slow = jobs.start("sleep 30", null, HERE);
 
         String said = said("wait", "-t", "5", ended.id(), slow.id());
 
@@ -99,8 +103,8 @@ class AwaitCarriesOnForTheJobsStillRunningTest {
 
     @Test
     void theAnswerSaysHowToKeepWaitingForTheRest() throws Exception {
-        BackgroundJob quick = JobRegistry.start("sleep 0.2", null, HERE);
-        BackgroundJob slow  = JobRegistry.start("sleep 30", null, HERE);
+        BackgroundJob quick = jobs.start("sleep 0.2", null, HERE);
+        BackgroundJob slow  = jobs.start("sleep 30", null, HERE);
 
         String said = said("wait", quick.id(), slow.id());
 
@@ -110,10 +114,10 @@ class AwaitCarriesOnForTheJobsStillRunningTest {
 
     @Test
     void awaitThatNamesNoJobIsForTheCallersOwnJobs() throws Exception {
-        JobRegistry.start("sleep 30", "the session's build", HERE);
+        jobs.start("sleep 30", "the session's build", HERE);
 
         StringBuilder said = new StringBuilder();
-        TimerScope.in("Worker 1", () -> said.append(said("wait", "-t", "0")));
+        TimerScope.in("Worker 1", work::scopeEnded, () -> said.append(said("wait", "-t", "0")));
 
         assertThat(said.toString()).contains("nothing to wait for").doesNotContain("j1");
     }

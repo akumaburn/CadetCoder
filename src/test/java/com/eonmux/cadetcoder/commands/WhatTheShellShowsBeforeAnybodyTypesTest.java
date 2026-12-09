@@ -30,7 +30,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class WhatTheShellShowsBeforeAnybodyTypesTest {
 
     private static String banner(Glyphs glyphs) {
-        return String.join("\n", ShellWelcome.banner("v1.0", "/home/me/work", "abc123", glyphs, null));
+        return String.join("\n", ShellWelcome.banner(
+                new ShellWelcome.Opening("v1.0", "/home/me/work", "abc123"),
+                glyphs, null));
     }
 
     @Test
@@ -69,7 +71,9 @@ public class WhatTheShellShowsBeforeAnybodyTypesTest {
         // The shell resolves the absent id before it gets here; what must not appear is the word
         // "null" on the line that tells someone which session their work is going into.
         String text = String.join("\n",
-                ShellWelcome.banner("v1.0", "/tmp", "new session", Glyphs.ASCII, null));
+                ShellWelcome.banner(
+                        new ShellWelcome.Opening("v1.0", "/tmp", "new session"),
+                        Glyphs.ASCII, null));
 
         assertThat(text).contains("Session: new session");
         assertThat(text).doesNotContain("null");
@@ -108,7 +112,9 @@ public class WhatTheShellShowsBeforeAnybodyTypesTest {
     public void itIsShortEnoughToLeaveTheFirstPromptOnScreen() {
         // Whatever else it says, it has to fit above the input line on an ordinary terminal, or the
         // instructions it carries have scrolled away by the time they could be followed.
-        List<String> lines = ShellWelcome.banner("v1.0", "/home/me/work", "abc123", Glyphs.ASCII, null);
+        List<String> lines = ShellWelcome.banner(
+                new ShellWelcome.Opening("v1.0", "/home/me/work", "abc123"),
+                Glyphs.ASCII, null);
 
         assertThat(lines.size()).isLessThanOrEqualTo(20);
     }

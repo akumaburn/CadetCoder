@@ -1,6 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.SecurityConfig;
 import com.eonmux.cadetcoder.ui.Glyphs;
 
 import org.junit.Test;
@@ -20,17 +20,19 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class TheShellSaysWhatItHasBeenForbiddenTest {
 
-    private static Configuration.SecurityConfig unrestricted() {
-        Configuration.SecurityConfig security = new Configuration.SecurityConfig();
+    private static SecurityConfig unrestricted() {
+        SecurityConfig security = new SecurityConfig();
         security.setReadOnlyMode(false);
         security.setSandboxMode(false);
         security.setAllowOutsideProject(true);
         return security;
     }
 
-    private static String bannerUnder(Configuration.SecurityConfig security, Glyphs glyphs) {
+    private static String bannerUnder(SecurityConfig security, Glyphs glyphs) {
         return String.join("\n",
-                ShellWelcome.banner("v1.0", "/home/me/work", "abc123", glyphs, security));
+                ShellWelcome.banner(
+                        new ShellWelcome.Opening("v1.0", "/home/me/work", "abc123"),
+                        glyphs, security));
     }
 
     @Test
@@ -42,7 +44,7 @@ public class TheShellSaysWhatItHasBeenForbiddenTest {
 
     @Test
     public void areadOnlyRunSaysSoBeforeTheFirstWriteIsRefused() {
-        Configuration.SecurityConfig security = unrestricted();
+        SecurityConfig security = unrestricted();
         security.setReadOnlyMode(true);
 
         String text = bannerUnder(security, Glyphs.ASCII);
@@ -53,7 +55,7 @@ public class TheShellSaysWhatItHasBeenForbiddenTest {
 
     @Test
     public void sandboxModeIsNamedToo() {
-        Configuration.SecurityConfig security = unrestricted();
+        SecurityConfig security = unrestricted();
         security.setSandboxMode(true);
 
         assertThat(bannerUnder(security, Glyphs.ASCII)).contains("sandbox");
@@ -63,14 +65,14 @@ public class TheShellSaysWhatItHasBeenForbiddenTest {
     public void theShippedBoundaryOnWhereFilesMayBeTouchedIsNotALine() {
         // Files are confined to the project by default, so naming it would put the line in front
         // of every session.
-        assertThat(bannerUnder(new Configuration.SecurityConfig(), Glyphs.ASCII))
+        assertThat(bannerUnder(new SecurityConfig(), Glyphs.ASCII))
                 .doesNotContain("Restricted")
                 .doesNotContain("this directory");
     }
 
     @Test
     public void severalAtOnceAreAllNamedOnOneLine() {
-        Configuration.SecurityConfig security = unrestricted();
+        SecurityConfig security = unrestricted();
         security.setReadOnlyMode(true);
         security.setSandboxMode(true);
         security.setAllowOutsideProject(false);
@@ -86,13 +88,15 @@ public class TheShellSaysWhatItHasBeenForbiddenTest {
     @Test
     public void amissingSecurityConfigIsNotArestrictionNorAcrash() {
         assertThat(String.join("\n",
-                ShellWelcome.banner("v1.0", "/tmp", "abc123", Glyphs.ASCII, null)))
+                ShellWelcome.banner(
+                        new ShellWelcome.Opening("v1.0", "/tmp", "abc123"),
+                        Glyphs.ASCII, null)))
                 .doesNotContain("Restricted");
     }
 
     @Test
     public void theRestrictedLineIsDrawableOnAnAsciiTerminal() {
-        Configuration.SecurityConfig security = unrestricted();
+        SecurityConfig security = unrestricted();
         security.setReadOnlyMode(true);
         String text = bannerUnder(security, Glyphs.ASCII);
 

@@ -3,6 +3,7 @@ package com.eonmux.cadetcoder.harness.tools;
 import com.eonmux.cadetcoder.harness.Json;
 import com.eonmux.cadetcoder.harness.certify.Certificate;
 import com.eonmux.cadetcoder.harness.certify.Certification;
+import com.eonmux.cadetcoder.harness.certify.Grounding;
 import com.eonmux.cadetcoder.harness.env.Reversibility;
 import com.eonmux.cadetcoder.harness.env.StepOutcome;
 import com.eonmux.cadetcoder.harness.fit.Example;
@@ -17,6 +18,7 @@ import com.eonmux.cadetcoder.harness.plan.DiscriminationResult;
 import com.eonmux.cadetcoder.harness.plan.PlanAudit;
 import com.eonmux.cadetcoder.harness.plan.Planner;
 import com.eonmux.cadetcoder.harness.plan.SearchLimits;
+import com.eonmux.cadetcoder.harness.plan.SearchProblem;
 import com.eonmux.cadetcoder.harness.plan.SearchResult;
 import com.eonmux.cadetcoder.harness.plan.Simulation;
 
@@ -24,6 +26,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Predicate;
 
 /**
@@ -71,11 +74,10 @@ final class PlanTools {
         String       method      = args.text("method", AUTO).trim();
         Object       observation = session.gate().observation();
         Object       start       = model.regroundedOn(observation, certificate.finalState());
-        List<Object> offered     = offered(session, observation,
-                                           args.flag("allow_irreversible", false));
+        List<Object> offered     = offered(session, observation, args);
 
-        SearchResult found = searched(model, start, offered, arrival(model, goal), method,
-                                      limits(args, "max_depth", SearchLimits.ANY_DEPTH));
+        SearchResult found = searched(new SearchProblem(model, start, offered, arrival(model, goal)),
+                                      method, limits(args, "max_depth", SearchLimits.ANY_DEPTH));
         if (!found.found()) {
             return found.summary();
         }
@@ -93,7 +95,7 @@ final class PlanTools {
     /** Runs actions through a model from where the world is, without taking any of them. */
     static String simulate(ToolSession session, ToolArgs args) {
         WorldModel  model       = session.model(args.text("model", ModelRegistry.LATEST));
-        Certificate certificate = session.certified(model, false);
+        Certificate certificate = session.certified(model, Grounding.LENIENT);
         Object      start       = model.regroundedOn(session.gate().observation(),
                                                      certificate.finalState());
 
@@ -121,7 +123,7 @@ final class PlanTools {
         Object observation = session.gate().observation();
         DiscriminationResult result =
                 Discrimination.between(candidates, observation,
-                                       session.env().actionSpace(observation),
+                                       session.env().actionSpace(observation).orElse(null),
                                        limits(args, "horizon", Discrimination.STANDARD_HORIZON));
         if (!result.found()) {
             return result.summary();
@@ -172,12 +174,11 @@ final class PlanTools {
                   .summary();
     }
 
-    private static SearchResult searched(WorldModel model, Object start, List<Object> offered,
-                                         Predicate<Object> arrival, String method,
+    private static SearchResult searched(SearchProblem problem, String method,
                                          SearchLimits limits) {
         return switch (method) {
-            case AUTO -> Planner.search(model, start, offered, arrival, limits);
-            case BREADTH -> Planner.bfs(model, start, offered, arrival, limits);
+            case AUTO -> Planner.search(problem, limits);
+            case BREADTH -> Planner.bfs(problem, limits);
             default -> throw new IllegalArgumentException("there is no " + method + " search; "
                                                           + "method is " + AUTO + " or " + BREADTH);
         };
@@ -199,7 +200,7 @@ final class PlanTools {
     }
 
     private static Certificate green(ToolSession session, WorldModel model) {
-        Certificate certificate = session.certified(model, false);
+        Certificate certificate = session.certified(model, Grounding.LENIENT);
         if (certificate.green()) {
             return certificate;
         }
@@ -209,12 +210,21 @@ final class PlanTools {
                                            + System.lineSeparator() + certificate.summary());
     }
 
-    private static List<Object> offered(ToolSession session, Object observation,
-                                        boolean allowIrreversible) {
-        List<Object> space = session.env().actionSpace(observation);
-        if (space == null || allowIrreversible) {
-            return space;
+    /**
+     * What a search may choose from: the environment's list, less what cannot be undone unless the
+     * call allows it.
+     *
+     * @return the actions, or {@code null} when the environment has no list
+     */
+    private static List<Object> offered(ToolSession session, Object observation, ToolArgs args) {
+        Optional<List<Object>> space = session.env().actionSpace(observation);
+        if (args.flag("allow_irreversible")) {
+            return space.orElse(null);
         }
+        return space.map(listed -> reversibleOnly(session, listed)).orElse(null);
+    }
+
+    private static List<Object> reversibleOnly(ToolSession session, List<Object> space) {
         List<Object> allowed = new ArrayList<>();
         for (Object action : space) {
             if (session.env().reversibility(action) != Reversibility.IRREVERSIBLE) {

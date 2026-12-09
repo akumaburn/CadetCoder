@@ -1,20 +1,18 @@
 package com.eonmux.cadetcoder.security;
 
+import com.eonmux.cadetcoder.ai.SafetyCheck;
 import com.eonmux.cadetcoder.ai.parsing.ParsedAction;
 import com.eonmux.cadetcoder.ai.parsing.ParsingContext;
 import com.eonmux.cadetcoder.commands.BashCommand;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.commands.CommandRegistry;
+import com.eonmux.cadetcoder.config.SecurityConfig;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
-import org.mockito.MockedStatic;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * What counts as reaching the network must be one list, not two that disagree.
@@ -38,46 +36,42 @@ public class OneNetworkCommandListTest {
     private com.eonmux.cadetcoder.ai.parsing.SecurityValidator screen;
     private BashCommand                                        shell;
     private TestOutputCapture                                  output;
-    private Configuration.SecurityConfig                       securityConfig;
-    private MockedStatic<ConfigManager>                        configMock;
+    private SecurityConfig                       securityConfig;
+    private Safeguards                                         safeguards;
 
     @Before
     public void setUp() {
-        ConfigManager configManager = mock(ConfigManager.class);
-        Configuration config        = mock(Configuration.class);
-        securityConfig              = mock(Configuration.SecurityConfig.class);
+        TestServices services = TestServices.create();
+        securityConfig = services.settings().getSecurity();
+        securityConfig.setAllowedCommands(new String[0]);
+        securityConfig.setAllowOutsideProject(true);
+        securityConfig.setSandboxMode(false);
+        securityConfig.setReadOnlyMode(false);
+        securityConfig.setRequireConfirmation(false);
+        securityConfig.setAllowRemoteExecution(false);
+        securityConfig.setCommandApproval("ask");
 
-        when(configManager.getConfig()).thenReturn(config);
-        when(config.getSecurity()).thenReturn(securityConfig);
-        when(securityConfig.getAllowedCommands()).thenReturn(new String[0]);
-        when(securityConfig.isAllowOutsideProject()).thenReturn(true);
-        when(securityConfig.isSandboxMode()).thenReturn(false);
-        when(securityConfig.isReadOnlyMode()).thenReturn(false);
-        when(securityConfig.isRequireConfirmation()).thenReturn(false);
-        when(securityConfig.isAllowRemoteExecution()).thenReturn(false);
-
-        configMock = mockStatic(ConfigManager.class);
-        configMock.when(ConfigManager::getInstance).thenReturn(configManager);
-
-        // Built inside the mocked scope: the screen reads the security configuration once, in its
-        // constructor.
-        screen = new com.eonmux.cadetcoder.ai.parsing.SecurityValidator();
-        shell  = new BashCommand();
-        output = new TestOutputCapture();
+        safeguards = services.services().safeguards();
+        screen     = new com.eonmux.cadetcoder.ai.parsing.SecurityValidator(safeguards);
+        SafetyCheck check = new SafetyCheck(services.completions(), new SafetyCheck.Evidence(
+                safeguards.rules(), services.services().requests()));
+        shell      = new BashCommand(new CommandRegistry(services.services().failures(),
+                                                     services.services().queued()),
+                                 safeguards, check);
+        output     = new TestOutputCapture();
         output.startCapture();
     }
 
     @After
     public void tearDown() {
         output.stopCapture();
-        configMock.close();
     }
 
     /**
      * Runs a command through the prompt's gate, with remote execution switched off and nobody to
      * ask, so the line the gate holds for the person is refused.
      */
-    private void shellGateRefuses(String command) {
+    private void assertShellGateRefuses(String command) {
         int exitCode = shell.execute(command.split(" "));
 
         assertThat(exitCode)
@@ -105,9 +99,9 @@ public class OneNetworkCommandListTest {
     /** What the model was refused for proposing, the user could type. */
     @Test
     public void theShellGateRefusesWhatTheModelScreenCallsNetworkAccess() {
-        shellGateRefuses("ping --version");
-        shellGateRefuses("nslookup --version");
-        shellGateRefuses("dig --version");
+        assertShellGateRefuses("ping --version");
+        assertShellGateRefuses("nslookup --version");
+        assertShellGateRefuses("dig --version");
     }
 
     /** And what the prompt refused, the model could propose unflagged. */
@@ -127,7 +121,7 @@ public class OneNetworkCommandListTest {
     @Test
     public void bothGatesHonourEveryNameOnTheOneList() {
         for (String tool : NetworkCommands.names()) {
-            shellGateRefuses(tool + " --version");
+            assertShellGateRefuses(tool + " --version");
             assertThat(screenFlags(tool + " --version"))
                     .as("`%s` is refused at the prompt and must be flagged for the model too", tool)
                     .isTrue();
@@ -179,9 +173,9 @@ public class OneNetworkCommandListTest {
     /** Switching the setting on is what the setting is for. */
     @Test
     public void networkAccessIsAllowedOnceTheSettingSaysSo() {
-        when(securityConfig.isAllowRemoteExecution()).thenReturn(true);
+        securityConfig.setAllowRemoteExecution(true);
         com.eonmux.cadetcoder.ai.parsing.SecurityValidator permissive =
-                new com.eonmux.cadetcoder.ai.parsing.SecurityValidator();
+                new com.eonmux.cadetcoder.ai.parsing.SecurityValidator(safeguards);
 
         ParsedAction action = new ParsedAction.Builder("bash")
                 .addParameter("command", "curl https://example.com/spec.json")

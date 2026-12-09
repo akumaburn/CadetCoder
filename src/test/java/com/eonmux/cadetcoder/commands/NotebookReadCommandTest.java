@@ -1,5 +1,7 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.util.ProjectTreeWalk;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
 
@@ -12,6 +14,9 @@ import static org.junit.Assert.*;
 
 public class NotebookReadCommandTest {
 
+    private static final ProjectTreeWalk TREE_WALK =
+            new ProjectTreeWalk(new Configuration().getIndexing());
+
     private final ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
     private final ByteArrayOutputStream errorStream  = new ByteArrayOutputStream();
     private final PrintStream           originalOut  = System.out;
@@ -23,7 +28,7 @@ public class NotebookReadCommandTest {
 
     @Before
     public void setUp() {
-        command = new NotebookReadCommand();
+        command = new NotebookReadCommand(TREE_WALK, new ReadBeforeEdit());
         System.setOut(new PrintStream(outputStream));
         System.setErr(new PrintStream(errorStream));
 
@@ -312,7 +317,8 @@ public class NotebookReadCommandTest {
         Files.writeString(notebookPath, notebookContent);
 
         // Create new instance with parameters set
-        NotebookReadCommand cmdWithParams = new NotebookReadCommand();
+        NotebookReadCommand cmdWithParams =
+                new NotebookReadCommand(TREE_WALK, new ReadBeforeEdit());
         // Use reflection to set private fields (in real scenario, picocli would do this)
         var pathField = NotebookReadCommand.class.getDeclaredField("notebookPath");
         pathField.setAccessible(true);

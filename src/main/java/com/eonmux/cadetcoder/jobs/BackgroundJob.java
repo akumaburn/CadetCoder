@@ -1,14 +1,17 @@
 package com.eonmux.cadetcoder.jobs;
 
+import com.eonmux.cadetcoder.util.Ticker;
+
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * One shell command left running while the conversation goes on.
@@ -29,13 +32,16 @@ import java.util.concurrent.TimeUnit;
  * thread reading its pipe, and neither of those can be copied: what this holds IS the job, so it is
  * one object whose state is read under its own monitor.</p>
  *
+ * <p>Thread-safe: the read cursor is guarded by this job's monitor, the output by its own, and the
+ * fields the reader thread and the registry share are volatile.</p>
+ *
  * <h2>Why the reader thread is a daemon</h2>
  *
  * <p>It reads a pipe that a child the command left running can hold open for as long as it likes,
  * and a blocked read on such a pipe cannot be taken back -- killing the process does not end it and
  * interrupting the thread does not end it. A non-daemon thread there would keep the whole session
- * from exiting until something unrelated happened to stop. {@code BashCommand} learned the same
- * thing the same way.</p>
+ * from exiting until something unrelated happened to stop. {@code BashCommand} reads its pipe
+ * the same way for the same reason.</p>
  *
  * <h2>Why a job ends when its output is read, not when its process exits</h2>
  *
@@ -68,7 +74,8 @@ public final class BackgroundJob {
     private final String  description;
     private final String  owner;
     private final Process process;
-    private final Instant startedAt;
+    private final Ticker  ticker;
+    private final long    startedNanos;
 
     private final JobOutput output = new JobOutput();
 
@@ -78,55 +85,76 @@ public final class BackgroundJob {
     /** Where a reader of this job's output has got to; see {@link JobOutput}. */
     private long cursor;
 
-    private volatile Instant endedAt;
+    /** How long it ran, once its end has been noticed; {@code null} while it runs. */
+    private volatile Duration ranFor;
 
     /**
      * When the exit was noticed, on the clock {@link #DRAIN_GRACE_MILLIS} is measured on. Written
-     * before {@link #endedAt}, so whoever sees that set sees this too.
+     * before {@link #ranFor}, so whoever sees that set sees this too.
      */
     private volatile long exitNoticedNanos;
     private volatile boolean stopRequested;
 
     /**
-     * Starts a command.
+     * What a job is asked to run, and on whose behalf.
      *
-     * @param id          what this job is called, for the life of the session
      * @param command     the shell command line
      * @param description what it is for, or {@code null}
      * @param owner       whose work this is, so a notice reaches the agent that started it
      * @param directory   where to run it
+     */
+    record Launch(String command, String description, String owner, java.io.File directory) {
+    }
+
+    /**
+     * Starts a command.
+     *
+     * @param id     what this job is called, for the life of the session
+     * @param launch what to run, where, and for whom
+     * @param ticker what says how long it has run
      * @throws IOException when the process cannot be started
      */
-    BackgroundJob(String id, String command, String description, String owner,
-                  java.io.File directory) throws IOException {
-        this.id          = id;
-        this.command     = command;
-        this.description = description;
-        this.owner       = owner;
-
-        ProcessBuilder builder = new ProcessBuilder("bash", "-c", command);
-        // One stream, as bash does it: a job's stderr is the half that says why it failed, and two
-        // streams read separately arrive interleaved in an order that is nobody's.
-        builder.redirectErrorStream(true);
-        builder.directory(directory);
-
-        this.process   = builder.start();
-        this.startedAt = Instant.now();
-        // Nobody is watching this, so nobody can answer it. Left open, a command that reads
-        // standard input -- `git push` asking for a password, `npm init` asking anything -- blocks
-        // on a read that will never see end-of-file: it holds one of the few slots a session has
-        // for as long as the session lasts, prints nothing, and cannot be asked what it wants.
-        // Closed, it gets end-of-file at once and fails in the ordinary way, with a reason.
-        try {
-            process.getOutputStream().close();
-        } catch (IOException alreadyGone) {
-            // The process ended before its pipe could be closed, which needs no other answer: it
-            // has no standard input left to block on.
-        }
+    BackgroundJob(String id, Launch launch, Ticker ticker) throws IOException {
+        this.id           = id;
+        this.command      = launch.command();
+        this.description  = launch.description();
+        this.owner        = launch.owner();
+        this.process      = processFor(launch);
+        this.ticker       = ticker;
+        this.startedNanos = ticker.nanos();
+        closeStandardInput();
 
         Thread reader = new Thread(this::readUntilClosed, "cadet-job-" + id);
         reader.setDaemon(true);
         reader.start();
+    }
+
+    /** Starts the command's process, its standard error merged into its standard output. */
+    private static Process processFor(Launch launch) throws IOException {
+        ProcessBuilder builder = new ProcessBuilder("bash", "-c", launch.command());
+        // One stream, as bash does it: a job's stderr is the half that says why it failed, and two
+        // streams read separately arrive interleaved in an order that is nobody's.
+        builder.redirectErrorStream(true);
+        builder.directory(launch.directory());
+        return builder.start();
+    }
+
+    /**
+     * Gives the command end-of-file on its standard input.
+     *
+     * <p>Nobody is watching this, so nobody can answer it. Left open, a command that reads standard
+     * input -- {@code git push} asking for a password, {@code npm init} asking anything -- blocks
+     * on a read that will never see end-of-file: it holds one of the few slots a session has for as
+     * long as the session lasts, prints nothing, and cannot be asked what it wants. Closed, it gets
+     * end-of-file at once and fails in the ordinary way, with a reason.</p>
+     */
+    private void closeStandardInput() {
+        try {
+            process.getOutputStream().close();
+        } catch (IOException ignored) {
+            // The process ended before its pipe could be closed, which needs no other answer: it
+            // has no standard input left to block on.
+        }
     }
 
     /** Copies the process's output into {@link #output} until the pipe reaches end-of-file. */
@@ -175,14 +203,10 @@ public final class BackgroundJob {
         }
     }
 
-    /** @return when it was started */
-    public Instant startedAt() {
-        return startedAt;
-    }
-
     /** @return how long it has been going, or how long it took */
     public Duration runtime() {
-        return Duration.between(startedAt, endedAt == null ? Instant.now() : endedAt);
+        Duration ended = ranFor;
+        return ended != null ? ended : ticker.since(startedNanos);
     }
 
     /** @return whether it has finished, however it finished */
@@ -223,9 +247,9 @@ public final class BackgroundJob {
      * sweep over every job costs nothing and a watcher thread each does not.</p>
      */
     void noteEnded() {
-        if (endedAt == null && !process.isAlive()) {
+        if (ranFor == null && !process.isAlive()) {
             exitNoticedNanos = System.nanoTime();
-            endedAt          = Instant.now();
+            ranFor           = ticker.since(startedNanos);
         }
     }
 
@@ -300,9 +324,9 @@ public final class BackgroundJob {
      * down leaves whatever it was writing half-written. The grace is short: this is called when
      * somebody has already decided the job should stop.</p>
      *
-     * <p>The command's children are ended with it. A child it left running is part of the job,
-     * and it holds the output open, so the job would otherwise count as running until the drain
-     * grace ran out.</p>
+     * <p>The command's children are ended with it, and this returns only once they have ended or
+     * been killed. A child it left running is part of the job, and it holds the output open, so the
+     * job would otherwise count as running until the drain grace ran out.</p>
      *
      * @return whether there was anything still running to stop
      */
@@ -315,10 +339,10 @@ public final class BackgroundJob {
         children.forEach(ProcessHandle::destroy);
         process.destroy();
         try {
-            if (!process.waitFor(TERMINATE_GRACE_MILLIS, TimeUnit.MILLISECONDS)) {
+            if (!allEndWithin(children, TERMINATE_GRACE_MILLIS)) {
                 children.forEach(ProcessHandle::destroyForcibly);
                 process.destroyForcibly();
-                process.waitFor(TERMINATE_GRACE_MILLIS, TimeUnit.MILLISECONDS);
+                allEndWithin(children, TERMINATE_GRACE_MILLIS);
             }
             noteEnded();
             drained.await(DRAIN_GRACE_MILLIS, TimeUnit.MILLISECONDS);
@@ -327,6 +351,26 @@ public final class BackgroundJob {
             children.forEach(ProcessHandle::destroyForcibly);
             process.destroyForcibly();
             noteEnded();
+        }
+        return true;
+    }
+
+    /**
+     * Waits for the command and each of its children to end, all within one grace.
+     *
+     * @return whether every one of them ended in time
+     */
+    private boolean allEndWithin(List<ProcessHandle> children, long graceMillis) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(graceMillis);
+        if (!process.waitFor(graceMillis, TimeUnit.MILLISECONDS)) {
+            return false;
+        }
+        for (ProcessHandle child : children) {
+            try {
+                child.onExit().get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+            } catch (ExecutionException | TimeoutException notEnded) {
+                return false;
+            }
         }
         return true;
     }

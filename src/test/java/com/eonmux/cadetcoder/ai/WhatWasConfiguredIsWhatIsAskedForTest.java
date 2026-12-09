@@ -1,15 +1,13 @@
 package com.eonmux.cadetcoder.ai;
 
 import com.eonmux.cadetcoder.ai.metrics.ReportedUsage;
-import com.eonmux.cadetcoder.ai.metrics.RequestMetricsRecorder;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
-import com.eonmux.cadetcoder.session.SessionManager;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.config.AiConfig;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
-import org.mockito.MockedStatic;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -18,7 +16,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -33,41 +30,26 @@ import static org.mockito.Mockito.when;
  */
 class WhatWasConfiguredIsWhatIsAskedForTest {
 
+    private final TestServices services = TestServices.create();
+
     @BeforeEach
-    void setUp() throws Exception {
-        System.setProperty(AIManager.RETRY_BACKOFF_PROPERTY, "0");
-        resetManager();
-        RequestMetricsRecorder.getInstance().resetAll();
+    void setUp() {
+        System.setProperty(CompletionService.RETRY_BACKOFF_PROPERTY, "0");
         ReportedUsage.clear();
     }
 
     @AfterEach
-    void tearDown() throws Exception {
-        System.clearProperty(AIManager.RETRY_BACKOFF_PROPERTY);
-        resetManager();
-        RequestMetricsRecorder.getInstance().resetAll();
+    void tearDown() {
+        System.clearProperty(CompletionService.RETRY_BACKOFF_PROPERTY);
         ReportedUsage.clear();
     }
 
-    private void resetManager() throws Exception {
-        java.lang.reflect.Field instance = AIManager.class.getDeclaredField("instance");
-        instance.setAccessible(true);
-        instance.set(null, null);
-    }
-
     /** A configuration that asks for values nothing would arrive at by accident. */
-    private static MockedStatic<ConfigManager> configuredWith(float temperature, int maxTokens,
-                                                              int timeoutSeconds) {
-        Configuration configuration = new Configuration();
-        configuration.getAi().setTemperature(temperature);
-        configuration.getAi().setMaxTokens(maxTokens);
-        configuration.getAi().setCompletionTimeoutSeconds(timeoutSeconds);
-
-        ConfigManager manager = mock(ConfigManager.class);
-        when(manager.getConfig()).thenReturn(configuration);
-        MockedStatic<ConfigManager> statics = mockStatic(ConfigManager.class);
-        statics.when(ConfigManager::getInstance).thenReturn(manager);
-        return statics;
+    private void configuredWith(float temperature, int maxTokens, int timeoutSeconds) {
+        AiConfig ai = services.settings().getAi();
+        ai.setTemperature(temperature);
+        ai.setMaxTokens(maxTokens);
+        ai.setCompletionTimeoutSeconds(timeoutSeconds);
     }
 
     private static AIClient answering() throws Exception {
@@ -86,41 +68,35 @@ class WhatWasConfiguredIsWhatIsAskedForTest {
 
     @Test
     void theConfiguredValuesAreTheOnesSent() throws Exception {
-        try (MockedStatic<ConfigManager> ignored = configuredWith(0.25f, 1234, 42);
-             MockedStatic<SessionManager> sessions = mockStatic(SessionManager.class)) {
-            sessions.when(SessionManager::getInstance).thenReturn(mock(SessionManager.class));
-            AIClient client = answering();
+        configuredWith(0.25f, 1234, 42);
+        AIClient client = answering();
 
-            AIManager.getInstance().completeMeasured(client, new PromptData("system", "user"),
-                                                     new HashMap<>());
+        services.completions().completeMeasured(client, new PromptData("system", "user"),
+                                                new HashMap<>());
 
-            Map<String, Object> asked = whatWasAskedOf(client);
-            assertThat(((Number) asked.get(RequestSettings.TEMPERATURE)).floatValue()).isEqualTo(0.25f);
-            assertThat(((Number) asked.get(RequestSettings.MAX_TOKENS)).intValue()).isEqualTo(1234);
-            assertThat(((Number) asked.get(RequestSettings.COMPLETION_TIMEOUT)).intValue()).isEqualTo(42);
-        }
+        Map<String, Object> asked = whatWasAskedOf(client);
+        assertThat(((Number) asked.get(RequestSettings.TEMPERATURE)).floatValue()).isEqualTo(0.25f);
+        assertThat(((Number) asked.get(RequestSettings.MAX_TOKENS)).intValue()).isEqualTo(1234);
+        assertThat(((Number) asked.get(RequestSettings.COMPLETION_TIMEOUT)).intValue()).isEqualTo(42);
     }
 
     @Test
     void whatTheCallerAsksForStandsOverWhatWasConfigured() throws Exception {
-        try (MockedStatic<ConfigManager> ignored = configuredWith(0.25f, 1234, 42);
-             MockedStatic<SessionManager> sessions = mockStatic(SessionManager.class)) {
-            sessions.when(SessionManager::getInstance).thenReturn(mock(SessionManager.class));
-            AIClient client = answering();
+        configuredWith(0.25f, 1234, 42);
+        AIClient client = answering();
 
-            Map<String, Object> mine = new HashMap<>();
-            mine.put(RequestSettings.TEMPERATURE, 0.1);
+        Map<String, Object> mine = new HashMap<>();
+        mine.put(RequestSettings.TEMPERATURE, 0.1);
 
-            AIManager.getInstance().completeMeasured(client, new PromptData("system", "user"), mine);
+        services.completions().completeMeasured(client, new PromptData("system", "user"), mine);
 
-            Map<String, Object> asked = whatWasAskedOf(client);
-            assertThat(((Number) asked.get(RequestSettings.TEMPERATURE)).doubleValue()).isEqualTo(0.1);
-            assertThat(((Number) asked.get(RequestSettings.MAX_TOKENS)).intValue())
-                    .as("the one thing the caller cared about is not the whole request")
-                    .isEqualTo(1234);
-            assertThat(mine)
-                    .as("the caller's map is the caller's; one request's settings must not become the next's")
-                    .containsOnlyKeys(RequestSettings.TEMPERATURE);
-        }
+        Map<String, Object> asked = whatWasAskedOf(client);
+        assertThat(((Number) asked.get(RequestSettings.TEMPERATURE)).doubleValue()).isEqualTo(0.1);
+        assertThat(((Number) asked.get(RequestSettings.MAX_TOKENS)).intValue())
+                .as("the one thing the caller cared about is not the whole request")
+                .isEqualTo(1234);
+        assertThat(mine)
+                .as("the caller's map is the caller's; one request's settings must not become the next's")
+                .containsOnlyKeys(RequestSettings.TEMPERATURE);
     }
 }

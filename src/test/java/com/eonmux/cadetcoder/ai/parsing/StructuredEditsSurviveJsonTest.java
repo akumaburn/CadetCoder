@@ -1,7 +1,8 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
-import com.eonmux.cadetcoder.commands.ChatCommand;
 import com.eonmux.cadetcoder.commands.MultiEditCommand;
+import com.eonmux.cadetcoder.config.SecurityConfig;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Test;
 
 import java.lang.reflect.Field;
@@ -28,19 +29,19 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class StructuredEditsSurviveJsonTest {
 
-    private final JSONSchemaParser parser = new JSONSchemaParser();
+    private final JSONSchemaParser parser = new JSONSchemaParser(gate());
 
     private List<String> argsFor(String response) throws Exception {
         ParsedResponse parsed = parser.parse(response, new ParsingContext.Builder("rename it").build());
         assertThat(parsed.getActions()).as("the response carries a multiedit action").isNotEmpty();
 
-        ChatCommand.AIAction legacy = parsed.getActions().get(0).toLegacyAction();
+        AIAction legacy = parsed.getActions().get(0).toLegacyAction();
         assertThat(fieldOf(legacy, "command")).isEqualTo("multiedit");
         return Arrays.asList((String[]) fieldOf(legacy, "arguments"));
     }
 
-    private static Object fieldOf(ChatCommand.AIAction action, String name) throws Exception {
-        Field field = ChatCommand.AIAction.class.getDeclaredField(name);
+    private static Object fieldOf(AIAction action, String name) throws Exception {
+        Field field = AIAction.class.getDeclaredField(name);
         field.setAccessible(true);
         return field.get(action);
     }
@@ -48,7 +49,7 @@ public class StructuredEditsSurviveJsonTest {
     /** Parses the emitted instruction with the command that will actually receive it. */
     @SuppressWarnings("unchecked")
     private List<?> operationsFrom(String instruction) throws Exception {
-        MultiEditCommand command = new MultiEditCommand();
+        MultiEditCommand command = TestServices.create().command(MultiEditCommand.class);
         Method contains = MultiEditCommand.class.getDeclaredMethod(
                 "containsStructuredEditBlocks", String.class);
         contains.setAccessible(true);
@@ -169,5 +170,9 @@ public class StructuredEditsSurviveJsonTest {
         assertThat(options)
                 .as("a JSON object is a map; rendering it as \"\" discards what the model said")
                 .isInstanceOf(java.util.Map.class);
+    }
+
+    private static com.eonmux.cadetcoder.security.SecurityValidator gate() {
+        return new com.eonmux.cadetcoder.security.SecurityValidator(new SecurityConfig());
     }
 }

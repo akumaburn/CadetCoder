@@ -1,36 +1,36 @@
 package com.eonmux.cadetcoder.session;
 
-import com.eonmux.cadetcoder.commands.TodoReadCommand;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import org.mockito.MockedStatic;
 
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * Regression coverage for the session history directory.
  * <p>
  * The history directory used to be shared with {@link com.eonmux.cadetcoder.logging.SessionLogger},
  * whose structured logs use an incompatible schema. A single such file made
- * {@link SessionManager#getMostRecentSession()} abort, which broke {@code --continue} and
+ * {@link SessionStore#getMostRecentSession()} abort, which broke {@code --continue} and
  * {@code --resume} outright. The directory also grew without any retention.
  */
 public class SessionHistoryTest {
+
+    /**
+     * A modification time later than any moment these tests run at, so a file stamped with it is
+     * newer than the archive a save writes, whatever the machine's clock says.
+     */
+    private static final long LATER_THAN_ANY_RUN = Instant.parse("2100-01-01T00:00:00Z").toEpochMilli();
 
     /** A structured session log exactly as SessionLogger used to write it into sessions/. */
     private static final String FOREIGN_SESSION_LOG_JSON =
@@ -48,37 +48,15 @@ public class SessionHistoryTest {
 
     private final ObjectMapper mapper = new ObjectMapper();
 
-    private MockedStatic<ConfigManager> configMock;
     private Path                        historyDir;
+    private TestServices                services;
 
     @Before
     public void setUp() throws Exception {
-        resetSessionManager();
-
         historyDir = tempFolder.getRoot().toPath().resolve("sessions");
         Files.createDirectories(historyDir);
 
-        ConfigManager mockConfigManager = mock(ConfigManager.class);
-        Configuration mockConfig        = new Configuration();
-        mockConfig.setBaseDir(tempFolder.getRoot().getAbsolutePath());
-        when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-
-        configMock = mockStatic(ConfigManager.class);
-        configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-    }
-
-    @After
-    public void tearDown() throws Exception {
-        if (configMock != null) {
-            configMock.close();
-        }
-        resetSessionManager();
-    }
-
-    private void resetSessionManager() throws Exception {
-        java.lang.reflect.Field instance = SessionManager.class.getDeclaredField("instance");
-        instance.setAccessible(true);
-        instance.set(null, null);
+        services = TestServices.create(tempFolder.getRoot().toPath());
     }
 
     /**
@@ -117,7 +95,7 @@ public class SessionHistoryTest {
         // Foreign file is the NEWEST entry in the directory - the old code picked it first.
         writeForeignSessionLog("session-1000_20250615_120000.json", 9_000_000L);
 
-        SessionState recent = SessionManager.getInstance().getMostRecentSession();
+        SessionState recent = services.session().getMostRecentSession();
 
         assertThat(recent).isNotNull();
         assertThat(recent.getSessionId()).isEqualTo("session-1000");
@@ -139,7 +117,7 @@ public class SessionHistoryTest {
         Files.writeString(empty, "");
         assertThat(empty.toFile().setLastModified(9_000_000L)).isTrue();
 
-        SessionState recent = SessionManager.getInstance().getMostRecentSession();
+        SessionState recent = services.session().getMostRecentSession();
 
         assertThat(recent).isNotNull();
         assertThat(recent.getSessionId()).isEqualTo("session-1000");
@@ -155,7 +133,7 @@ public class SessionHistoryTest {
         writeSessionArchive("session-middle", 2_000_000L);
         writeForeignSessionLog("session-newest_20250615_120000.json", 4_000_000L);
 
-        SessionState recent = SessionManager.getInstance().getMostRecentSession();
+        SessionState recent = services.session().getMostRecentSession();
 
         assertThat(recent).isNotNull();
         assertThat(recent.getSessionId()).isEqualTo("session-newest");
@@ -173,7 +151,7 @@ public class SessionHistoryTest {
         writeForeignSessionLog("session-c_20250615_120000.json", 3_500_000L);
         writeForeignSessionLog("session-b_20250615_110000.json", 2_500_000L);
 
-        List<SessionState> sessions = SessionManager.getInstance().listRecentSessions(3);
+        List<SessionState> sessions = services.session().listRecentSessions(3);
 
         assertThat(sessions).extracting(SessionState::getSessionId)
                             .containsExactly("session-c", "session-b", "session-a");
@@ -183,8 +161,8 @@ public class SessionHistoryTest {
     public void testListRecentSessions_RejectsNonPositiveLimit() throws Exception {
         writeSessionArchive("session-a", 1_000_000L);
 
-        assertThat(SessionManager.getInstance().listRecentSessions(0)).isEmpty();
-        assertThat(SessionManager.getInstance().listRecentSessions(-5)).isEmpty();
+        assertThat(services.session().listRecentSessions(0)).isEmpty();
+        assertThat(services.session().listRecentSessions(-5)).isEmpty();
     }
 
     /**
@@ -193,37 +171,35 @@ public class SessionHistoryTest {
      */
     @Test
     public void testSaveSession_ArchivesSessionSoContinueCanRestoreIt() throws Exception {
-        SessionManager manager = SessionManager.getInstance();
+        SessionStore manager = services.session();
         manager.addToConversationHistory("User: remember this");
-        manager.setTodoList(List.of(new TodoReadCommand.TodoItem("t1", "REMEMBER-THIS-TASK",
-                TodoReadCommand.TodoItem.Status.PENDING,
-                TodoReadCommand.TodoItem.Priority.HIGH)));
+        manager.setTodoList(List.of(new TodoItem("t1", "REMEMBER-THIS-TASK",
+                TodoItem.Status.PENDING, TodoItem.Priority.HIGH)));
         manager.saveSession();
 
         String archivedId = manager.getCurrentSessionId();
         assertThat(historyDir.resolve(archivedId + ".json")).exists();
 
         // A foreign log alongside it must not disturb the restore.
-        writeForeignSessionLog(archivedId + "_20250615_120000.json", System.currentTimeMillis() + 60_000L);
+        writeForeignSessionLog(archivedId + "_20250615_120000.json", LATER_THAN_ANY_RUN);
 
         // Simulate a brand new process whose current session.json is gone.
         Files.deleteIfExists(tempFolder.getRoot().toPath().resolve("session.json"));
-        resetSessionManager();
 
-        SessionManager restarted = SessionManager.getInstance();
+        SessionStore restarted = TestServices.create(tempFolder.getRoot().toPath()).session();
         SessionState   recent    = restarted.getMostRecentSession();
         assertThat(recent).isNotNull();
         assertThat(recent.getSessionId()).isEqualTo(archivedId);
 
         assertThat(restarted.loadSessionById(recent.getSessionId())).isTrue();
         assertThat(restarted.getConversationHistory()).contains("User: remember this");
-        assertThat(restarted.getTodoList()).extracting(TodoReadCommand.TodoItem::getContent)
+        assertThat(restarted.getTodoList()).extracting(TodoItem::getContent)
                                            .containsExactly("REMEMBER-THIS-TASK");
     }
 
     @Test
     public void testLoadSessionById_RejectsBlankIdentifier() {
-        SessionManager manager = SessionManager.getInstance();
+        SessionStore manager = services.session();
         assertThat(manager.loadSessionById(null)).isFalse();
         assertThat(manager.loadSessionById("   ")).isFalse();
     }
@@ -232,21 +208,21 @@ public class SessionHistoryTest {
 
     /**
      * The history directory is capped: saving prunes oldest-first down to
-     * {@link SessionManager#MAX_SESSION_HISTORY_FILES}.
+     * {@link SessionStore#MAX_SESSION_HISTORY_FILES}.
      */
     @Test
     public void testSaveSession_EnforcesRetentionCapOldestFirst() throws Exception {
         int overflow = 12;
-        for (int i = 0; i < SessionManager.MAX_SESSION_HISTORY_FILES + overflow; i++) {
+        for (int i = 0; i < SessionStore.MAX_SESSION_HISTORY_FILES + overflow; i++) {
             // Older index -> older modification time.
             writeSessionArchive(String.format("session-%03d", i), 1_000_000L + i * 1_000L);
         }
 
-        SessionManager manager = SessionManager.getInstance();
+        SessionStore manager = services.session();
         manager.saveSessionToHistory();
 
         List<String> remaining = listHistoryJsonNames();
-        assertThat(remaining).hasSize(SessionManager.MAX_SESSION_HISTORY_FILES);
+        assertThat(remaining).hasSize(SessionStore.MAX_SESSION_HISTORY_FILES);
 
         // 62 archives + the freshly written active one = 63 candidates; the 13 oldest go.
         assertThat(remaining).doesNotContain("session-000.json", "session-006.json", "session-012.json");
@@ -260,12 +236,11 @@ public class SessionHistoryTest {
      */
     @Test
     public void testPrune_NeverDeletesActiveSession() throws Exception {
-        long future = System.currentTimeMillis() + 3_600_000L;
-        for (int i = 0; i < SessionManager.MAX_SESSION_HISTORY_FILES + 5; i++) {
-            writeSessionArchive(String.format("session-%03d", i), future + i * 1_000L);
+        for (int i = 0; i < SessionStore.MAX_SESSION_HISTORY_FILES + 5; i++) {
+            writeSessionArchive(String.format("session-%03d", i), LATER_THAN_ANY_RUN + i * 1_000L);
         }
 
-        SessionManager manager   = SessionManager.getInstance();
+        SessionStore manager   = services.session();
         String         activeId  = manager.getCurrentSessionId();
         manager.saveSessionToHistory(); // active archive gets "now" -> the OLDEST file
 
@@ -273,7 +248,7 @@ public class SessionHistoryTest {
         // cap still holds.
         List<String> remaining = listHistoryJsonNames();
         assertThat(remaining).contains(activeId + ".json");
-        assertThat(remaining).hasSize(SessionManager.MAX_SESSION_HISTORY_FILES);
+        assertThat(remaining).hasSize(SessionStore.MAX_SESSION_HISTORY_FILES);
         assertThat(remaining).doesNotContain("session-000.json", "session-005.json");
         assertThat(remaining).contains("session-006.json", "session-054.json");
     }
@@ -285,14 +260,14 @@ public class SessionHistoryTest {
     @Test
     public void testPrune_LeavesForeignFilesAlone() throws Exception {
         long base = 1_000_000L;
-        for (int i = 0; i < SessionManager.MAX_SESSION_HISTORY_FILES + 5; i++) {
+        for (int i = 0; i < SessionStore.MAX_SESSION_HISTORY_FILES + 5; i++) {
             writeSessionArchive(String.format("session-%03d", i), base + i * 1_000L);
         }
         // Oldest entries in the directory, i.e. squarely inside the prune window.
         writeForeignSessionLog("legacy-log-1.json", 1L);
         writeForeignSessionLog("legacy-log-2.json", 2L);
 
-        SessionManager.getInstance().saveSessionToHistory();
+        services.session().saveSessionToHistory();
 
         List<String> remaining = listHistoryJsonNames();
         assertThat(remaining).contains("legacy-log-1.json", "legacy-log-2.json");

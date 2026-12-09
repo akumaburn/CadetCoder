@@ -14,7 +14,7 @@ shell, timers, background jobs, sessions, themes and prompt templates. Requests
 ask providers for zero data retention by default.
 
 Build it with `mvn clean package -DskipTests`. The jar lands at
-`target/CadetCoder-1.5.3-SNAPSHOT.jar`.
+`target/CadetCoder-1.6-SNAPSHOT.jar`.
 
 ![A session in the CadetCoder interactive shell. The user lists and searches a
 small Java project, then asks in plain English why it crashes. The model reads
@@ -86,17 +86,17 @@ cd cadetcoder
 mvn clean package -DskipTests
 ```
 
-The executable jar lands at `target/CadetCoder-1.5.3-SNAPSHOT.jar`. Define an
+The executable jar lands at `target/CadetCoder-1.6-SNAPSHOT.jar`. Define an
 alias for the examples below.
 
 ```bash
-alias cadet='java -jar /absolute/path/to/target/CadetCoder-1.5.3-SNAPSHOT.jar'
+alias cadet='java -jar /absolute/path/to/target/CadetCoder-1.6-SNAPSHOT.jar'
 ```
 
 On a machine with several JDKs, pin 17 in the alias.
 
 ```bash
-alias cadet='/usr/lib/jvm/java-17-openjdk/bin/java -jar /absolute/path/to/target/CadetCoder-1.5.3-SNAPSHOT.jar'
+alias cadet='/usr/lib/jvm/java-17-openjdk/bin/java -jar /absolute/path/to/target/CadetCoder-1.6-SNAPSHOT.jar'
 ```
 
 CadetCoder writes its state to `~/.cadet/` on first run. That covers the
@@ -1225,10 +1225,10 @@ argv -> picocli (global options only) -> CommandRegistry -> Command.execute(Stri
   registered as a subcommand of `Main`, so CadetCoder never matches a command
   name out of the middle of a sentence. `cadet please ls` reaches the model,
   and `cadet help undo` reaches the help command.
-- **`CommandRegistry` discovers every `CommandRegistry.Command` implementation**
-  in `com.eonmux.cadetcoder.commands` by reflection, and calls
-  `execute(String[])` directly. Each command parses its own options, so
-  `cadet /grep -i X` reaches `grep` with its flag intact.
+- **`CommandFactory` constructs every command and registers it in a
+  `CommandRegistry`**, which calls `execute(String[])` directly. Each command
+  parses its own options, so `cadet /grep -i X` reaches `grep` with its flag
+  intact.
 - **The interactive shell (`cadet -i`) and script mode (`cadet -s file`)
   dispatch through the same registry.** A command behaves the same wherever it
   runs. In a script every line is a command, with or without the leading `/`.
@@ -2057,7 +2057,7 @@ change how hard a run is pushed.
 ## Limitations
 
 Both items below were reproduced against
-`target/CadetCoder-1.5.3-SNAPSHOT.jar`.
+`target/CadetCoder-1.6-SNAPSHOT.jar`.
 
 ### `login` cannot accept a key without a TTY
 
@@ -2088,9 +2088,21 @@ has.
 
 ```bash
 mvn clean package -DskipTests    # jar only
-mvn test                         # full suite: 4,838 tests
+mvn test                         # full suite: 6,629 tests
 mvn clean package                # both
+mvn verify                       # the suite, the design rules and the coverage floor
 ```
+
+The suite needs no network. To prove it, run the build in a network namespace
+of its own, with the loopback interface up for the tests that serve HTTP on
+`localhost`:
+
+```bash
+unshare -rn sh -c 'ip link set lo up && MAVEN_OPTS="-Duser.home=$HOME" mvn -o -q -Dmaven.repo.local="$HOME/.m2/repository" verify'
+```
+
+`unshare -rn` runs the build as root inside the namespace, so the two settings
+point Maven back at your own home directory and local repository.
 
 Run the suite from a git checkout. `GitIntegrationTest` resolves a repository
 from the working directory, and 9 of its tests error with
@@ -2101,25 +2113,31 @@ produces runs on 17 or newer. See
 [A native access warning on JDK 22 and newer](#a-native-access-warning-on-jdk-22-and-newer).
 
 `mvn verify` additionally enforces a JaCoCo floor over the whole project: 80%
-of lines and 67% of branches. The measured figures are 81.7% of lines and 70.6%
+of lines and 67% of branches. The measured figures are 90.0% of lines and 79.4%
 of branches. Raise the floor as coverage improves. Never lower it to make a
 build pass.
 
-What remains uncovered concentrates in one class.
-`commands/InteractiveShell` accounts for 649 of the project's roughly 6,400
-uncovered lines. What is left in it is the TamboUI event loop and the threads
-around a running command. Neither is reachable without a terminal. Everything
-that could be lifted out of it was lifted out, and is tested. See the TUI note
-in [`CADET.md`](CADET.md).
+`mvn verify` also holds the production code to the design rules in
+`pmd/guidelines.xml`, through PMD, and fails on any violation. An exemption is
+an entry in that file with its reason, never an annotation in the source; see
+"Coding standards" in [`CADET.md`](CADET.md).
+
+The class with the most uncovered lines is `commands/InteractiveShell`, with 144
+of the project's roughly 4,000. What is left in it is the TamboUI event loop and
+the threads around a running command. Neither is reachable without a terminal.
+Everything that could be lifted out of it was lifted out, and is tested. See the
+TUI note in [`CADET.md`](CADET.md).
 
 ## Project layout
 
 ```text
 src/main/java/com/eonmux/cadetcoder/
-├── Main.java                 # picocli entry point, global flags, session/script/interactive modes
-├── CommandRegistry.java      # reflection-based command discovery and dispatch
-├── OutputFormatter.java
-├── commands/                 # every command implementation, plus InteractiveShell
+├── Main.java                 # picocli entry point and composition root: global flags, then the run
+├── Services.java             # the services of one run, built once and handed to the commands
+├── CommandFactory.java       # constructs every command and the registries that hold them
+├── InvocationRun.java        # runs the shell, a script or one command line
+├── Surroundings.java         # the clock, the ticker, the release source and the search source
+├── commands/                 # every command implementation, CommandRegistry, and InteractiveShell
 ├── harness/                  # the agent harness `agent` runs under
 │   ├── loop/                 # the run loop: transcript, reasoners, escalation, stop
 │   ├── tools/                # what the agent may do, and the session that gates it
@@ -2129,28 +2147,32 @@ src/main/java/com/eonmux/cadetcoder/
 │   ├── belief/, spec/, fit/  # what it thinks, what it predicts, and what fits the evidence
 │   ├── plan/, commit/        # search before acting, and the gate on acting
 │   ├── budget/, certify/     # what a run may spend, and whether its record stands up
+│   ├── run/                  # a run's request, record and outcome
 │   └── cadet/                # the bindings to this tool: commands, models, records, the terminal
 ├── agents/                   # worker pool, registry and results for `workers`
 ├── ai/
-│   ├── AIManager.java, AIClient.java, APIClient.java, LocalAIClient.java, ConnectorAIClient.java
+│   ├── CompletionService.java, AIClient.java, APIClient.java, LocalAIClient.java, ConnectorAIClient.java
 │   ├── providers/            # the 27 connectors and their auth schemes
 │   ├── catalog/              # models.dev catalog loading and caching
 │   ├── metrics/              # token counts and speeds for each request
+│   ├── request/              # the prompt and pictures a request carries
 │   ├── templates/            # the 11 chat templates
 │   └── parsing/              # response and action parsing
 ├── auth/                     # GitHub Copilot device flow
-├── config/                   # Configuration, ConfigManager
+├── build/                    # the version, the update check and self-update
+├── config/                   # Configuration, ConfigStore
 ├── context/                  # CADET.md project context, and the Lucene search engine
 ├── git/                      # JGit integration, auto-commit scheduler
 ├── logging/                  # debug and session logging
 ├── jobs/                     # background jobs that `job` starts
 ├── timers/                   # repeating check-ins the model sets itself
-├── net/, patch/, security/, session/, shell/, ui/, util/, error/, prompts/
+├── resume/                   # where an interrupted run stopped, and what it left running
+├── ui/                       # OutputFormatter, themes, Markdown rendering
+├── net/, patch/, security/, session/, util/, error/, prompts/
 ```
 
 CadetCoder is built on picocli for the CLI, JGit for git, Apache Lucene for the
-index, Jackson for JSON, JLine and TamboUI for the interactive shell, and
-Reflections for command discovery.
+index, Jackson for JSON, and JLine and TamboUI for the interactive shell.
 
 Three further items sit at the repository root beside the source: `LICENSE`,
 which is Apache 2.0; `NOTICE`, which records what the shaded jar bundles and
@@ -2188,7 +2210,6 @@ licences travel with it. [`NOTICE`](NOTICE) names each one. The texts that are
 not Apache 2.0 live in [`licenses/`](licenses), and inside the jar at
 `META-INF/licenses`. Those are JGit's Eclipse Distribution License, JLine's BSD
 3-Clause, and the MIT licences of SLF4J, TamboUI and the bundled models.dev
-catalog snapshot. JNA, Reflections and Javassist each offer a choice of
-licences. This project takes the Apache License, Version 2.0 for all three, and
-`NOTICE` records that choice, because it belongs to whoever distributes the
-jar.
+catalog snapshot. JNA offers a choice of licences. This project takes the
+Apache License, Version 2.0 for it, and `NOTICE` records that choice, because it
+belongs to whoever distributes the jar.

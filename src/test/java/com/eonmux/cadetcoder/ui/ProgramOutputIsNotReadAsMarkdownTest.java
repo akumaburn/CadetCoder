@@ -32,7 +32,7 @@ public class ProgramOutputIsNotReadAsMarkdownTest {
 
     @Before
     public void setUp() {
-        md = new MarkdownRenderer(TuiThemeManager.getTheme("matrix"), Glyphs.UNICODE);
+        md = new MarkdownRenderer(TuiThemes.getTheme("matrix"), Glyphs.UNICODE);
         previousTuiMode = System.getProperty(TuiMode.OVERRIDE_PROPERTY);
     }
 

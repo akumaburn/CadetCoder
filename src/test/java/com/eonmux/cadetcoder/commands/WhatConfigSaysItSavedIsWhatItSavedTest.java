@@ -1,8 +1,7 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -30,35 +29,25 @@ public class WhatConfigSaysItSavedIsWhatItSavedTest {
     private ConfigCommand     config;
     private TestOutputCapture output;
     private String            originalUserHome;
-    private String            originalBaseDir;
 
     @Before
-    public void setUp() throws Exception {
-        config = new ConfigCommand();
+    public void setUp() {
+        // Process-wide, and outlives this class unless it is put back.
+        originalUserHome = System.getProperty("user.home");
+        System.setProperty("user.home", tempFolder.getRoot().getAbsolutePath());
+
+        TestServices services = TestServices.create(tempFolder.getRoot().toPath().resolve(".cadet"));
+        config = new ConfigCommand(services.services().config());
         output = new TestOutputCapture();
         output.startCapture();
-
-        // Both are process-wide and outlive this class unless they are put back.
-        originalUserHome = System.getProperty("user.home");
-        originalBaseDir  = Configuration.defaultBaseDir;
-        System.setProperty("user.home", tempFolder.getRoot().getAbsolutePath());
-        Configuration.defaultBaseDir = tempFolder.getRoot().getAbsolutePath() + "/.cadet";
-
-        java.lang.reflect.Field instance = ConfigManager.class.getDeclaredField("instance");
-        instance.setAccessible(true);
-        instance.set(null, null);
     }
 
     @After
-    public void tearDown() throws Exception {
+    public void tearDown() {
         output.stopCapture();
         if (originalUserHome != null) {
             System.setProperty("user.home", originalUserHome);
         }
-        Configuration.defaultBaseDir = originalBaseDir;
-        java.lang.reflect.Field instance = ConfigManager.class.getDeclaredField("instance");
-        instance.setAccessible(true);
-        instance.set(null, null);
     }
 
     @Test

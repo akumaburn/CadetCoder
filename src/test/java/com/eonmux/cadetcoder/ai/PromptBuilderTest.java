@@ -1,72 +1,67 @@
 package com.eonmux.cadetcoder.ai;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.ai.templates.LegacyTemplate;
+
+import com.eonmux.cadetcoder.ai.metrics.TokenCalibration;
+import com.eonmux.cadetcoder.config.AiConfig;
+import com.eonmux.cadetcoder.config.ContextConfig;
+import com.eonmux.cadetcoder.test.PinnedCatalog;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.MockedStatic;
+
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.*;
 
 public class PromptBuilderTest {
+    /** The ratios the prompts are measured with, which a test teaches as a provider would. */
+    private final TokenCalibration       calibration = new TokenCalibration();
+    private final AiConfig ai          = new AiConfig();
+    private final PromptSettings         settings    = settingsOver(ai, calibration);
 
     private PromptBuilder builder;
 
     @BeforeEach
     void setUp() {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            ConfigManager          mockConfigManager = mock(ConfigManager.class);
-            Configuration          mockConfig        = mock(Configuration.class);
-            Configuration.AiConfig mockAiConfig      = mock(Configuration.AiConfig.class);
+        ai.setMaxTokens(4096);
+        builder = new PromptBuilder("analyze", settings);
+    }
 
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-            when(mockConfig.getAi()).thenReturn(mockAiConfig);
-            // The builder reads the context section to know how much of a file a prompt may carry.
-            when(mockConfig.getContext()).thenReturn(new Configuration.ContextConfig());
-            when(mockAiConfig.getMaxTokens()).thenReturn(4096);
-
-            builder = new PromptBuilder("analyze");
-        }
+    /**
+     * The settings of new services, with the AI settings given in place of their own and prompts
+     * measured with the ratios given.
+     *
+     * <p>The catalog is pinned empty, so the budget a builder starts with is the window assumed
+     * for a model nobody describes rather than whatever models.dev publishes today; the tests that
+     * are about the budget set one of their own.</p>
+     *
+     * @param ai          the AI settings the prompts are built under
+     * @param calibration the ratios of characters to tokens the prompts are measured with
+     * @return the settings
+     */
+    private static PromptSettings settingsOver(AiConfig ai,
+                                               TokenCalibration calibration) {
+        TestServices services = TestServices.create();
+        PinnedCatalog.pin(services.services().baseDir(), Map.of());
+        ModelAccess  model  = services.model();
+        PromptBudget budget = new PromptBudget(model.budget().window(), model.budget().output(),
+                                               new PromptSize(calibration));
+        return new PromptSettings(new ModelAccess(ai, model.completions(), model.prompts(), budget),
+                                  new ContextConfig(), services.project());
     }
 
     @Test
     void testConstructor() {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            ConfigManager          mockConfigManager = mock(ConfigManager.class);
-            Configuration          mockConfig        = mock(Configuration.class);
-            Configuration.AiConfig mockAiConfig      = mock(Configuration.AiConfig.class);
-
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-            when(mockConfig.getAi()).thenReturn(mockAiConfig);
-            // The builder reads the context section to know how much of a file a prompt may carry.
-            when(mockConfig.getContext()).thenReturn(new Configuration.ContextConfig());
-            when(mockAiConfig.getMaxTokens()).thenReturn(4096);
-
-            PromptBuilder pb = new PromptBuilder("explain");
-            assertThat(pb).isNotNull();
-        }
+        PromptBuilder pb = new PromptBuilder("explain", settings);
+        assertThat(pb).isNotNull();
     }
 
     @Test
     void testConstructorWithCustomPrompts() {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            ConfigManager          mockConfigManager = mock(ConfigManager.class);
-            Configuration          mockConfig        = mock(Configuration.class);
-            Configuration.AiConfig mockAiConfig      = mock(Configuration.AiConfig.class);
-
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-            when(mockConfig.getAi()).thenReturn(mockAiConfig);
-            // The builder reads the context section to know how much of a file a prompt may carry.
-            when(mockConfig.getContext()).thenReturn(new Configuration.ContextConfig());
-            when(mockAiConfig.getMaxTokens()).thenReturn(4096);
-
-            PromptBuilder pb = new PromptBuilder("custom", "Custom system prompt", "Custom reminder");
-            assertThat(pb).isNotNull();
-        }
+        PromptBuilder pb = new PromptBuilder("custom", "Custom system prompt", "Custom reminder", settings);
+        assertThat(pb).isNotNull();
     }
 
     @Test
@@ -140,144 +135,66 @@ public class PromptBuilderTest {
 
     @Test
     void testBuild_ExplainCommand() {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            ConfigManager          mockConfigManager = mock(ConfigManager.class);
-            Configuration          mockConfig        = mock(Configuration.class);
-            Configuration.AiConfig mockAiConfig      = mock(Configuration.AiConfig.class);
+        PromptBuilder explainBuilder = new PromptBuilder("explain", settings);
+        explainBuilder.addCodeFile("Explain.java", "public class Explain { }");
 
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-            when(mockConfig.getAi()).thenReturn(mockAiConfig);
-            // The builder reads the context section to know how much of a file a prompt may carry.
-            when(mockConfig.getContext()).thenReturn(new Configuration.ContextConfig());
-            when(mockAiConfig.getMaxTokens()).thenReturn(4096);
+        PromptData promptData = explainBuilder.buildCompletePromptData("explain this");
 
-            PromptBuilder explainBuilder = new PromptBuilder("explain");
-            explainBuilder.addCodeFile("Explain.java", "public class Explain { }");
-
-            PromptData promptData = explainBuilder.buildCompletePromptData("explain this");
-
-            assertThat(promptData.getSystemPrompt()).contains("expert software engineer explaining code");
-        }
+        assertThat(promptData.getSystemPrompt()).contains("expert software engineer explaining code");
     }
 
     @Test
     void testBuild_SuggestCommand() {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            ConfigManager          mockConfigManager = mock(ConfigManager.class);
-            Configuration          mockConfig        = mock(Configuration.class);
-            Configuration.AiConfig mockAiConfig      = mock(Configuration.AiConfig.class);
+        PromptBuilder suggestBuilder = new PromptBuilder("suggest", settings);
+        suggestBuilder.addCodeFile("Suggest.java", "public class Suggest { }");
 
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-            when(mockConfig.getAi()).thenReturn(mockAiConfig);
-            // The builder reads the context section to know how much of a file a prompt may carry.
-            when(mockConfig.getContext()).thenReturn(new Configuration.ContextConfig());
-            when(mockAiConfig.getMaxTokens()).thenReturn(4096);
+        PromptData promptData = suggestBuilder.buildCompletePromptData("suggest improvements");
 
-            PromptBuilder suggestBuilder = new PromptBuilder("suggest");
-            suggestBuilder.addCodeFile("Suggest.java", "public class Suggest { }");
-
-            PromptData promptData = suggestBuilder.buildCompletePromptData("suggest improvements");
-
-            assertThat(promptData.getSystemPrompt()).contains("expert software engineer suggesting improvements");
-        }
+        assertThat(promptData.getSystemPrompt()).contains("expert software engineer suggesting improvements");
     }
 
     @Test
     void testBuild_RefactorCommand() {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            ConfigManager          mockConfigManager = mock(ConfigManager.class);
-            Configuration          mockConfig        = mock(Configuration.class);
-            Configuration.AiConfig mockAiConfig      = mock(Configuration.AiConfig.class);
+        PromptBuilder refactorBuilder = new PromptBuilder("refactor", settings);
+        refactorBuilder.addCodeFile("Refactor.java", "public class Refactor { }");
 
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-            when(mockConfig.getAi()).thenReturn(mockAiConfig);
-            // The builder reads the context section to know how much of a file a prompt may carry.
-            when(mockConfig.getContext()).thenReturn(new Configuration.ContextConfig());
-            when(mockAiConfig.getMaxTokens()).thenReturn(4096);
+        PromptData promptData = refactorBuilder.buildCompletePromptData("refactor this");
 
-            PromptBuilder refactorBuilder = new PromptBuilder("refactor");
-            refactorBuilder.addCodeFile("Refactor.java", "public class Refactor { }");
-
-            PromptData promptData = refactorBuilder.buildCompletePromptData("refactor this");
-
-            assertThat(promptData.getSystemPrompt()).contains("expert software engineer refactoring code");
-        }
+        assertThat(promptData.getSystemPrompt()).contains("expert software engineer refactoring code");
     }
 
     @Test
     void testBuild_EditCommand() {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            ConfigManager          mockConfigManager = mock(ConfigManager.class);
-            Configuration          mockConfig        = mock(Configuration.class);
-            Configuration.AiConfig mockAiConfig      = mock(Configuration.AiConfig.class);
+        PromptBuilder editBuilder = new PromptBuilder("edit", settings);
+        editBuilder.setParameter("projectName", "TestProject");
+        editBuilder.setParameter("currentFiles", "Main.java");
+        editBuilder.setParameter("lastCommitMessage", "Initial commit");
 
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-            when(mockConfig.getAi()).thenReturn(mockAiConfig);
-            // The builder reads the context section to know how much of a file a prompt may carry.
-            when(mockConfig.getContext()).thenReturn(new Configuration.ContextConfig());
-            when(mockAiConfig.getMaxTokens()).thenReturn(4096);
+        PromptData promptData = editBuilder.buildCompletePromptData("edit this");
 
-            PromptBuilder editBuilder = new PromptBuilder("edit");
-            editBuilder.setParameter("projectName", "TestProject");
-            editBuilder.setParameter("currentFiles", "Main.java");
-            editBuilder.setParameter("lastCommitMessage", "Initial commit");
-
-            PromptData promptData = editBuilder.buildCompletePromptData("edit this");
-
-            assertThat(promptData.getSystemPrompt()).contains("Java expert");
-        }
+        assertThat(promptData.getSystemPrompt()).contains("Java expert");
     }
 
     @Test
     void testBuild_UnknownCommand() {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            ConfigManager          mockConfigManager = mock(ConfigManager.class);
-            Configuration          mockConfig        = mock(Configuration.class);
-            Configuration.AiConfig mockAiConfig      = mock(Configuration.AiConfig.class);
+        PromptBuilder unknownBuilder = new PromptBuilder("unknown", settings);
+        unknownBuilder.addCodeFile("Unknown.java", "public class Unknown { }");
 
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-            when(mockConfig.getAi()).thenReturn(mockAiConfig);
-            // The builder reads the context section to know how much of a file a prompt may carry.
-            when(mockConfig.getContext()).thenReturn(new Configuration.ContextConfig());
-            when(mockAiConfig.getMaxTokens()).thenReturn(4096);
+        PromptData promptData = unknownBuilder.buildCompletePromptData("unknown request");
 
-            PromptBuilder unknownBuilder = new PromptBuilder("unknown");
-            unknownBuilder.addCodeFile("Unknown.java", "public class Unknown { }");
-
-            PromptData promptData = unknownBuilder.buildCompletePromptData("unknown request");
-
-            // Should use default system prompt
-            assertThat(promptData.getSystemPrompt()).contains("You are an expert software engineer helping with code");
-        }
+        // Should use default system prompt
+        assertThat(promptData.getSystemPrompt()).contains("You are an expert software engineer helping with code");
     }
 
     @Test
     void testBuild_WithChatTemplate() {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
+        ai.setChatTemplate("test-template");
 
-            ConfigManager          mockConfigManager = mock(ConfigManager.class);
-            Configuration          mockConfig        = mock(Configuration.class);
-            Configuration.AiConfig mockAiConfig      = mock(Configuration.AiConfig.class);
+        builder.addCodeFile("Test.java", "code");
+        PromptData promptData = builder.buildCompletePromptData("test");
 
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-            when(mockConfig.getAi()).thenReturn(mockAiConfig);
-            // The builder reads the context section to know how much of a file a prompt may carry.
-            when(mockConfig.getContext()).thenReturn(new Configuration.ContextConfig());
-            when(mockAiConfig.getMaxTokens()).thenReturn(4096);
-            when(mockAiConfig.getChatTemplate()).thenReturn("test-template");
-
-            builder.addCodeFile("Test.java", "code");
-            PromptData promptData = builder.buildCompletePromptData("test");
-
-            // Verify we got a PromptData with the template name
-            assertThat(promptData.getChatTemplateName()).isEqualTo("test-template");
-        }
+        // Verify we got a PromptData with the template name
+        assertThat(promptData.getChatTemplateName()).isEqualTo("test-template");
     }
 
     @Test
@@ -300,15 +217,15 @@ public class PromptBuilderTest {
 
     @Test
     void testTemplate() {
-        PromptBuilder.Template template = PromptBuilder.Template.CHATML;
-        assertThat(template).isEqualTo(PromptBuilder.Template.CHATML);
+        LegacyTemplate template = LegacyTemplate.CHATML;
+        assertThat(template).isEqualTo(LegacyTemplate.CHATML);
     }
 
     @Test
     void testBuildWithTemplate() {
         builder.withContext("Test context")
                .addUserDialogue("User message")
-               .usingTemplate(PromptBuilder.Template.CHATML);
+               .usingTemplate(LegacyTemplate.CHATML);
 
         String result = builder.build();
 
@@ -320,7 +237,7 @@ public class PromptBuilderTest {
 
     @Test
     void testPrepareInput() {
-        builder.usingTemplate(PromptBuilder.Template.CHATML);
+        builder.usingTemplate(LegacyTemplate.CHATML);
         String prepared = builder.prepareInput("test input");
 
         assertThat(prepared).contains("<|im_start|>user");
@@ -340,9 +257,9 @@ public class PromptBuilderTest {
 
     @Test
     void testEquals() {
-        PromptBuilder pb1 = new PromptBuilder("analyze").withContext("context");
-        PromptBuilder pb2 = new PromptBuilder("analyze").withContext("context");
-        PromptBuilder pb3 = new PromptBuilder("analyze").withContext("different");
+        PromptBuilder pb1 = new PromptBuilder("analyze", settings).withContext("context");
+        PromptBuilder pb2 = new PromptBuilder("analyze", settings).withContext("context");
+        PromptBuilder pb3 = new PromptBuilder("analyze", settings).withContext("different");
 
         assertThat(pb1).isEqualTo(pb2);
         assertThat(pb1).isNotEqualTo(pb3);
@@ -350,9 +267,9 @@ public class PromptBuilderTest {
 
     @Test
     void testCompareTo() {
-        PromptBuilder pb1 = new PromptBuilder("analyze").withContext("a");
-        PromptBuilder pb2 = new PromptBuilder("analyze").withContext("b");
-        PromptBuilder pb3 = new PromptBuilder("analyze");
+        PromptBuilder pb1 = new PromptBuilder("analyze", settings).withContext("a");
+        PromptBuilder pb2 = new PromptBuilder("analyze", settings).withContext("b");
+        PromptBuilder pb3 = new PromptBuilder("analyze", settings);
 
         assertThat(pb1.compareTo(pb2)).isLessThan(0);
         assertThat(pb2.compareTo(pb1)).isGreaterThan(0);
@@ -366,7 +283,7 @@ public class PromptBuilderTest {
         // it pushes the files past the budget and they are dropped, leaving a prompt that describes
         // the project and contains none of its code. This repository's own CADET.md reached the size
         // of the entire budget, which is how the failure was found.
-        PromptBuilder builder = new PromptBuilder("analyze")
+        PromptBuilder builder = new PromptBuilder("analyze", settings)
                 .setTokenBudget(4096)
                 .addCodeFile("Subject.java", "class Subject { int answer() { return 42; } }");
 
@@ -384,34 +301,31 @@ public class PromptBuilderTest {
      */
     @Test
     void aPromptIsCutToTheBudgetInTheModelsOwnTokens() {
-        PromptBuilder builder = new PromptBuilder("analyze")
+        PromptBuilder        builder    = new PromptBuilder("analyze", settings)
                 .addCodeFile("Subject.java", "int answer = 42;\n".repeat(160));
+        SystemPromptProvider principles = settings.model().principles();
+        PromptSize           size       = settings.model().budget().size();
         // At two characters per token the system half doubles, and the user half is left about
         // 1,000 tokens either way the ratio goes.
-        int system = PromptSize.tokens(SystemPromptProvider.compose(builder.buildSystemPrompt()));
+        int system = size.tokens(ai, principles.compose(builder.buildSystemPrompt()));
         int budget = 2 * system + 1_000;
         builder.setTokenBudget(budget);
         assertThat(builder.buildCompletePromptData("analyze this").getUserPrompt())
                 .doesNotContain("[Content truncated to fit token budget]");
 
-        com.eonmux.cadetcoder.ai.metrics.TokenCalibration.observe(PromptSize.configuredModel(),
-                                                                 20_000, 10_000);
-        try {
-            String cut = builder.buildCompletePromptData("analyze this").getUserPrompt();
+        calibration.observe(PromptSize.configuredModel(ai), 20_000, 10_000);
+        String cut = builder.buildCompletePromptData("analyze this").getUserPrompt();
 
-            assertThat(cut).contains("[Content truncated to fit token budget]");
-            int systemThen = PromptSize.tokens(SystemPromptProvider.compose(builder.buildSystemPrompt()));
-            assertThat(systemThen + PromptSize.tokens(cut))
-                    .as("the whole prompt, system half included, within the budget and the note")
-                    .isLessThanOrEqualTo(budget + 30);
-        } finally {
-            com.eonmux.cadetcoder.ai.metrics.TokenCalibration.clear();
-        }
+        assertThat(cut).contains("[Content truncated to fit token budget]");
+        int systemThen = size.tokens(ai, principles.compose(builder.buildSystemPrompt()));
+        assertThat(systemThen + size.tokens(ai, cut))
+                .as("the whole prompt, system half included, within the budget and the note")
+                .isLessThanOrEqualTo(budget + 30);
     }
     /** A budget the system half has used up still sends the request, rather than nothing. */
     @Test
     void theRequestIsKeptWhenTheBudgetHasNoRoomForIt() {
-        PromptBuilder builder = new PromptBuilder("analyze")
+        PromptBuilder builder = new PromptBuilder("analyze", settings)
                 .setTokenBudget(1)
                 .addCodeFile("Subject.java", "int answer = 42;\n".repeat(160));
 
@@ -425,13 +339,13 @@ public class PromptBuilderTest {
     /** Whether a file reached the model whole is asked of the prompt that was built. */
     @Test
     void aFileIsShownWholeOnlyWhenNothingCutIt() {
-        PromptBuilder roomy = new PromptBuilder("analyze").setTokenBudget(1_000_000)
+        PromptBuilder roomy = new PromptBuilder("analyze", settings).setTokenBudget(1_000_000)
                 .addCodeFile("Small.java", "class Small {}");
         String whole = roomy.buildPrompt("look", null);
         assertThat(roomy.hasCodeFile("Small.java")).isTrue();
         assertThat(roomy.showsWhole("Small.java", whole)).isTrue();
 
-        PromptBuilder tight = new PromptBuilder("analyze").setTokenBudget(1)
+        PromptBuilder tight = new PromptBuilder("analyze", settings).setTokenBudget(1)
                 .addCodeFile("Big.java", "int answer = 42;\n".repeat(160));
         String cut = tight.buildPrompt("look", null);
         assertThat(tight.showsWhole("Big.java", cut))

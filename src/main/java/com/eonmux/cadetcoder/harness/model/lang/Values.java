@@ -3,7 +3,9 @@ package com.eonmux.cadetcoder.harness.model.lang;
 import com.eonmux.cadetcoder.harness.Json;
 import com.eonmux.cadetcoder.harness.spec.Expect;
 
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -90,22 +92,44 @@ final class Values {
                                         line, column);
     }
 
-    @SuppressWarnings ("unchecked")
+    /**
+     * A value that has to be a list, to be read.
+     *
+     * @return a view of it that cannot be written through
+     * @throws ModelRuntimeException if it is not a list
+     */
     static List<Object> list(Object value, String what, int line, int column) {
         if (value instanceof List<?> l) {
-            return (List<Object>) l;
+            return Collections.unmodifiableList(l);
         }
         throw new ModelRuntimeException(what + " needs a list, was given " + describe(value),
                                         line, column);
     }
 
-    @SuppressWarnings ("unchecked")
-    static Map<String, Object> object(Object value, String what, int line, int column) {
+    /**
+     * A value that has to be an object, to be read.
+     *
+     * @return the object itself
+     * @throws ModelRuntimeException if it is not an object
+     */
+    static Map<?, ?> object(Object value, String what, int line, int column) {
         if (value instanceof Map<?, ?> m) {
-            return (Map<String, Object>) m;
+            return m;
         }
         throw new ModelRuntimeException(what + " needs an object, was given " + describe(value),
                                         line, column);
+    }
+
+    /**
+     * A value that has to be an object, copied so that the copy can be changed.
+     *
+     * @return a copy, its fields in the same order
+     * @throws ModelRuntimeException if it is not an object
+     */
+    static Map<String, Object> objectCopy(Object value, String what, int line, int column) {
+        Map<String, Object> copy = new LinkedHashMap<>();
+        object(value, what, line, column).forEach((key, field) -> copy.put((String) key, field));
+        return copy;
     }
 
     /** An integer index or count, refusing a fraction rather than rounding one away. */

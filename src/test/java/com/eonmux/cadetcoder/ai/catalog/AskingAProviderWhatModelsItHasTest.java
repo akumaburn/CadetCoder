@@ -2,6 +2,7 @@ package com.eonmux.cadetcoder.ai.catalog;
 
 import com.eonmux.cadetcoder.ai.providers.ProviderConnector;
 import com.eonmux.cadetcoder.ai.providers.ProviderRegistry;
+import com.eonmux.cadetcoder.testing.ManualTicker;
 
 import org.junit.Test;
 
@@ -134,7 +135,7 @@ public class AskingAProviderWhatModelsItHasTest {
 
     @Test
     public void onlyTheOpenAiWirePublishesAListThisCanRead() {
-        ProviderRegistry registry = ProviderRegistry.getInstance();
+        ProviderRegistry registry = new ProviderRegistry();
 
         assertThat(ProviderModelListing.supports(registry.get("commandcode"))).isTrue();
         assertThat(ProviderModelListing.supports(registry.get("openai"))).isTrue();
@@ -149,7 +150,7 @@ public class AskingAProviderWhatModelsItHasTest {
     public void aConnectorWithNoEndpointOfItsOwnCannotBeAsked() {
         // Azure and the Cloudflare gateways build their endpoint from per-user options, so there is
         // nowhere to send the question until those are supplied.
-        assertThat(ProviderModelListing.supports(ProviderRegistry.getInstance().get("azure")))
+        assertThat(ProviderModelListing.supports(new ProviderRegistry().get("azure")))
                 .isFalse();
         assertThat(ProviderModelListing.supports(null)).isFalse();
     }
@@ -157,9 +158,10 @@ public class AskingAProviderWhatModelsItHasTest {
     @Test
     public void aConnectorThatCannotBeAskedIsNotAskedOverTheNetwork() {
         // Returns without a request; a test that reached the network would not be able to say so.
-        ProviderConnector anthropic = ProviderRegistry.getInstance().get("anthropic");
+        ProviderConnector    anthropic = new ProviderRegistry().get("anthropic");
+        ProviderModelListing listing   = new ProviderModelListing(ManualTicker.standing());
 
-        assertThat(ProviderModelListing.fetch(anthropic, "key", Map.of())).isEmpty();
-        assertThat(ProviderModelListing.fetch(null, null, null)).isEmpty();
+        assertThat(listing.fetch(anthropic, "key", Map.of())).isEmpty();
+        assertThat(listing.fetch(null, null, null)).isEmpty();
     }
 }

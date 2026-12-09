@@ -32,7 +32,8 @@ public class ShellAdmitsOneCommandAtATimeTest {
 
     @Test
     public void anIdleShellRunsWhatIsTyped() {
-        assertThat(InteractiveShell.classifyNewCommand(false, false, 0)).isEqualTo(Admission.RUN);
+        assertThat(InteractiveShell.classifyNewCommand(new ShellActivity.Busy(false, false), 0))
+                .isEqualTo(Admission.RUN);
     }
 
     /**
@@ -41,25 +42,28 @@ public class ShellAdmitsOneCommandAtATimeTest {
      */
     @Test
     public void anIdleShellRunsWhatIsTypedAfterTheLastCommandWasInterrupted() {
-        assertThat(InteractiveShell.classifyNewCommand(false, true, 0)).isEqualTo(Admission.RUN);
+        assertThat(InteractiveShell.classifyNewCommand(new ShellActivity.Busy(false, true), 0))
+                .isEqualTo(Admission.RUN);
     }
 
     /** A line typed while a command runs waits its turn; it never starts beside the command. */
     @Test
     public void aLineTypedWhileACommandRunsIsQueued() {
-        assertThat(InteractiveShell.classifyNewCommand(true, false, 0)).isEqualTo(Admission.QUEUE);
+        assertThat(InteractiveShell.classifyNewCommand(new ShellActivity.Busy(true, false), 0))
+                .isEqualTo(Admission.QUEUE);
     }
 
     /** The case that was admitted: asked to stop, not yet stopped. */
     @Test
     public void aCommandThatHasBeenAskedToStopStillHoldsTheShell() {
-        assertThat(InteractiveShell.classifyNewCommand(true, true, 0))
+        assertThat(InteractiveShell.classifyNewCommand(new ShellActivity.Busy(true, true), 0))
                 .isEqualTo(Admission.REFUSE_STILL_STOPPING);
     }
 
     /** A line typed as a command ends goes behind the lines sent while it ran. */
     @Test
     public void anIdleShellWithLinesStillQueuedQueuesTheNextOne() {
-        assertThat(InteractiveShell.classifyNewCommand(false, false, 2)).isEqualTo(Admission.QUEUE);
+        assertThat(InteractiveShell.classifyNewCommand(new ShellActivity.Busy(false, false), 2))
+                .isEqualTo(Admission.QUEUE);
     }
 }

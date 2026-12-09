@@ -1,15 +1,13 @@
 package com.eonmux.cadetcoder.session;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import org.mockito.MockedStatic;
 
 import java.io.File;
 import java.nio.file.Files;
@@ -19,9 +17,6 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * A run that does not change the session does not write it.
@@ -42,24 +37,18 @@ public class AsessionIsWrittenOnlyWhenItChangesTest {
 
     private final ObjectMapper mapper = new ObjectMapper();
 
-    private MockedStatic<ConfigManager> configMock;
     private TestOutputCapture           output;
     private Path                        baseDir;
     private Path                        archive;
+    private TestServices                services;
 
     @Before
     public void setUp() throws Exception {
-        resetSessionManager();
         baseDir = tempFolder.getRoot().toPath();
         archive = baseDir.resolve("sessions");
         Files.createDirectories(archive);
 
-        ConfigManager manager = mock(ConfigManager.class);
-        Configuration config  = new Configuration();
-        config.setBaseDir(baseDir.toString());
-        when(manager.getConfig()).thenReturn(config);
-        configMock = mockStatic(ConfigManager.class);
-        configMock.when(ConfigManager::getInstance).thenReturn(manager);
+        services = TestServices.create(baseDir);
 
         output = new TestOutputCapture();
     }
@@ -67,15 +56,13 @@ public class AsessionIsWrittenOnlyWhenItChangesTest {
     @After
     public void tearDown() {
         output.restore();
-        configMock.close();
-        resetSessionManager();
     }
 
     @Test
     public void nothingIsStartedUntilSomethingAsksForTheSession() {
-        assertThat(SessionManager.ifStarted()).isEmpty();
-        SessionManager started = SessionManager.getInstance();
-        assertThat(SessionManager.ifStarted()).containsSame(started);
+        assertThat(services.services().session().ifMade()).isEmpty();
+        SessionStore started = services.session();
+        assertThat(services.services().session().ifMade()).containsSame(started);
     }
 
     @Test
@@ -88,7 +75,7 @@ public class AsessionIsWrittenOnlyWhenItChangesTest {
         Files.setLastModifiedTime(current, LONG_AGO);
         Files.setLastModifiedTime(archived, LONG_AGO);
 
-        SessionManager.getInstance().saveSession();
+        services.session().saveSession();
 
         assertThat(Files.getLastModifiedTime(current)).isEqualTo(LONG_AGO);
         assertThat(Files.getLastModifiedTime(archived)).isEqualTo(LONG_AGO);
@@ -99,7 +86,7 @@ public class AsessionIsWrittenOnlyWhenItChangesTest {
         writeSession(baseDir.resolve("session.json"), "session-here",
                      List.of("User: work"), ResumePoint.projectHere());
 
-        SessionManager sessions = SessionManager.getInstance();
+        SessionStore sessions = services.session();
         sessions.addUserRequest("more work");
         sessions.saveSession();
 
@@ -118,7 +105,7 @@ public class AsessionIsWrittenOnlyWhenItChangesTest {
         Path archived = archive.resolve("session-elsewhere.json");
         Files.setLastModifiedTime(archived, LONG_AGO);
 
-        SessionManager.getInstance().saveSession();
+        services.session().saveSession();
 
         SessionState current = mapper.readValue(baseDir.resolve("session.json").toFile(),
                                                 SessionState.class);
@@ -135,7 +122,7 @@ public class AsessionIsWrittenOnlyWhenItChangesTest {
         writeSession(baseDir.resolve("session.json"), "session-here",
                      List.of("User: work"), ResumePoint.projectHere());
 
-        String fresh = SessionManager.getInstance().startNewSession();
+        String fresh = services.session().startNewSession();
 
         SessionState current = mapper.readValue(baseDir.resolve("session.json").toFile(),
                                                 SessionState.class);
@@ -151,14 +138,14 @@ public class AsessionIsWrittenOnlyWhenItChangesTest {
         Files.setLastModifiedTime(archive.resolve("session-with-work.json"), LONG_AGO);
         archiveCopy("session-empty", List.of(), ResumePoint.projectHere());
 
-        SessionState recent = SessionManager.getInstance().getMostRecentSession();
+        SessionState recent = services.session().getMostRecentSession();
 
         assertThat(recent.getSessionId()).isEqualTo("session-with-work");
     }
 
     @Test
     public void pruningRemovesEmptySessionsBeforeOnesThatHoldWork() throws Exception {
-        int withWork = SessionManager.MAX_SESSION_HISTORY_FILES - 1;
+        int withWork = SessionStore.MAX_SESSION_HISTORY_FILES - 1;
         for (int i = 0; i < withWork; i++) {
             String id = String.format("session-work-%03d", i);
             archiveCopy(id, List.of("User: task " + i), ResumePoint.projectHere());
@@ -169,12 +156,12 @@ public class AsessionIsWrittenOnlyWhenItChangesTest {
             archiveCopy("session-empty-" + i, List.of(), ResumePoint.projectHere());
         }
 
-        SessionManager sessions = SessionManager.getInstance();
+        SessionStore sessions = services.session();
         sessions.addUserRequest("the newest work");
         sessions.saveSession();
 
         File[] left = archive.toFile().listFiles();
-        assertThat(left).hasSize(SessionManager.MAX_SESSION_HISTORY_FILES);
+        assertThat(left).hasSize(SessionStore.MAX_SESSION_HISTORY_FILES);
         assertThat(left).extracting(File::getName).noneMatch(name -> name.startsWith("session-empty"));
     }
 
@@ -191,15 +178,5 @@ public class AsessionIsWrittenOnlyWhenItChangesTest {
         state.setConversationHistory(new ArrayList<>(history));
         state.setProject(project);
         mapper.writeValue(file.toFile(), state);
-    }
-
-    private static void resetSessionManager() {
-        try {
-            java.lang.reflect.Field instance = SessionManager.class.getDeclaredField("instance");
-            instance.setAccessible(true);
-            instance.set(null, null);
-        } catch (ReflectiveOperationException couldNotReset) {
-            throw new IllegalStateException(couldNotReset);
-        }
     }
 }

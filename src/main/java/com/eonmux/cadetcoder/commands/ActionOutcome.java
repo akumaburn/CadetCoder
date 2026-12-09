@@ -9,8 +9,15 @@ package com.eonmux.cadetcoder.commands;
  * A file that is not where the model thought can be looked for; a refused path cannot. Keeping the
  * kind as a named vocabulary rather than a substring test on the message means a reworded message
  * cannot quietly turn a recoverable failure into an unrecoverable one.</p>
+ *
+ * <p>Immutable, so thread-safe.</p>
+ *
+ * @param success      whether the action did what it was asked
+ * @param output       what it produced; never {@code null}
+ * @param errorType    which kind of failure, from the vocabulary below; {@code null} on success
+ * @param errorDetails what specifically went wrong, for recovery to read; {@code null} on success
  */
-final class ActionOutcome {
+record ActionOutcome(boolean success, String output, String errorType, String errorDetails) {
 
     /** The action's arguments did not meet the command's requirements. */
     static final String VALIDATION = "validation";
@@ -27,31 +34,29 @@ final class ActionOutcome {
     /** Something went wrong that nothing here can name. */
     static final String UNKNOWN = "unknown";
 
-    final boolean success;
-    final String  output;
-    final String  errorType;
-    final String  errorDetails;
-
-    /**
-     * An outcome with no classification of its own; a failure is {@link #UNKNOWN}.
-     *
-     * @param success whether the action did what it was asked
-     * @param output  what it produced
-     */
-    ActionOutcome(boolean success, String output) {
-        this(success, output, success ? null : UNKNOWN, null);
+    ActionOutcome {
+        output = output != null ? output : "";
     }
 
     /**
-     * @param success      whether the action did what it was asked
-     * @param output       what it produced
+     * An action that did what it was asked.
+     *
+     * @param output what it produced
+     * @return the outcome
+     */
+    static ActionOutcome succeeded(String output) {
+        return new ActionOutcome(true, output, null, null);
+    }
+
+    /**
+     * An action that failed, classified.
+     *
+     * @param output       what it produced, or why it was refused
      * @param errorType    which kind of failure, from the vocabulary above
      * @param errorDetails what specifically went wrong, for recovery to read
+     * @return the outcome
      */
-    ActionOutcome(boolean success, String output, String errorType, String errorDetails) {
-        this.success      = success;
-        this.output       = output != null ? output : "";
-        this.errorType    = errorType;
-        this.errorDetails = errorDetails;
+    static ActionOutcome failed(String output, String errorType, String errorDetails) {
+        return new ActionOutcome(false, output, errorType, errorDetails);
     }
 }

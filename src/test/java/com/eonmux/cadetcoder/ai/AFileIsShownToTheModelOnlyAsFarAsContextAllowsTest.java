@@ -1,8 +1,7 @@
 package com.eonmux.cadetcoder.ai;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import org.junit.After;
-import org.junit.Before;
+import com.eonmux.cadetcoder.config.ContextConfig;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -28,20 +27,13 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class AFileIsShownToTheModelOnlyAsFarAsContextAllowsTest {
 
-    private int originalAllowance;
+    private final TestServices                services = TestServices.create();
+    private final ContextConfig context  = new ContextConfig();
+    private final PromptSettings              settings =
+            new PromptSettings(services.model(), context, services.project());
 
-    @Before
-    public void rememberTheConfiguredAllowance() {
-        originalAllowance = ConfigManager.getInstance().getConfig().getContext().getMaxLinesPerFile();
-    }
-
-    @After
-    public void restoreTheConfiguredAllowance() {
-        ConfigManager.getInstance().getConfig().getContext().setMaxLinesPerFile(originalAllowance);
-    }
-
-    private static void allow(int lines) {
-        ConfigManager.getInstance().getConfig().getContext().setMaxLinesPerFile(lines);
+    private void allow(int lines) {
+        context.setMaxLinesPerFile(lines);
     }
 
     /** A file of {@code count} lines, each naming its own number. */
@@ -53,8 +45,8 @@ public class AFileIsShownToTheModelOnlyAsFarAsContextAllowsTest {
         return content.toString();
     }
 
-    private static String promptShowing(String filename, String content) {
-        return new PromptBuilder("edit", "system", "reminder")
+    private String promptShowing(String filename, String content) {
+        return new PromptBuilder("edit", "system", "reminder", settings)
                 .addCodeFile(filename, content)
                 .buildUserPrompt("make the change");
     }
@@ -128,7 +120,7 @@ public class AFileIsShownToTheModelOnlyAsFarAsContextAllowsTest {
     public void everyFileGetsTheAllowanceRatherThanSharingOne() {
         allow(5);
 
-        String prompt = new PromptBuilder("edit", "system", "reminder")
+        String prompt = new PromptBuilder("edit", "system", "reminder", settings)
                 .addCodeFile("First.java", numberedLines(9))
                 .addCodeFile("Second.java", numberedLines(8))
                 .buildUserPrompt("make the change");

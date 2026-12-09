@@ -2,8 +2,12 @@ package com.eonmux.cadetcoder.agents;
 
 import com.eonmux.cadetcoder.commands.AgentCommand;
 import com.eonmux.cadetcoder.commands.IterativeCommand;
-import com.eonmux.cadetcoder.config.Configuration;
-import org.junit.jupiter.api.AfterEach;
+import com.eonmux.cadetcoder.harness.loop.RunResult;
+import com.eonmux.cadetcoder.harness.loop.RunStatus;
+import com.eonmux.cadetcoder.harness.run.RunOutcome;
+import com.eonmux.cadetcoder.harness.run.RunRecord;
+import com.eonmux.cadetcoder.harness.run.RunRequest;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -15,6 +19,7 @@ import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -37,47 +42,18 @@ class WorkerConfirmationTest {
     @TempDir
     Path sandbox;
 
-    private String originalUserHome;
-    private String originalBaseDir;
+    private TestServices services;
 
-    /**
-     * Keeps this test off the user's real configuration.
-     *
-     * <p>Driving {@code AgentCommand} through a step builds
-     * {@link com.eonmux.cadetcoder.config.ConfigManager}, which resolves and then chmods the config
-     * file it finds. Left alone that is the caller's actual {@code ~/.cadet/config.json} — a unit
-     * test has no business reading, writing or changing the permissions of it — and the singleton
-     * stays bound to it afterwards, which breaks any later test that points {@code user.home}
-     * somewhere else.</p>
-     */
+    /** Keeps this test off the user's real configuration: its services live in the sandbox. */
     @BeforeEach
-    void isolateConfiguration() throws Exception {
-        originalUserHome = System.getProperty("user.home");
-        originalBaseDir  = Configuration.defaultBaseDir;
-        System.setProperty("user.home", sandbox.toString());
-        Configuration.defaultBaseDir = sandbox.resolve(".cadet").toString();
-        resetConfigManagerSingleton();
+    void isolateConfiguration() {
+        services = TestServices.create(sandbox.resolve(".cadet"));
     }
 
-    @AfterEach
-    void restoreConfiguration() throws Exception {
-        if (originalUserHome != null) {
-            System.setProperty("user.home", originalUserHome);
-        }
-        Configuration.defaultBaseDir = originalBaseDir;
-        resetConfigManagerSingleton();
-    }
-
-    private static void resetConfigManagerSingleton() throws Exception {
-        java.lang.reflect.Field instance =
-                com.eonmux.cadetcoder.config.ConfigManager.class.getDeclaredField("instance");
-        instance.setAccessible(true);
-        instance.set(null, null);
-    }
-
-    /** The argv WorkerPool hands one worker; private, and its content is the thing under test. */
+    /** The argv a worker's agent is started with; private, and its content is the thing under test. */
     private static String[] workerArguments(WorkerTask task, int maxSteps) throws Exception {
-        Method method = WorkerPool.class.getDeclaredMethod("arguments", WorkerTask.class, int.class);
+        Method method = AgentCommand.class.getDeclaredMethod("workerArguments", WorkerTask.class,
+                                                             int.class);
         method.setAccessible(true);
         return (String[]) method.invoke(null, task, maxSteps);
     }
@@ -100,7 +76,8 @@ class WorkerConfirmationTest {
         context.put("maxStepCount", 12);
 
         IterativeCommand.StepResult result =
-                new AgentCommand().executeStep(new String[]{"review the net package"}, context, null);
+                services.agent()
+                        .executeStep(new String[]{"review the net package"}, context, null);
 
         assertThat(result.getNextPrompt()).contains("Do you want to proceed? (yes/no)");
         assertThat(result.isComplete()).isFalse();
@@ -109,22 +86,19 @@ class WorkerConfirmationTest {
     @Test
     @DisplayName("With consent recorded the agent answers its own confirmation and moves on")
     void aPreconfirmedAgentDoesNotAsk() {
-        // Intercepted at the step the decision hands off to, not deeper. Letting it run further
-        // prints the agent's opening header, which initialises the logging and configuration
-        // singletons and leaves them set for whatever test runs next -- and the decision under test
-        // is already made by then.
-        java.util.List<String> handedOffWith = new java.util.ArrayList<>();
-        AgentCommand agent = new AgentCommand() {
-            @Override
-            public IterativeCommand.StepResult executeStep(String[] args, Map<String, Object> ctx,
-                                                           String llmResponse) {
-                if ("confirm_execution".equals(ctx.get("step")) && handedOffWith.isEmpty()) {
-                    handedOffWith.add(String.valueOf(llmResponse));
-                    return IterativeCommand.StepResult.success("intercepted", ctx);
-                }
-                return super.executeStep(args, ctx, llmResponse);
-            }
-        };
+        // The harness is a double that records the request it is handed and says the run finished.
+        // A run reaches it only once its confirmation has been answered yes, so being handed the
+        // task is the evidence -- and nothing past the hand-off, which is where the decision under
+        // test is already made, needs a model.
+        AtomicReference<RunRequest> handedOff = new AtomicReference<>();
+        RunOutcome finished = new RunOutcome(
+                new RunResult(RunStatus.DONE, 1, 0, 1, 0, "reviewed"),
+                new RunRecord(sandbox.resolve("run")));
+        AgentCommand agent = new AgentCommand(services.registry(), services.harness(),
+                                              (request, binding) -> {
+                                                  handedOff.set(request);
+                                                  return finished;
+                                              });
 
         Map<String, Object> context = new HashMap<>();
         context.put("step", "confirm_task");
@@ -136,7 +110,9 @@ class WorkerConfirmationTest {
                 agent.executeStep(new String[]{"review the net package"}, context, null);
 
         // The confirmation was answered on the caller's authority rather than asked into a void.
-        assertThat(handedOffWith).containsExactly("yes");
+        assertThat(handedOff.get()).as("the run went past its confirmation").isNotNull();
+        assertThat(handedOff.get().task()).isEqualTo("review the net package");
+        assertThat(result.getContext().get("step")).isNotEqualTo("confirm_execution");
         assertThat(result.getNextPrompt() == null ? "" : result.getNextPrompt())
                 .doesNotContain("Do you want to proceed");
     }
@@ -152,7 +128,7 @@ class WorkerConfirmationTest {
         context.put("maxStepCount", 12);
 
         IterativeCommand.StepResult result =
-                new AgentCommand().executeStep(new String[]{"t"}, context, "no");
+                services.agent().executeStep(new String[]{"t"}, context, "no");
 
         assertThat(result.isComplete()).isTrue();
         assertThat(result.isInterrupted())
@@ -165,7 +141,7 @@ class WorkerConfirmationTest {
     @Test
     @DisplayName("The -y flag is documented, not just accepted")
     void theFlagIsInTheUsage() {
-        String usage = new AgentCommand().getUsage();
+        String usage = services.agent().getUsage();
 
         assertThat(usage).contains("-y");
         List<String> mustMention = List.of("--yes", "confirmation");

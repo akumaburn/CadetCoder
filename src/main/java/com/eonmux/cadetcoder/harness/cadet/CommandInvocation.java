@@ -1,8 +1,8 @@
 package com.eonmux.cadetcoder.harness.cadet;
 
+import com.eonmux.cadetcoder.ai.parsing.CommandAliases;
 import com.eonmux.cadetcoder.harness.Json;
-import com.eonmux.cadetcoder.commands.CommandAliases;
-import com.eonmux.cadetcoder.commands.CommandLineTokenizer;
+import com.eonmux.cadetcoder.util.CommandLineTokenizer;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -31,12 +31,12 @@ import java.util.List;
  *
  * <p>The same argument, applied to the word rather than the punctuation. {@code cat} means
  * {@code read} and {@code run} means {@code bash} on the chat and agent paths, which both ask
- * {@link CommandAliases}; this path did not, so a harness run that wrote {@code cat pom.xml} was
- * told there is no such command and spent a step on a synonym its siblings accept. Worse, the name
- * is what the gate reads: {@code CommandEffects} recognises the shell by the word {@code bash}, so
- * {@code run rm -rf build} was weighed as an ordinary costly step with its line never examined, and
- * a narrowed {@code security.allowedActions} refused the synonyms of the very commands it
- * permits.</p>
+ * {@link CommandAliases}; without it here, a harness run that writes {@code cat pom.xml} is told
+ * there is no such command and spends a step on a synonym its siblings accept. Worse, the name is
+ * what the gate reads: {@code CommandEffects} recognises the shell by the word {@code bash}, so
+ * {@code run rm -rf build} would be weighed as an ordinary costly step with its line never
+ * examined, and a narrowed {@code security.allowedActions} would refuse the synonyms of the very
+ * commands it permits.</p>
  *
  * @param name the command to run, trimmed; empty when the action named none
  * @param args what to hand it, in order

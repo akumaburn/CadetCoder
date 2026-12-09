@@ -1,5 +1,11 @@
 package com.eonmux.cadetcoder.ai;
 
+import com.eonmux.cadetcoder.ai.catalog.ModelCatalog;
+import com.eonmux.cadetcoder.ai.metrics.TokenCalibration;
+import com.eonmux.cadetcoder.config.AiConfig;
+
+import java.util.Objects;
+
 /**
  * How many tokens of prompt one request may carry.
  *
@@ -8,6 +14,11 @@ package com.eonmux.cadetcoder.ai;
  * the error of an estimate. Every place that sizes a prompt measures against this one figure, so
  * the chat loop, the classic agent, a restored session and a single-shot prompt all agree on what
  * fits.</p>
+ *
+ * <p>A prompt is measured against it in the model's own tokens, with the ratio its provider
+ * counted; see {@link #size()}.</p>
+ *
+ * <p>Thread-safe, as the two windows and the measure it reads are.</p>
  */
 public final class PromptBudget {
 
@@ -17,17 +28,62 @@ public final class PromptBudget {
     /** Smallest input budget worth reasoning about. */
     public static final int MINIMUM_TOKENS = 1024;
 
-    private PromptBudget() {
+    /** How many tokens the model accepts. */
+    private final ContextWindow window;
+
+    /** How many tokens the model may write. */
+    private final OutputWindow output;
+
+    /** How many of a model's tokens a prompt takes. */
+    private final PromptSize   size;
+
+    /**
+     * @param window how many tokens the model accepts
+     * @param output how many tokens the model may write
+     * @param size   how many of a model's tokens a prompt takes, which the budget is spent in
+     */
+    public PromptBudget(ContextWindow window, OutputWindow output, PromptSize size) {
+        this.window = Objects.requireNonNull(window, "window");
+        this.output = Objects.requireNonNull(output, "output");
+        this.size   = Objects.requireNonNull(size, "size");
+    }
+
+    /**
+     * The budget of the models a catalog describes, measured with ratios no provider has counted.
+     *
+     * @param catalog what the providers publish about their models
+     * @return the budget, over windows and ratios of its own
+     */
+    public static PromptBudget over(ModelCatalog catalog) {
+        return new PromptBudget(new ContextWindow(catalog), new OutputWindow(catalog),
+                                new PromptSize(new TokenCalibration()));
+    }
+
+    /** @return how many of a model's tokens a prompt takes, which the budget is spent in */
+    public PromptSize size() {
+        return size;
+    }
+
+    /** @return how many tokens the model accepts, which the budget is taken out of */
+    public ContextWindow window() {
+        return window;
+    }
+
+    /** @return how many tokens the model may write, which the budget holds room back for */
+    public OutputWindow output() {
+        return output;
     }
 
     /**
      * The input budget a whole prompt, system half included, has to fit inside.
      *
+     * @param ai the AI settings, which name the model whose windows bound the prompt
      * @return the budget in tokens
      */
-    public static int tokens() {
-        int window = ContextWindow.tokens();
-        return Math.max(MINIMUM_TOKENS, window - replyReserveTokens(window) - SAFETY_MARGIN_TOKENS);
+    public int tokens(AiConfig ai) {
+        int accepted = window.tokens(ai);
+        return Math.max(MINIMUM_TOKENS,
+                        accepted - replyReserveTokens(accepted, ai) - SAFETY_MARGIN_TOKENS);
     }
 
     /**
@@ -43,9 +99,10 @@ public final class PromptBudget {
      * floor.</p>
      *
      * @param window the input window in tokens
+     * @param ai     the AI settings, which name the model whose output limit is reserved for
      * @return the reserve in tokens
      */
-    public static int replyReserveTokens(int window) {
-        return Math.min(OutputWindow.tokens(), Math.max(0, window / 2));
+    public int replyReserveTokens(int window, AiConfig ai) {
+        return Math.min(output.tokens(ai), Math.max(0, window / 2));
     }
 }

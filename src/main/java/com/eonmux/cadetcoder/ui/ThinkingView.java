@@ -1,8 +1,5 @@
 package com.eonmux.cadetcoder.ui;
 
-import com.eonmux.cadetcoder.OutputFormatter;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -14,12 +11,12 @@ import java.util.regex.Pattern;
  *
  * <h2>Where thinking arrives</h2>
  *
- * <p>Two forms, and neither reached the screen before this class. A provider that separates the
- * two -- DeepSeek's API, the OpenCode gateways serving it -- puts the reasoning in a field of its
- * own ({@code reasoning_content}); when the reply also carries content, that field was read by
- * nothing and thrown away. A model that instead writes its thought into the reply itself wraps it
- * in a {@code <think>} block, which the parsers strip before acting on it -- so the thought
- * reached every reader except the person watching.</p>
+ * <p>Two forms, and neither reaches the screen on its own. A provider that separates the two --
+ * DeepSeek's API, the OpenCode gateways serving it -- puts the reasoning in a field of its own
+ * ({@code reasoning_content}); when the reply also carries content, nothing else reads that field.
+ * A model that instead writes its thought into the reply itself wraps it in a {@code <think>}
+ * block, which the parsers strip before acting on it -- so the thought reaches every reader except
+ * the person watching.</p>
  *
  * <p>The two are carried differently and shown the same way. The provider field arrives by a
  * thread-local side channel -- the completion call returns one string, and the reasoning is not
@@ -73,10 +70,11 @@ public final class ThinkingView {
     /**
      * The live stream of one request's reasoning, while it arrives.
      *
-     * <p>Installed around a completion call by {@code AIManager}, fed by the backend that reads
+     * <p>Installed around a completion call by {@code CompletionService}, fed by the backend that reads
      * the wire, so the thought appears as it is thought rather than after the whole reply is in.
-     * This is what fills the long pause after a command: a reasoning model's answer used to arrive
-     * only when generation finished, and a fifty-second turn was fifty seconds of a silent screen.</p>
+     * This is what fills the long pause after a command: a reasoning model's answer arrives only
+     * when generation finishes, and without this a fifty-second turn is fifty seconds of a silent
+     * screen.</p>
      */
     private static final ThreadLocal<LiveStream> LIVE = new ThreadLocal<>();
 
@@ -290,13 +288,7 @@ public final class ThinkingView {
         if (override != null) {
             return override;
         }
-        try {
-            Configuration.UiConfig ui = ConfigManager.getInstance().getConfig().getUi();
-            return ui != null && ui.isShowThinking();
-        } catch (RuntimeException e) {
-            // A missing or half-initialised configuration must not decide policy by crashing.
-            return false;
-        }
+        return ConfiguredUi.section().isShowThinking();
     }
 
     /**

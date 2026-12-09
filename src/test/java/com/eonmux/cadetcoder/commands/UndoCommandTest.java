@@ -1,12 +1,14 @@
 package com.eonmux.cadetcoder.commands;
 
 import com.eonmux.cadetcoder.git.GitIntegration;
-import com.eonmux.cadetcoder.git.GitIntegrationManager;
+import com.eonmux.cadetcoder.testing.TestServices;
+import org.eclipse.jgit.api.errors.JGitInternalException;
+import org.eclipse.jgit.api.errors.NoHeadException;
 import org.junit.*;
-import org.mockito.MockedStatic;
 
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
+import java.util.Optional;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
@@ -19,36 +21,28 @@ public class UndoCommandTest {
     private final PrintStream                         originalOut  = System.out;
     private final PrintStream                         originalErr  = System.err;
     private       UndoCommand                         command;
-    private       MockedStatic<GitIntegrationManager> mockedGitManager;
-    private       GitIntegrationManager               mockGitManager;
     private       GitIntegration                      mockGitIntegration;
+    private       Optional<GitIntegration>            repository;
     private       String                              originalInteractive;
 
     @Before
     public void setUp() {
-        command = new UndoCommand();
+        mockGitIntegration = mock(GitIntegration.class);
+        repository         = Optional.of(mockGitIntegration);
+        command            = new UndoCommand(TestServices.create().services().safeguards().readOnly(),
+                                             () -> repository);
         System.setOut(new PrintStream(outputStream));
         System.setErr(new PrintStream(errorStream));
 
         // Preserve and default the interactive flag so each test controls confirmation behavior
         // deterministically and never leaks the property to sibling tests.
         originalInteractive = System.getProperty("cadet.interactive");
-
-        // Mock GitIntegrationManager
-        mockGitManager     = mock(GitIntegrationManager.class);
-        mockGitIntegration = mock(GitIntegration.class);
-
-        mockedGitManager = mockStatic(GitIntegrationManager.class);
-        mockedGitManager.when(GitIntegrationManager::getInstance).thenReturn(mockGitManager);
     }
 
     @After
     public void tearDown() {
         System.setOut(originalOut);
         System.setErr(originalErr);
-        if (mockedGitManager != null) {
-            mockedGitManager.close();
-        }
         if (originalInteractive == null) {
             System.clearProperty("cadet.interactive");
         } else {
@@ -59,7 +53,7 @@ public class UndoCommandTest {
     @Test
     public void testUndoWithoutGit() throws Exception {
         // Arrange
-        when(mockGitManager.isAvailable()).thenReturn(false);
+        repository = Optional.empty();
 
         // Act
         int result = command.execute(new String[0]);
@@ -75,8 +69,6 @@ public class UndoCommandTest {
     @Test
     public void testDefaultUndoEditWithForce() throws Exception {
         // Arrange - --force bypasses the destructive-action confirmation
-        when(mockGitManager.isAvailable()).thenReturn(true);
-        when(mockGitManager.getGitIntegration()).thenReturn(mockGitIntegration);
 
         // Act
         int result = command.execute(new String[] {"--force"});
@@ -94,8 +86,6 @@ public class UndoCommandTest {
     @Test
     public void testUndoCommitWithForce() throws Exception {
         // Arrange
-        when(mockGitManager.isAvailable()).thenReturn(true);
-        when(mockGitManager.getGitIntegration()).thenReturn(mockGitIntegration);
         when(mockGitIntegration.getLatestCommitHash()).thenReturn("abc123");
 
         // Act
@@ -114,8 +104,6 @@ public class UndoCommandTest {
     @Test
     public void testUndoCommitNoHistory() throws Exception {
         // Arrange
-        when(mockGitManager.isAvailable()).thenReturn(true);
-        when(mockGitManager.getGitIntegration()).thenReturn(mockGitIntegration);
         when(mockGitIntegration.getLatestCommitHash()).thenReturn(null);
 
         // Act
@@ -132,9 +120,7 @@ public class UndoCommandTest {
     @Test
     public void testUndoEditException() throws Exception {
         // Arrange
-        when(mockGitManager.isAvailable()).thenReturn(true);
-        when(mockGitManager.getGitIntegration()).thenReturn(mockGitIntegration);
-        doThrow(new RuntimeException("Nothing to undo")).when(mockGitIntegration).undo("HEAD");
+        doThrow(new JGitInternalException("Nothing to undo")).when(mockGitIntegration).undo("HEAD");
 
         // Act
         int result = command.execute(new String[] {"--edit", "--force"});
@@ -149,8 +135,6 @@ public class UndoCommandTest {
     @Test
     public void testBothUndoCommitAndEditWithForce() throws Exception {
         // Arrange
-        when(mockGitManager.isAvailable()).thenReturn(true);
-        when(mockGitManager.getGitIntegration()).thenReturn(mockGitIntegration);
         when(mockGitIntegration.getLatestCommitHash()).thenReturn("abc123");
 
         // Act
@@ -169,11 +153,10 @@ public class UndoCommandTest {
     @Test
     public void testGeneralException() throws Exception {
         // Arrange
-        when(mockGitManager.isAvailable()).thenReturn(true);
-        when(mockGitManager.getGitIntegration()).thenThrow(new RuntimeException("Git error"));
+        when(mockGitIntegration.getLatestCommitHash()).thenThrow(new NoHeadException("Git error"));
 
         // Act
-        int result = command.execute(new String[] {"--force"});
+        int result = command.execute(new String[] {"--commit", "--force"});
 
         // Assert
         assertEquals(1, result);
@@ -185,9 +168,7 @@ public class UndoCommandTest {
     @Test
     public void testCallMethodWithForce() throws Exception {
         // Arrange - picocli sets the force field before call(); call() must forward it through args
-        when(mockGitManager.isAvailable()).thenReturn(true);
-        when(mockGitManager.getGitIntegration()).thenReturn(mockGitIntegration);
-        command.force = true;
+        new picocli.CommandLine(command).parseArgs("--force");
 
         // Act
         Integer result = command.call();
@@ -200,11 +181,8 @@ public class UndoCommandTest {
     @Test
     public void testCallMethodForwardsCommitField() throws Exception {
         // Arrange - picocli sets the fields before call(); call() must forward them through args
-        when(mockGitManager.isAvailable()).thenReturn(true);
-        when(mockGitManager.getGitIntegration()).thenReturn(mockGitIntegration);
         when(mockGitIntegration.getLatestCommitHash()).thenReturn("abc123");
-        command.undoCommit = true;
-        command.force = true;
+        new picocli.CommandLine(command).parseArgs("--commit", "--force");
 
         // Act
         Integer result = command.call();
@@ -223,8 +201,6 @@ public class UndoCommandTest {
     @Test
     public void testCommitFlagDoesNotLeakToNextPlainUndo() throws Exception {
         // Arrange
-        when(mockGitManager.isAvailable()).thenReturn(true);
-        when(mockGitManager.getGitIntegration()).thenReturn(mockGitIntegration);
         when(mockGitIntegration.getLatestCommitHash()).thenReturn("abc123");
 
         // First invocation: undo the last commit (sets undoCommit on the singleton historically)
@@ -249,8 +225,6 @@ public class UndoCommandTest {
     public void testNonInteractiveEditWithoutForceIsRefused() throws Exception {
         // Arrange
         System.setProperty("cadet.interactive", "false");
-        when(mockGitManager.isAvailable()).thenReturn(true);
-        when(mockGitManager.getGitIntegration()).thenReturn(mockGitIntegration);
 
         // Act
         int result = command.execute(new String[] {"--edit"});
@@ -271,8 +245,6 @@ public class UndoCommandTest {
     public void testNonInteractiveCommitWithoutForceIsRefused() throws Exception {
         // Arrange
         System.setProperty("cadet.interactive", "false");
-        when(mockGitManager.isAvailable()).thenReturn(true);
-        when(mockGitManager.getGitIntegration()).thenReturn(mockGitIntegration);
         when(mockGitIntegration.getLatestCommitHash()).thenReturn("abc123");
 
         // Act
@@ -293,8 +265,6 @@ public class UndoCommandTest {
     public void testNonInteractiveEditWithForceProceeds() throws Exception {
         // Arrange
         System.setProperty("cadet.interactive", "false");
-        when(mockGitManager.isAvailable()).thenReturn(true);
-        when(mockGitManager.getGitIntegration()).thenReturn(mockGitIntegration);
 
         // Act
         int result = command.execute(new String[] {"--edit", "--force"});
@@ -312,8 +282,6 @@ public class UndoCommandTest {
     public void testInteractiveEditDeclinedConfirmationCancels() throws Exception {
         // Arrange - interactive mode, no --force; no TUI active so confirmation defaults to "no"
         System.setProperty("cadet.interactive", "true");
-        when(mockGitManager.isAvailable()).thenReturn(true);
-        when(mockGitManager.getGitIntegration()).thenReturn(mockGitIntegration);
 
         // Act
         int result = command.execute(new String[] {"--edit"});
@@ -321,7 +289,7 @@ public class UndoCommandTest {
         // Assert: declined by a person is the interruption code, not the failure code. The other
         // refusal this method can give -- no --force in a non-interactive context -- stays 1,
         // because that one is the invocation's author to fix.
-        assertEquals(com.eonmux.cadetcoder.ExitCode.INTERRUPTED, result);
+        assertEquals(com.eonmux.cadetcoder.util.ExitCode.INTERRUPTED, result);
         verify(mockGitIntegration, never()).undo(anyString());
 
         String output = outputStream.toString() + errorStream;
@@ -335,10 +303,8 @@ public class UndoCommandTest {
     @Test
     public void testUndoCommitSingleCommitReportedClearly() throws Exception {
         // Arrange
-        when(mockGitManager.isAvailable()).thenReturn(true);
-        when(mockGitManager.getGitIntegration()).thenReturn(mockGitIntegration);
         when(mockGitIntegration.getLatestCommitHash()).thenReturn("abc123");
-        doThrow(new RuntimeException("Ref HEAD~1 cannot be resolved"))
+        doThrow(new JGitInternalException("Ref HEAD~1 cannot be resolved"))
                 .when(mockGitIntegration).undo("HEAD~1");
 
         // Act

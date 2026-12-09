@@ -1,7 +1,13 @@
 package com.eonmux.cadetcoder.agents;
 
+import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.jobs.BackgroundWork;
+import com.eonmux.cadetcoder.jobs.JobRegistry;
+import com.eonmux.cadetcoder.testing.Await;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.testing.TestClock;
+import com.eonmux.cadetcoder.timers.TimerRegistry;
 import com.eonmux.cadetcoder.ui.OutputCapture;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -22,32 +28,17 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class LiveWorkerOutputTest {
 
-    @AfterEach
-    void tearDown() {
-        WorkerRegistry.active().ifPresent(WorkerRun::cancel);
-        WorkerRegistry.clear();
-    }
+    /** The registers a worker's ended timer scope is disposed of in. */
+    private final BackgroundWork background = new BackgroundWork(new TimerRegistry(TestClock.standing()),
+                                                                 new JobRegistry(ManualTicker.standing()),
+                                                                 new WorkerRegistry());
+    private final WorkerPool     pool       = new WorkerPool(new Configuration().getPerformance(),
+                                                             background::scopeEnded);
 
     private static List<WorkerTask> tasks(int count) {
         return java.util.stream.IntStream.rangeClosed(1, count)
                 .mapToObj(i -> new WorkerTask(i, "task " + i, ""))
                 .collect(java.util.stream.Collectors.toList());
-    }
-
-    private static void until(String what, java.util.function.BooleanSupplier condition) {
-        long deadline = System.currentTimeMillis() + 5_000;
-        while (System.currentTimeMillis() < deadline) {
-            if (condition.getAsBoolean()) {
-                return;
-            }
-            try {
-                Thread.sleep(5);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new AssertionError("interrupted waiting for " + what, e);
-            }
-        }
-        throw new AssertionError("timed out waiting for " + what);
     }
 
     @Test
@@ -57,7 +48,7 @@ class LiveWorkerOutputTest {
         CountDownLatch release = new CountDownLatch(1);
         CountDownLatch printed = new CountDownLatch(1);
 
-        WorkerRun run = WorkerPool.start(tasks(1), 0, null, (task, steps) -> {
+        WorkerRun run = pool.start(tasks(1), 0, null, (task, steps) -> {
             com.eonmux.cadetcoder.ui.UnifiedOutput.println("first line");
             printed.countDown();
             try {
@@ -70,7 +61,7 @@ class LiveWorkerOutputTest {
         });
 
         assertThat(printed.await(5, TimeUnit.SECONDS)).isTrue();
-        until("the first line to reach the run", () -> !run.outputSoFar(1).isEmpty());
+        Await.until("the first line to reach the run", () -> !run.outputSoFar(1).isEmpty());
 
         // The decisive assertion: readable with the worker still blocked, not merely at the end.
         assertThat(run.isDone()).isFalse();
@@ -85,7 +76,7 @@ class LiveWorkerOutputTest {
     @Timeout(15)
     @DisplayName("Each worker's lines stay under that worker, not merged")
     void outputStaysAttributedPerWorker() {
-        List<WorkerResult> results = WorkerPool.run(tasks(3), 0, null, (task, steps) -> {
+        List<WorkerResult> results = pool.run(tasks(3), 0, null, (task, steps) -> {
             com.eonmux.cadetcoder.ui.UnifiedOutput.println("from " + task.name());
             return 0;
         });
@@ -100,7 +91,7 @@ class LiveWorkerOutputTest {
     @Timeout(15)
     @DisplayName("The returned result carries the same lines the live view showed")
     void theFinalResultMatchesTheLiveTranscript() {
-        WorkerRun run = WorkerPool.start(tasks(1), 0, null, (task, steps) -> {
+        WorkerRun run = pool.start(tasks(1), 0, null, (task, steps) -> {
             com.eonmux.cadetcoder.ui.UnifiedOutput.println("one");
             com.eonmux.cadetcoder.ui.UnifiedOutput.println("two");
             return 0;

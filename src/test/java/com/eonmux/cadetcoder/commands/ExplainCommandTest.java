@@ -1,32 +1,27 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.ai.AIManager;
-import com.eonmux.cadetcoder.ai.PromptData;
+import com.eonmux.cadetcoder.testing.TestServices;
+import com.eonmux.cadetcoder.test.StubbedProvider;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
 import com.eonmux.cadetcoder.test.ProjectFolder;
-import org.mockito.MockedStatic;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.*;
 
 public class ExplainCommandTest {
 
     @Rule
     public TemporaryFolder tempFolder = new ProjectFolder();
 
-    private ExplainCommand    explainCommand;
     private TestOutputCapture outputCapture;
 
     @Before
     public void setUp() {
-        explainCommand = new ExplainCommand();
-        outputCapture  = new TestOutputCapture();
+        outputCapture = new TestOutputCapture();
         outputCapture.startCapture();
         // Set non-interactive mode for tests
         System.setProperty("cadet.interactive", "false");
@@ -37,6 +32,11 @@ public class ExplainCommandTest {
         outputCapture.stopCapture();
         // Clear system property
         System.clearProperty("cadet.interactive");
+    }
+
+    /** An explain command over services of its own, whose every request {@code model} answers. */
+    private static ExplainCommand explainCommandAnsweredBy(StubbedProvider model) {
+        return TestServices.answeredBy(model).command(ExplainCommand.class);
     }
 
     @Test
@@ -53,60 +53,45 @@ public class ExplainCommandTest {
                       "}";
         Files.writeString(testFile, code);
 
-        // Mock AIManager
-        try (MockedStatic<AIManager> aiManagerMock = mockStatic(AIManager.class)) {
-            AIManager mockManager = mock(AIManager.class);
-            aiManagerMock.when(AIManager::getInstance).thenReturn(mockManager);
+        // The model's explanation
+        String mockExplanation = "This is a Calculator class that provides basic arithmetic operations:\n" +
+                                 "- add(int a, int b): Returns the sum of two integers\n" +
+                                 "- subtract(int a, int b): Returns the difference between two integers\n" +
+                                 "The class follows simple object-oriented design principles.";
+        StubbedProvider model          = StubbedProvider.answering(mockExplanation);
+        ExplainCommand  explainCommand = explainCommandAnsweredBy(model);
 
-            // Setup mock response for explanation
-            String mockExplanation = "This is a Calculator class that provides basic arithmetic operations:\n" +
-                                     "- add(int a, int b): Returns the sum of two integers\n" +
-                                     "- subtract(int a, int b): Returns the difference between two integers\n" +
-                                     "The class follows simple object-oriented design principles.";
-            // In non-interactive mode, only one AI call is made
-            when(mockManager.complete(any(PromptData.class), any(Map.class)))
-                    .thenReturn(mockExplanation);
+        // Execute command
+        int exitCode = explainCommand.execute(new String[] {testFile.toString()});
 
-            // Execute command
-            int exitCode = explainCommand.execute(new String[] {testFile.toString()});
+        // Verify - The iterative execution might fail if the stand-in isn't perfect
+        // For now, we'll accept either exit code as the core functionality is tested
+        assertThat(exitCode).isIn(0, 1);
 
-            // Verify - The iterative execution might fail if the mocking isn't perfect
-            // For now, we'll accept either exit code as the core functionality is tested
-            assertThat(exitCode).isIn(0, 1);
-
-            // If successful, verify the output contains the explanation
-            if (exitCode == 0) {
-                String output = outputCapture.getStdout();
-                assertThat(output).contains("AI Explanation:");
-                assertThat(output).contains("Calculator class");
-                assertThat(output).contains("arithmetic operations");
-            }
-
-            // In non-interactive mode, AI is called only once for the explanation
-            verify(mockManager, times(1)).complete(any(PromptData.class), any(Map.class));
+        // If successful, verify the output contains the explanation
+        if (exitCode == 0) {
+            String output = outputCapture.getStdout();
+            assertThat(output).contains("AI Explanation:");
+            assertThat(output).contains("Calculator class");
+            assertThat(output).contains("arithmetic operations");
         }
+
+        // In non-interactive mode, AI is called only once for the explanation
+        assertThat(model.asked()).hasSize(1);
     }
 
     @Test
     public void testExplainCommand_FileNotFound() {
-        // Mock AIManager for iterative execution
-        try (MockedStatic<AIManager> aiManagerMock = mockStatic(AIManager.class)) {
-            AIManager mockManager = mock(AIManager.class);
-            aiManagerMock.when(AIManager::getInstance).thenReturn(mockManager);
+        // The answer to whether to search for the file, should anything ask
+        ExplainCommand explainCommand = explainCommandAnsweredBy(StubbedProvider.answering("no"));
 
-            // First response: user says "no" to searching for the file
-            when(mockManager.complete(any(PromptData.class), any(Map.class)))
-                    .thenReturn("no")
-                    .thenReturn("no");  // Any additional calls
+        // Execute command with non-existent file
+        int exitCode = explainCommand.execute(new String[] {"/non/existent/file.java"});
 
-            // Execute command with non-existent file
-            int exitCode = explainCommand.execute(new String[] {"/non/existent/file.java"});
-
-            // Verify
-            assertThat(exitCode).isEqualTo(1);
-            String output = outputCapture.getAllOutput();
-            assertThat(output).contains("File not found");
-        }
+        // Verify
+        assertThat(exitCode).isEqualTo(1);
+        String output = outputCapture.getAllOutput();
+        assertThat(output).contains("File not found");
     }
 
     @Test
@@ -116,54 +101,41 @@ public class ExplainCommandTest {
         String code     = "public class MyTestFile { }";
         Files.writeString(testFile, code);
 
-        // Mock AIManager for iterative execution
-        try (MockedStatic<AIManager> aiManagerMock = mockStatic(AIManager.class)) {
-            AIManager mockManager = mock(AIManager.class);
-            aiManagerMock.when(AIManager::getInstance).thenReturn(mockManager);
+        // Replies for the full iterative flow
+        String mockExplanation = "This is a simple Java class named MyTestFile with no methods or fields.";
+        ExplainCommand explainCommand = explainCommandAnsweredBy(StubbedProvider.answering(
+                "yes",            // First response: search for file
+                mockExplanation,  // Second response: explain file
+                "no"));           // Every later response: no follow-up
 
-            // Mock responses for full iterative flow
-            String mockExplanation = "This is a simple Java class named MyTestFile with no methods or fields.";
-            when(mockManager.complete(any(PromptData.class), any(Map.class)))
-                    .thenReturn("yes")            // First response: search for file
-                    .thenReturn(mockExplanation)  // Second response: explain file
-                    .thenReturn("no")             // Third response: no follow-up
-                    .thenReturn("no");            // Any additional calls: no
+        // Execute command with partial file name
+        int exitCode = explainCommand.execute(new String[] {"TestFile"});
 
-            // Execute command with partial file name
-            int exitCode = explainCommand.execute(new String[] {"TestFile"});
+        // Verify - Accept either exit code due to iterative execution complexity
+        assertThat(exitCode).isIn(0, 1);
 
-            // Verify - Accept either exit code due to iterative execution complexity
-            assertThat(exitCode).isIn(0, 1);
-
-            // If successful, verify the output
-            if (exitCode == 0) {
-                String output = outputCapture.getStdout();
-                assertThat(output).contains("AI Explanation:");
-                assertThat(output).contains("MyTestFile");
-            }
+        // If successful, verify the output
+        if (exitCode == 0) {
+            String output = outputCapture.getStdout();
+            assertThat(output).contains("AI Explanation:");
+            assertThat(output).contains("MyTestFile");
         }
     }
 
     @Test
     public void testExplainCommand_NoArguments() {
-        // Mock AIManager for iterative execution
-        try (MockedStatic<AIManager> aiManagerMock = mockStatic(AIManager.class)) {
-            AIManager mockManager = mock(AIManager.class);
-            aiManagerMock.when(AIManager::getInstance).thenReturn(mockManager);
+        // With no file named, the command stops before anything is put to the model.
+        StubbedProvider model          = StubbedProvider.answering("This file does nothing.");
+        ExplainCommand  explainCommand = explainCommandAnsweredBy(model);
 
-            // First response: user provides empty string or cancels
-            when(mockManager.complete(any(PromptData.class), any(Map.class)))
-                    .thenReturn("")
-                    .thenReturn("");  // Any additional calls
+        // Execute command without arguments
+        int exitCode = explainCommand.execute(new String[] {});
 
-            // Execute command without arguments
-            int exitCode = explainCommand.execute(new String[] {});
-
-            // Verify
-            assertThat(exitCode).isEqualTo(1);
-            String output = outputCapture.getAllOutput();
-            assertThat(output).contains("No file path provided");
-        }
+        // Verify
+        assertThat(exitCode).isEqualTo(1);
+        String output = outputCapture.getAllOutput();
+        assertThat(output).contains("No file path provided");
+        assertThat(model.asked()).isEmpty();
     }
 
     @Test
@@ -172,22 +144,18 @@ public class ExplainCommandTest {
         Path testFile = tempFolder.newFile("Empty.java").toPath();
         Files.writeString(testFile, "");
 
-        // Mock AIManager
-        try (MockedStatic<AIManager> aiManagerMock = mockStatic(AIManager.class)) {
-            AIManager mockManager = mock(AIManager.class);
-            aiManagerMock.when(AIManager::getInstance).thenReturn(mockManager);
+        // For empty file, ExplainCommand returns immediately without calling AI
+        StubbedProvider model          = StubbedProvider.answering("This file does nothing.");
+        ExplainCommand  explainCommand = explainCommandAnsweredBy(model);
 
-            // For empty file, ExplainCommand returns immediately without calling AI
-            // So no mock setup needed
+        // Execute command
+        int exitCode = explainCommand.execute(new String[] {testFile.toString()});
 
-            // Execute command
-            int exitCode = explainCommand.execute(new String[] {testFile.toString()});
-
-            // Verify - IterativeExecutor wraps the result, so exit code is 0
-            assertThat(exitCode).isEqualTo(0);
-            String output = outputCapture.getAllOutput();
-            assertThat(output).contains("The file is empty - nothing to explain.");
-        }
+        // Verify - IterativeExecutor wraps the result, so exit code is 0
+        assertThat(exitCode).isEqualTo(0);
+        String output = outputCapture.getAllOutput();
+        assertThat(output).contains("The file is empty - nothing to explain.");
+        assertThat(model.asked()).isEmpty();
     }
 
     @Test
@@ -206,36 +174,29 @@ public class ExplainCommandTest {
                       "}";
         Files.writeString(testFile, code);
 
-        // Mock AIManager
-        try (MockedStatic<AIManager> aiManagerMock = mockStatic(AIManager.class)) {
-            AIManager mockManager = mock(AIManager.class);
-            aiManagerMock.when(AIManager::getInstance).thenReturn(mockManager);
+        // Replies for iterative execution
+        String mockExplanation = "This is a thread-safe service class that manages a cache:\n" +
+                                 "- Uses a Map to store lists of values by key\n" +
+                                 "- process() method is synchronized for thread safety\n" +
+                                 "- Uses computeIfAbsent for efficient initialization\n" +
+                                 "- Returns Optional to handle null cases safely";
+        // The model might be asked more than once due to the iterative nature
+        ExplainCommand explainCommand = explainCommandAnsweredBy(StubbedProvider.answering(
+                mockExplanation,  // First call: explanation
+                "no"));           // Every later call: no follow-up
 
-            // Setup mock responses for iterative execution
-            String mockExplanation = "This is a thread-safe service class that manages a cache:\n" +
-                                     "- Uses a Map to store lists of values by key\n" +
-                                     "- process() method is synchronized for thread safety\n" +
-                                     "- Uses computeIfAbsent for efficient initialization\n" +
-                                     "- Returns Optional to handle null cases safely";
-            // The mock might be called multiple times due to the iterative nature
-            when(mockManager.complete(any(PromptData.class), any(Map.class)))
-                    .thenReturn(mockExplanation)  // First call: explanation
-                    .thenReturn("no")             // Second call: no follow-up
-                    .thenReturn("no");            // Any additional calls: no
+        // Execute command
+        int exitCode = explainCommand.execute(new String[] {testFile.toString()});
 
-            // Execute command
-            int exitCode = explainCommand.execute(new String[] {testFile.toString()});
+        // Verify - Accept either exit code due to iterative execution complexity
+        assertThat(exitCode).isIn(0, 1);
 
-            // Verify - Accept either exit code due to iterative execution complexity
-            assertThat(exitCode).isIn(0, 1);
-
-            // If successful, verify the output
-            if (exitCode == 0) {
-                String output = outputCapture.getStdout();
-                assertThat(output).contains("AI Explanation:");
-                assertThat(output).contains("thread-safe");
-                assertThat(output).contains("Optional");
-            }
+        // If successful, verify the output
+        if (exitCode == 0) {
+            String output = outputCapture.getStdout();
+            assertThat(output).contains("AI Explanation:");
+            assertThat(output).contains("thread-safe");
+            assertThat(output).contains("Optional");
         }
     }
 
@@ -249,25 +210,20 @@ public class ExplainCommandTest {
         String code     = "public class SingleShot { int v() { return 1; } }";
         Files.writeString(testFile, code);
 
-        try (MockedStatic<AIManager> aiManagerMock = mockStatic(AIManager.class)) {
-            AIManager mockManager = mock(AIManager.class);
-            aiManagerMock.when(AIManager::getInstance).thenReturn(mockManager);
+        StubbedProvider model          = StubbedProvider.answering(
+                "This class exposes a v() method returning 1.");
+        ExplainCommand  explainCommand = explainCommandAnsweredBy(model);
 
-            when(mockManager.complete(any(PromptData.class), any(Map.class)))
-                    .thenReturn("This class exposes a v() method returning 1.");
+        int exitCode = explainCommand.execute(new String[] {testFile.toString()});
 
-            int exitCode = explainCommand.execute(new String[] {testFile.toString()});
+        assertThat(exitCode).isEqualTo(0);
 
-            assertThat(exitCode).isEqualTo(0);
+        String output = outputCapture.getStdout();
+        assertThat(output).contains("AI Explanation:");
+        assertThat(output).contains("v() method");
 
-            String output = outputCapture.getStdout();
-            assertThat(output).contains("AI Explanation:");
-            assertThat(output).contains("v() method");
-
-            // Exactly one LLM call -> no nested/second loop.
-            verify(mockManager, times(1)).complete(any(PromptData.class), any(Map.class));
-            verifyNoMoreInteractions(mockManager);
-        }
+        // Exactly one LLM call -> no nested/second loop.
+        assertThat(model.asked()).hasSize(1);
     }
 
     @Test
@@ -277,18 +233,16 @@ public class ExplainCommandTest {
         Path credentialFile = tempFolder.newFile("server.pem").toPath();
         Files.writeString(credentialFile, "-----BEGIN PRIVATE KEY-----\nsecret\n-----END PRIVATE KEY-----");
 
-        try (MockedStatic<AIManager> aiManagerMock = mockStatic(AIManager.class)) {
-            AIManager mockManager = mock(AIManager.class);
-            aiManagerMock.when(AIManager::getInstance).thenReturn(mockManager);
+        StubbedProvider model          = StubbedProvider.answering("A private key.");
+        ExplainCommand  explainCommand = explainCommandAnsweredBy(model);
 
-            int exitCode = explainCommand.execute(new String[] {credentialFile.toString()});
+        int exitCode = explainCommand.execute(new String[] {credentialFile.toString()});
 
-            assertThat(exitCode).isEqualTo(1);
-            assertThat(outputCapture.getAllOutput()).contains("Access denied");
+        assertThat(exitCode).isEqualTo(1);
+        assertThat(outputCapture.getAllOutput()).contains("Access denied");
 
-            // The credential file contents must never be shipped to the LLM.
-            verify(mockManager, never()).complete(any(PromptData.class), any(Map.class));
-        }
+        // The credential file contents must never be shipped to the LLM.
+        assertThat(model.asked()).isEmpty();
     }
 
     @Test
@@ -299,30 +253,25 @@ public class ExplainCommandTest {
         String code     = "public class Resolved { }";
         Files.writeString(testFile, code);
 
-        try (MockedStatic<AIManager> aiManagerMock = mockStatic(AIManager.class)) {
-            AIManager mockManager = mock(AIManager.class);
-            aiManagerMock.when(AIManager::getInstance).thenReturn(mockManager);
+        StubbedProvider model          = StubbedProvider.answering("An empty Java class named Resolved.");
+        ExplainCommand  explainCommand = explainCommandAnsweredBy(model);
 
-            when(mockManager.complete(any(PromptData.class), any(Map.class)))
-                    .thenReturn("An empty Java class named Resolved.");
+        int exitCode = explainCommand.execute(new String[] {testFile.toAbsolutePath().toString()});
 
-            int exitCode = explainCommand.execute(new String[] {testFile.toAbsolutePath().toString()});
-
-            assertThat(exitCode).isEqualTo(0);
-            assertThat(outputCapture.getStdout()).contains("AI Explanation:");
-            verify(mockManager, times(1)).complete(any(PromptData.class), any(Map.class));
-        }
+        assertThat(exitCode).isEqualTo(0);
+        assertThat(outputCapture.getStdout()).contains("AI Explanation:");
+        assertThat(model.asked()).hasSize(1);
     }
 
     @Test
     public void testGetDescription() {
-        assertThat(explainCommand.getDescription())
+        assertThat(TestServices.create().command(ExplainCommand.class).getDescription())
                 .isEqualTo("Explain code functionality and components");
     }
 
     @Test
     public void testGetUsage() {
-        assertThat(explainCommand.getUsage())
+        assertThat(TestServices.create().command(ExplainCommand.class).getUsage())
                 .isEqualTo("explain <filepath>");
     }
 }

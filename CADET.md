@@ -19,28 +19,64 @@ whose models do not all answer on one wire protocol chooses per model through
 `ModelWire`.
 
 Build with Maven. The entry point is `com.eonmux.cadetcoder.Main`. The artifact
-is `target/CadetCoder-1.5.3-SNAPSHOT.jar`.
+is `target/CadetCoder-1.6-SNAPSHOT.jar`.
 
 ## Architecture
 
+### The composition root
+
+`Main` is the composition root. It parses the global options
+(`GlobalOptions`, `ProviderOptions`, `SessionOptions`), and
+`Main.overrideConfiguration` then opens the configuration the command line
+names, applies the options to it, and builds one `Services` and one
+`CommandFactory` over the result. Everything the invocation runs is
+constructed from those two, once, before any command runs.
+
+`Services` builds each application service once per invocation: the
+configuration (`ConfigStore`), the safety policy (`security/Safeguards`), the
+permission modes, the `FailureReporter`, the timers, jobs and workers
+(`jobs/BackgroundWork`), the session, and the services that talk to the model.
+Only the wiring code in the root package reads it, such as `Main`,
+`InvocationRun` and `CommandFactory`. No class outside it receives `Services`
+or reaches a service through it.
+
+The session, `CADET.md`, the repository and the model's services are built the
+first time something asks for them (`OnFirstUse`), and so is the search index
+(`ContextEngineSource.onFirstUse`). Building them is visible: opening the
+session reads and may rewrite `session.json`, and reading `CADET.md` or opening
+the repository prints what was found. A run such as `--version` or `ls`
+therefore touches none of them.
+
+What a run reads from outside the process arrives as `Surroundings`: the
+`Clock`, the `util/Ticker` that measures elapsed time, the `build/ReleaseSource`
+the update check asks, and the `commands/WebSearchSource` that `websearch`
+asks. `Surroundings.ofThisMachine()` is the machine's own.
+`Main.execute(args, surroundings)` runs the whole program against others, which
+is how a test runs it without the network.
+
 ### One dispatch path
 
-`CommandRegistry` discovers every `CommandRegistry.Command` in
-`com.eonmux.cadetcoder.commands` by reflection and invokes `execute(String[])`.
-The scan runs once per process, and every registry built later uses its result.
-A loop builds a registry per pass, and a scan made after the jar changes on disk
-finds nothing, so a second scan would make every command of every later pass
-"Unknown command". An empty scan says the jar cannot be read. An unknown command
-asked for by a model is answered with the list of commands it may run.
+`CommandFactory` constructs every command, each with the services it needs
+through its constructor. A command it does not construct does not exist.
+`newRegistry()` makes a `CommandRegistry` and registers a new instance of every
+command in it, under the name its `@Command(name=...)` declares; two commands
+that declare one name throw `IllegalStateException`. Each registry holds
+instances of its own, because a command keeps the state of the run it is in. The
+command line, a script, the interactive shell and each worker get a registry of
+their own. A command that dispatches others, such as `bash`, `plan` or `help`,
+is given the registry it is in.
 
-The command line, the interactive shell and the agentic loops all go through the
+`CommandRegistry` invokes `execute(String[])`. An unknown command asked for by a
+model is answered with the list of commands it may run.
+
+The command line, the interactive shell and the agentic loops all go through a
 registry, so a command behaves the same on every surface. `Main` declares no
 picocli subcommands; see the comment on its `@Command` annotation.
 
 `CommandCatalog` is the single source of truth for the command list injected
-into the LLM system prompt. `ChatCommand`, `AgentCommand` and the harness's
-`CommandEnvironment` share it, so the advertised tools cannot drift per entry
-point.
+into the LLM system prompt. `ChatCommand`, `AgentPrompts` (the classic agent
+loop) and the harness's `CommandEnvironment` share it, so the advertised tools
+cannot drift per entry point.
 
 `InputRouter` makes one decision for every entry point. A leading `/` means
 "command"; anything else is a message for the AI, and `//` escapes. About twenty
@@ -103,7 +139,8 @@ the watch once.
 
 `ActionLoopGuard` refuses repetition that cannot produce new information. It
 compares the full action, which is the command and its normalized arguments, and
-also the result that action produced. `ChatCommand` and `AgentCommand` share it.
+also the result that action produced. `ChatActionStep` and `ClassicAgentAction`
+share it.
 Detection that keys on command names alone blocks ordinary work, so CadetCoder
 uses none of it. That covers three greps in a row, `read` and `grep`
 alternation, and "similar" filenames.
@@ -112,9 +149,9 @@ There is no default iteration or step ceiling. A ceiling cuts off long tasks
 that work and does nothing for a run stuck early. Two guards cover the two loop
 shapes:
 
-- `ActionLoopGuard` watches the actions that chat and agent propose. It ends the
-  run once several in a row are refused as non-productive.
-- `IterationProgressGuard` watches the responses that `IterativeExecutor`
+- `ActionLoopGuard` watches the actions that chat and the classic agent loop
+  propose. It ends the run once several in a row are refused as non-productive.
+- `IterationProgressGuard` watches the responses that `ConversationRun`
   receives. That is the only signal available for the ten commands that never
   propose an action.
 
@@ -122,11 +159,12 @@ Explicit budgets remain available through `agent -m/-t` and
 `-Dcadet.iterative.maxIterations`.
 
 Identical bytes in can legitimately mean identical bytes out, at temperature
-zero or behind a provider cache. `IterationProgressGuard` therefore appends a
-nudge that carries a unique token to the next request before it stops a run. The
-request then differs from the one that was answered deterministically, and the
-text says why the nudge is there. The guard appends it after the transcript is
-rendered and never records it into the transcript, which keeps it compatible
+zero or behind a provider cache. `IterationProgressGuard` therefore supplies a
+nudge that carries a unique token, and `ModelTurn` appends it to the next
+request before the guard stops a run. The request then differs from the one that
+was answered deterministically, and the text says why the nudge is there.
+`ModelTurn` appends it after the transcript is rendered and never records it
+into the transcript, which keeps it compatible
 with the append-only prompt rule. It sits past the shared prefix, so it costs
 its own tokens and invalidates nothing.
 
@@ -182,11 +220,12 @@ therefore differs from the last one and is not refused as a loop.
 Jobs run at the same time, and the model is told so, because a model that does
 not know that starts independent jobs one after another. The loop allows one
 action per step, so one `job start` action takes a command on each line.
-`JobCommand.argvFor` turns such an action into `start-each`, which screens and
-starts each line as a `job start` of its own. A line that is refused or does not
-fit under the limit does not stop the others. `startedCommands` gives every line
-to the screen in `ActionRun`, because a screen shown only the first line would
-let the rest through unread.
+`ai/parsing/JobStartLine.argvFor` turns such an action into `start-each`, which
+screens and starts each line as a `job start` of its own. A line that is refused
+or does not fit under the limit does not stop the others.
+`JobCommand.startedCommands` gives every line to the screen in
+`ActionShellScreen`, because a screen shown only the first line would let the
+rest through unread.
 
 `JobNotice.stillRunning` lists the scope's jobs that still run at the end of
 every chat and agent prompt, with the number in use against the limit. It is
@@ -210,7 +249,7 @@ than it can hold.
 
 A run that says it is done while its jobs still run is sent back once for each
 set of jobs that still run, whether or not uber mode is on. `JobsLeftRunning`
-does this from `CompletionChallenge` and `AgentCommand.questionedCompletion`.
+does this from `CompletionChallenge` and `AgentCompletionCheck.questioned`.
 Nothing resumes a run after it ends, so the model chooses then. It waits for the
 jobs whose results it needs, stops the ones it does not need, or says it is done
 again and leaves them to run. The ids it was asked about are kept in the run's
@@ -219,8 +258,9 @@ context between steps.
 `CommandGate` holds the screen and the confirmation that `bash` and `job start`
 share. One copy means that a job, which runs unwatched for as long as it likes,
 gets the same screen as `bash`. A job's command line is never split and
-rejoined: `ActionArguments` passes it through as one argument, and `ActionRun`
-screens the command itself and skips the `start` in front of it. Tokenized and
+rejoined: `ActionArguments` passes it through as one argument, and
+`ActionShellScreen` screens the command itself and skips the `start` in front of
+it. Tokenized and
 joined with single spaces, `grep -r "foo bar" .` becomes a different command,
 which would run without complaint and be reported as the one asked for.
 
@@ -248,9 +288,9 @@ three loops honour it:
 - the harness through `harness/loop/RunSignals`.
 
 `RunSignals` is an interface in `harness/loop`, and `harness/cadet/CadetSignals`
-implements it. Only `harness/cadet` imports the rest of CadetCoder, so the
-harness loop stays independent of the tool it runs inside. Uber mode is
-deliberately absent from `CommandCatalog`.
+implements it. Only `harness/cadet` imports the rest of CadetCoder beyond
+`util`, so the harness loop stays independent of the tool it runs inside. Uber
+mode is deliberately absent from `CommandCatalog`.
 
 #### `loop` and `loopfresh`
 
@@ -284,7 +324,7 @@ no work" only of a pass that never reached the model.
 `commands/LoopPass` names the iterations. Every pass is its own run that counts
 its turns from one. Without the pass in the name, a long loop prints
 `Iteration 1` again after `Iteration 31`, with no other sign that a pass ended.
-`IterativeExecutor` asks `LoopPass.opening` what to call each turn. That gives
+`ModelTurn` asks `LoopPass.opening` what to call each turn. That gives
 `Pass 2 of 100, iteration 3 (114 overall)` inside a loop and the bare
 `Iteration 3` outside one.
 
@@ -296,15 +336,15 @@ iterations together.
 
 ### Prompts and caching
 
-`IterativeExecutor.buildPromptWithHistory` renders the whole transcript in
-order, so turn N+1 is turn N plus the new exchange. Caching matches on a shared
-prefix, so prompts must stay append-only. The executor owns the transcript list
-and re-asserts ownership after every `context.putAll`, so no step can swap in a
-shorter one. Nothing volatile may go anywhere but the end.
+`IterativeExecutor.conversation` renders the whole transcript in order, so turn
+N+1 is turn N plus the new exchange. Caching matches on a shared prefix, so
+prompts must stay append-only. `ConversationRun`, the executor's run, owns the
+transcript list and re-asserts ownership after every `context.putAll`, so no
+step can swap in a shorter one. Nothing volatile may go anywhere but the end.
 `PromptCachePrefixTest` pins the invariant.
 
-A step that sends a turn of its own must render it with
-`IterativeExecutor.render` and append it to the transcript. `chat` sends its
+A step that sends a turn of its own must render it with `RunTranscript.render`
+and append it to the transcript. `chat` sends its
 first turn from the `analyze_request` step. `ChatContext` carries the live
 transcript for that, and the step appends the request entry and the model's
 reply.
@@ -323,7 +363,7 @@ slot. A custom template that still has one gets a sentence that points to the
 list. `EveryLoopOpensWithTheSameCommandListTest` pins the order.
 
 `ai/SystemPromptProvider` loads the `system` prompt template, and
-`AIManager.complete` puts it in front of whatever system prompt the caller
+`CompletionService.complete` puts it in front of whatever system prompt the caller
 supplied. Every completion passes through that one point, so a command cannot
 forget it, and the six commands that pass no system prompt still get it. The
 principles lead and the command's contract follows, for two reasons:
@@ -350,12 +390,12 @@ breakpoint:
 principles and `CommandCatalog.promptBlock`. A backend that marks a breakpoint
 cuts the system prompt there into two marked parts. The point is found in the
 text, so `PromptData` carries nothing extra, and a prompt without the opening
-is marked as one part. `InlineCacheMarker` names the three ways a Chat
-Completions request can be marked.
+is marked as one part. `InlineCacheMarker` names the two ways a Chat
+Completions request can be marked, and `NONE`.
 
 Support varies by model. A rejection that names a cache field therefore latches
-breakpoints off for that provider and retries once without them, so a request
-that would work without them does not fail.
+breakpoints off for that provider and model and retries once without them, so a
+request that would work without them does not fail.
 
 `TranscriptCompactor` folds the run's transcript when the prompt reaches
 `compaction.trigger` of the usable input budget, 0.80 by default. It keeps a
@@ -365,64 +405,65 @@ is skipped when it reclaims less than a fifth. Nothing switches compaction off
 for the rest of a run: a fold costs no request to measure, so every turn past
 the trigger measures it again.
 
-`TranscriptCompactor.forRun` makes the executor's compactor. It pins the run's
-first turn and the last entry of each part of the opening: the restored
-session's conversation, then an interrupted run's transcript. A fold keeps a
-pinned entry wherever it sits, and puts one marker in place of each run of
-entries it gives up. The compactor moves the pins as a fold moves their
+`TranscriptCompactor.forRun` makes the compactor of each `ConversationRun`. It
+pins the run's first turn and the last entry of each part of the opening: the
+restored session's conversation, then an interrupted run's transcript. A fold
+keeps a pinned entry wherever it sits, and puts one marker in place of each run
+of entries it gives up. The compactor moves the pins as a fold moves their
 entries. A marker that a later fold gives up adds its own count to the new
-marker. Without the pins, a fold in a restored session kept the oldest restored
-entries as the head and gave up the run's request.
+marker. Without the pins, a fold in a restored session would keep the oldest
+restored entries as the head and give up the run's request.
 
-The executor also pins any entry a step appends to the transcript itself, with
-`keepEntries`. That is chat's first analysis, which holds the request, and a
-chat opened without a request reaches it some turns into the run. A fold keeps
+`ConversationRun` also pins any entry a step appends to the transcript itself,
+with `keepEntries`. That is chat's first analysis, which holds the request, and
+a chat opened without a request reaches it some turns into the run. A fold keeps
 every entry of the turn being answered, not only the newest entry, because a
 message the person sent while the step ran can follow the step's prompt.
 
-The compactor waits while `IterationProgressGuard` sees repeats, because a
-rewrite of history under a model that goes in circles removes the context that
-would let it notice. It waits only while the prompt fits; a prompt over the
-budget is folded regardless. A drop is safe here specifically because
-`ActionLoopGuard` and the action history live in the context map and stay out
-of the transcript.
+`ModelTurn` holds the compactor back while `IterationProgressGuard` sees
+repeats, because a rewrite of history under a model that goes in circles removes
+the context that would let it notice. It waits only while the prompt fits; a
+prompt over the budget is folded regardless. A drop is safe here specifically
+because `ActionLoopGuard` and the action history live in the context map and
+stay out of the transcript.
 
 `PromptSize` measures every limit in the configured model's own tokens.
-`TokenCalibration` keeps each model's characters per token, set by `AIManager`
-from the latest attempt's reported input tokens. A request with a picture sets
-nothing, because the picture's tokens have no characters. The ratio never
-exceeds the standard four, so a coarse tokenizer is not undercounted while no
-count is known.
+`TokenCalibration` keeps each model's characters per token, set by
+`TokenRatioFeedback` from the latest attempt's reported input tokens. A request
+with a picture sets nothing, because the picture's tokens have no characters.
+The ratio never exceeds the standard four, so a coarse tokenizer is not
+undercounted while no count is known.
 
 `LLMErrorMapper` maps a 4xx that names the context length, or any 413, to
 `LLMContextOverflowException`, with the provider's token count when the body
-gives one. A count too large to read counts as none. `AIManager` lowers the
-model's ratio from that count. Each loop then makes its prompt smaller and asks
-again:
+gives one. A count too large to read counts as none. `TokenRatioFeedback` lowers
+the model's ratio from that count. Each loop then makes its prompt smaller and
+asks again:
 
 - The chat loop calls `TranscriptCompactor.fitAfterRefusal` once. A second
   refusal ends the run.
-- The classic agent calls `AgentHistoryFit.fit` once. The same method runs
-  before every step on the chat loop's trigger and target, and it leaves out the
-  oldest outputs.
-- `ModelReasoner` throws `PromptTooLong`. `Harness` gives up older tool answers
-  after every refusal, until no answer is left to give up.
+- The classic agent calls `AgentHistoryFit.fitAfterRefusal` once.
+  `AgentHistoryFit.fit` runs before every step on the chat loop's trigger and
+  target, and it leaves out the oldest outputs.
+- `ModelReasoner` throws `PromptTooLong`. The harness's `WindowedTranscript`
+  gives up older tool answers after every refusal, until no answer is left to
+  give up.
 
 `PromptBuilder` and `ResumedContext` also measure with `PromptSize`.
 
-`Harness` compacts on the size of the next request: the latest prompt as its
-reasoner counted it, plus what was said since at the same tokens per character.
-`Completion.promptTokens` and `Reply.promptTokens` carry one attempt's count,
-because `tokensIn` is billed once per attempt. `Harness` checks before every
-request, because one round can read many times without acting. It compacts to
-half of `HarnessLimits.compactionTokens`, which `HarnessRun` sets to
-`TranscriptCompactor.triggerTokens()`. It ignores `compaction.enabled` and
-`compaction.target`. A compaction cuts the earlier statements of where the run
-stands to a stub, because the new one replaces them.
+`WindowedTranscript.fitBeforeAsking` compacts on the size of the next request:
+the latest prompt as its reasoner counted it, plus what was said since at the
+same tokens per character. `Completion.promptTokens` and `Reply.promptTokens`
+carry one attempt's count, because `tokensIn` is billed once per attempt.
+`Harness` calls it before every request, because one round can read many times
+without acting. It compacts to half of `HarnessLimits.compactionTokens`, which
+`HarnessRun` sets to `TranscriptCompactor.triggerTokens()`. It ignores
+`compaction.enabled` and `compaction.target`. A compaction cuts the earlier
+statements of where the run stands to a stub, because the new one replaces them.
 
 The chat loop builds one string that embeds a command's output and another that
 embeds it again. An append of both puts every result in the prompt twice.
-`IterativeExecutor.condenseForTranscript` drops the first copy only when the
+`StepOutput.condenseForTranscript` drops the first copy only when the
 entry appended straight after it provably contains the body, so nothing is lost.
 It removes text that is not sent yet and leaves sent text alone, so the prompt
 stays append-only. On a four-turn run, prompts are 28% smaller from turn 2, and
@@ -440,9 +481,10 @@ files that its `identify_files` step names too. It counts a file as read for
 the prompt it sent.
 
 `PromptBuilder` appends `CADET.md` before the code files. An oversized context
-would push the files past the budget, `truncateToTokenBudget` would drop them,
-and the prompt would describe the project and contain none of its code. The
-context is capped at a share of the budget for that reason.
+would push the files past the budget, `UserPromptBudget.cut` would drop them,
+and the prompt would describe the project and contain none of its code.
+`UserPromptBudget.boundProjectContext` caps the context at a quarter of the
+budget for that reason.
 
 `ai/ContextWindow` resolves the input budget. It takes the first of these that
 gives a window:
@@ -480,14 +522,14 @@ A dropped file whose bytes are a picture is read into a `PromptImage`, under a
 marker that says `image`, so the line shows what was offered.
 `ShellPastes.picturesIn` reads the pictures back out of the line the user
 submitted, because a deletion of the marker is the only way back out of a drop.
-`InteractiveShell.onEnter` hands them to `PromptAttachments` for the duration of
-the turn's thread.
+`ShellSubmission` hands them to `PromptAttachments` for the duration of the
+turn's command thread.
 
-`AIManager.attemptCompletion` attaches the pictures to the first request that
-goes out. That is the same single point that composes the system prompt, so a
-command added later carries an image without any code for one. They are cleared
-once a completion comes back, so later iterations of the agent loop do not pay
-for the picture again. They are cleared again when the turn ends.
+`CompletionService` attaches the pictures to the first request that goes out.
+That is the same single point that composes the system prompt, so a command
+added later carries an image without any code for one. They are cleared once a
+completion comes back, so later iterations of the agent loop do not pay for the
+picture again. They are cleared again when the turn ends.
 
 `PromptData` carries the images beside the prompts and keeps them out of the
 prompt text, because an image is not text on any wire that takes one. Each
@@ -559,10 +601,10 @@ three ways, and `ai.chatTemplate` defaults to `chatml`:
 
 `ai/templates` and the `ai.chatTemplate` setting exist for a local model that is
 fed a raw prompt in place of a `messages` array. Nothing on these three wires
-reads them. `PromptData.useFormattedTemplate` and `getFormattedPrompt` therefore
-have no caller in `src/main`; a wire that sends one string would be their
-caller. No command sets the template, because a choice of template changes
-nothing a request carries.
+reads them. `PromptData.formattedWith` is called only by `LocalAIClient`'s
+verbose trace; a wire that sends one string would be its real caller. No command
+sets the template, because a choice of template changes nothing a request
+carries.
 
 ### Requests, retries and timeouts
 
@@ -574,12 +616,12 @@ completion with "Field required ... 'loc': 'body'". Over TLS the version is
 agreed in the handshake, so HTTPS keeps HTTP/2.
 
 `ai/metrics/` records the cached and new input split, output tokens, duration
-and a trailing-window throughput rate. It hooks into `AIManager.complete`,
-because every caller passes through that single point. Backends publish whatever
-usage the provider reported through `ReportedUsage`, and CadetCoder uses those
-counts verbatim. `TokenEstimator`, at roughly four characters per token, is the
-fallback for providers that report none. Limits use `PromptSize` instead; see
-compaction above. A leading `~` marks an estimate, so
+and a trailing-window throughput rate. It hooks into `ai/CompletionAttempts`,
+which `CompletionService.complete` puts every completion through. Backends
+publish whatever usage the provider reported through `ReportedUsage`, and
+CadetCoder uses those counts verbatim. `TokenEstimator`, at roughly four
+characters per token, is the fallback for providers that report none. Limits use
+`PromptSize` instead; see compaction above. A leading `~` marks an estimate, so
 nobody mistakes it for a billed figure.
 
 `TokenUsage` holds the per-provider arithmetic, which genuinely differs:
@@ -595,11 +637,15 @@ Three separate limits bound a request:
 | Completion timeout | 300 s | `ai.completionTimeoutSeconds` | the wait for response headers |
 | Response deadline | 600 s, at most 3600 s | `cadet.llm.responseDeadlineSeconds` property | the whole exchange, through `BoundedHttp` |
 
-For a completion the header wait is the whole generation, because nothing
-streams and a provider sends no headers until the model finishes its reply. The
-response deadline is the only thing that stops a body that stalls mid-flight.
-`AbstractLLMBackend` reads both properties and ignores a value outside its
-range.
+For a blocking completion the header wait is the whole generation, because a
+provider sends no headers until the model finishes its reply.
+`OpenAICompatibleBackend`, the Chat Completions connectors' wire, asks for a
+stream first (`net/CompletionStream`), so a reasoning model's thinking arrives
+while it is thought. `-Dcadet.llm.streaming=false` turns that off for a run, and
+`StreamRefusals` remembers a provider and model that refused the parameter, so
+they are sent the blocking request from then on. The response deadline is the
+only thing that stops a body that stalls mid-flight. `AbstractLLMBackend` reads
+both properties and ignores a value outside its range.
 
 A reasoning model charges its thinking to `ai.maxTokens`, the same budget as its
 answer. When it spends it all before it writes anything, the reply comes back
@@ -616,10 +662,11 @@ and refuses a request without one. That backend sends the model's own published
 output limit instead, read from `ai/OutputWindow`.
 
 `ai/OutputWindow` answers how many tokens the model may produce, which is a
-separate question from what the request asks for. `TranscriptCompactor` needs it
-to hold room back in the input window for a reply nobody wrote yet. The reserve
-is capped at half the window, so a model whose published output limit is its
-whole context cannot leave the prompt nothing.
+separate question from what the request asks for. `PromptBudget` needs it to
+hold room back in the input window for a reply nobody wrote yet.
+`PromptBudget.replyReserveTokens` caps the reserve at half the window, so a
+model whose published output limit is its whole context cannot leave the prompt
+nothing.
 
 An interruption is `LLMException.Kind.STOPPED`, never `TRANSPORT`. A transport
 failure is retryable, and `RetryPolicy` retries a retryable failure with no
@@ -641,24 +688,26 @@ is the wrong endpoint, which is terminal, and
 
 The JDK's request timeout bounds the headers and leaves the body unbounded: a
 two-second `HttpRequest.timeout` lets a six-second body through. The header wait
-and the body wait are therefore two separate budgets in `AbstractLLMBackend`.
-Without the second, a body that stalls after the headers blocks forever, and the
-run freezes with no timeout and no retry. `sendAsync` is used solely so that the
-body wait can be bounded at all. Cancellation closes the socket, so no
+and the body wait are therefore two separate budgets. Without the second, a body
+that stalls after the headers blocks forever, and the run freezes with no
+timeout and no retry. `BoundedHttp` sends a blocking request with `sendAsync`,
+so that the body wait can be bounded at all, and `BodyWatch` closes a streamed
+body that outlives the deadline. Cancellation closes the socket, so no
 connection leaks.
 
-Retries happen in exactly one place. `jdk.httpclient.enableAllMethodRetry` is
-deliberately left unset. It would repeat failed POSTs inside `send()`, invisibly
-and without regard for `Retry-After`, on top of the loop in
-`AbstractLLMBackend`. That would make each attempt an unpredictable number of
-requests.
+Retries happen under one `RetryPolicy`: `net/RequestAttempts` retries a
+blocking send, and `OpenAICompatibleBackend.completeStreaming` retries a stream.
+`jdk.httpclient.enableAllMethodRetry` is deliberately left unset. It would
+repeat failed POSTs inside `send()`, invisibly and without regard for
+`Retry-After`, on top of those loops. That would make each attempt an
+unpredictable number of requests.
 
 `LLMErrorMapper` maps a 429 to `LLMAccountLimitException`, kind
 `ACCOUNT_LIMIT`, when the body says that the account cannot pay. That kind is
-not retried. Only `ai/providers/ZaiPlatform` reports such a body today. It
-reads the business code in `error.code` for the four Z.ai and Zhipu AI
-connectors, because those platforms send an empty balance or an expired plan as
-a 429.
+not retried. `net/ZaiPlatform` reads the business code in `error.code` for the
+four Z.ai and Zhipu AI connectors, because those platforms send an empty balance
+or an expired plan as a 429. `ProviderErrorBody.quotaRanOut` reads an
+`insufficient_quota` code or type from any provider.
 
 ### Output
 
@@ -676,13 +725,15 @@ that cannot render Unicode:
 | iteration | `•` | `[*]` | `iterationMarker` |
 
 `printInfo` emits a notice alone, without `ℹ`. That marker has one job, which is
-to make a Markdown fence inert (see rule 3 below and `indented`). A notice
+to make a Markdown fence inert (see rule 3 below and
+`MarkedText.nestedUnderStep`). A notice
 therefore classifies as ordinary text, so in the shell it is drawn in the normal
 text colour.
 
-`ui/ThemedOutputFormatter` is the only thing that puts a marker on a line, and
-`ui/OutputLineStyler.classify` is the only thing that reads one back. Two other
-places depend on that contract and must move with it:
+`ui/Glyphs` supplies every marker. `ui/ThemedOutputFormatter` puts most of them
+on a line, and a few shell views such as `ShellWelcome` and `ShellHelp` write
+their own. `ui/OutputLineStyler.classify` is the only thing that reads one back.
+Two other places depend on that contract and must move with it:
 
 - `commands/ShellTranscript.cleanSubheader` strips the sub-header marker to
   title a nested section.
@@ -715,9 +766,11 @@ because together they keep a run's structure visible.
 leaves out. `commands/StepOutput.printForConsole` writes them around a command's
 output. `CollapsedOutput.hiding` writes them around the run's bookkeeping:
 
-- the `Iteration <n>` line in `commands/IterativeExecutor`;
-- the request metrics line in `ai/AIManager`;
-- the record of a step that worked in `ChatCommand` and `AgentCommand`.
+- the iteration line in `commands/ModelTurn`;
+- the request metrics and retry-cost lines in `ai/RequestReport`;
+- the record of a step that worked in `ChatActionStep` and `ClassicAgentAction`.
+
+`ui/ThinkingView` writes them around a reasoning model's thinking.
 
 A step that FAILED keeps its record on screen. That record is marked as a
 status, so that one column can be scanned for the place a run went wrong.
@@ -735,16 +788,19 @@ markers keeps its style. These write program output through `ProgramOutput`:
   `notebookread`;
 - the lines of a file in `read` and `multiread`, and the matching lines in
   `grep`;
-- the echo of a step's captured output in `ActionRun` and `AgentCommand`.
+- the echo of a step's captured output in `ActionRun` and `ClassicAgentAction`.
 
-A command that prints line by line opens a run with `ProgramOutput.begin()` and
-closes it with `ProgramOutput.end(...)` in a `finally` block. A code block that
+A command that prints line by line opens a run with `ProgramOutput.open()` in a
+try-with-resources block; closing the `ProgramOutput.Block` prints the closing
+marker however the command ends. A code block that
 a model left open ends at either marker.
 
 Both marker pairs follow the same rules. They are printed only when
 `CollapsedOutput.isSupported()`, so neither a plain console nor output collected
 for the model ever sees them. `CollapsedOutput.strip` removes both from what is
-logged. `ShellTranscript` opens no section inside either run.
+logged. `ShellTranscript` opens no section inside a collapsed run. A section
+opened inside program output starts with `ProgramOutput.OPEN`, so the run goes
+on in it.
 
 `commands/ShellTranscript.routeCompleteLine` stops the filing of a sub-header as
 a new section while a collapsed run is open. A command prints sub-headers of its
@@ -753,14 +809,14 @@ otherwise open a section that takes the rest of the output out of the segment
 with the opening marker. The body would then show in full while the marker had
 nothing left to hide.
 
-`commands/ShellConsoleRenderer.bodyLines` is the only thing that acts on the
-markers. The live view drops what lies between them, and a focused result keeps
-it, which is what makes a result worth a click. Markers are written only when
-`CollapsedOutput.isSupported()` says a renderer will read them back, so a plain
-console and a worker's collected output never carry them.
-`logging/SessionLogger` strips them before it writes. A plain console keeps the
-head of the output and counts the rest instead, because there is nothing there
-to open.
+`commands/ShellConsoleRenderer.bodyLines` is the only thing that hides what lies
+between the markers. The live view drops what lies between them, and a focused
+result keeps it, which is what makes a result worth a click. Markers are written
+only when `CollapsedOutput.isSupported()` says a renderer will read them back,
+so a plain console and a worker's collected output never carry them.
+`CollapsedOutput.logAsSaid` strips them before the session log is written. A
+plain console keeps the head of the output and counts the rest instead, because
+there is nothing there to open.
 
 A display call reads the configuration to decide verbosity, colour and theme.
 Any part of that can be absent while the application starts or under a test
@@ -768,36 +824,37 @@ double. Every path that reads configuration in order to decide how to print
 falls back to defaults and does not propagate the failure, so output never fails
 its caller.
 
-The cleanup blocks in `InteractiveShell.runShell` and `Main`'s shutdown hook
-catch `Throwable`. Shutdown is where a `LinkageError` surfaces, because a class
-that nothing loaded before then may fail to load at that point. An `Error` is
-not an `Exception`, so a narrower guard lets it escape, and the session ends
-with a stack trace over a terminal still in raw mode. Nothing in a cleanup step
-is worth a failed exit. What went wrong goes to the debug log.
+The steps of the shell's exit (`commands/ShellExit.step`) and of `Main`'s
+shutdown hook (`ExitSteps.step`) each catch `Throwable`. Shutdown is where a
+`LinkageError` surfaces, because a class that nothing loaded before then may
+fail to load at that point. An `Error` is not an `Exception`, so a narrower
+guard lets it escape, and the session ends with a stack trace over a terminal
+still in raw mode. Nothing in a cleanup step is worth a failed exit. The shell
+writes what went wrong to the debug log, and the hook writes it to `System.err`.
 
 Every other hook registers through `util/ShutdownHooks.register`. A logger or
-the output router can first be created inside `Main`'s hook, and the JVM
-refuses a new hook during shutdown with an `IllegalStateException`. Before the
-helper, that exception escaped `DebugLogger`'s start, and the session was not
-saved on exit.
+the output router can first be created inside `Main`'s hook, and the JVM refuses
+a new hook during shutdown with an `IllegalStateException`, which would
+otherwise escape the logger's start and leave the session unsaved.
 
-`Main`'s hook saves the session only when `SessionManager.ifStarted()` holds
-one, and `SessionResumption.open` asks for the manager only for `--continue` or
-`--resume`. A save writes only when the session differs from what
-`session.json` holds, ignoring `lastModified`; every save used to write and
-stamp it, and a stamp moves the session in the recency order `--continue`
-reads. A session that started only because the run began in a new directory
-stays in memory until it holds something, and so does the notice about it. It
-used to replace `session.json`, so the next run back in the other directory
-started afresh. A session that holds nothing is archived only when the user
-switched to it with `session new` or `session resume`. `getMostRecentSession`
-skips empty sessions, and `pruneSessionHistory` deletes them first.
+`Main`'s hook saves the session only when this run opened one
+(`Main.startedSession`, through `OnFirstUse.ifMade`). `SessionOptions.open`
+opens it at start-up only for `--continue` or `--resume`; otherwise the first
+command that needs it opens it. A save writes only when the session differs from
+what `session.json` holds, ignoring `lastModified`, because a stamp moves the
+session in the recency order `--continue` reads. A session that started only
+because the run began in a new directory stays in memory until it holds
+something, and so does the notice about it, so the next run back in the other
+directory still finds its own. A session that holds nothing is archived only
+when the user switched to it with `session new` or `session resume`.
+`SessionStore.getMostRecentSession` skips empty sessions, and
+`session/SessionArchive.prune` deletes them first.
 
 `SessionLogger` ends the log of a run that took no input and left the session
-as it found it (`SessionManager.changedSinceStart`) with
-`SESSION_ENDED_COMMANDS_ONLY`. `pruneSessionLogs` deletes those logs first. The
-limit counts runs, and twenty runs of `cadet ls` deleted the log of every
-conversation before them.
+as it found it (`SessionStore.changedSinceStart`) with
+`SESSION_ENDED_COMMANDS_ONLY`. `logging/SessionLogRetention.prune` deletes those
+logs first, because the limit counts runs, and twenty runs of `cadet ls` would
+otherwise delete the log of every conversation before them.
 
 A step's output prints through `OutputFormatter.printOutputBlock`. It is console
 text and no source, so a Markdown fence is wrong twice: the shell renders an
@@ -824,9 +881,9 @@ output alone. It says how much it dropped and that a re-run will not help.
 
 Two console routes carry AI-run command output, and both are gated:
 
-- the echo in `ActionRun.dispatch` for chat and in `AgentCommand.executeCommand`
-  for the classic agent loop;
-- the step-output block in `IterativeExecutor`.
+- the echo in `ActionRun.dispatch` for chat and in
+  `ClassicAgentAction.executeCommand` for the classic agent loop;
+- the step-output block in `StepOutput.printForConsole`.
 
 The step block is truncated and never suppressed, because a step's own
 diagnostics lead that same message. The step result also carries the command's
@@ -840,9 +897,11 @@ thread-local sink for the duration of a worker, so each worker's transcript is
 its own. It restores the previous sink and does not clear it, so a nested
 capture cannot detach its owner's.
 
-`wrapToks` drops whitespace at the start of a line. That is right for a line the
-wrap created and wrong for the indent the source line had. A lost indent turns
-every aligned block the CLI prints into ragged prose.
+`ui/StyledLineBreaker` drops whitespace at the start of a line the wrap created.
+`MarkdownRenderer` keeps the indent the source line had
+(`PlainLineWrap.leadingIndent`) on its first line and on every continuation,
+because a lost indent turns every aligned block the CLI prints into ragged
+prose.
 
 ### Model-driven commands
 
@@ -896,12 +955,12 @@ along with the text. The code draws the shell as follows:
 - Each console region carries a one-row heading, drawn by
   `ShellWidgets.sectionTitle`, and no border. That covers the live transcript, a
   focused result, the list of panes, a job pane and a worker pane.
-- A result opens with its own heading (`ShellConsoleRenderer.resultHeading`):
+- A result opens with its own heading (`ShellHeadings.resultHeading`):
   the status mark and the request as typed. A blank line above the heading
   separates it from the result before; the first result has no blank line above
   it.
 - A code block shows its language, dim, on a line of its own, with a blank line
-  above and below (`MarkdownRenderer.renderCodeBlock`). Code lines carry no
+  above and below (`MarkdownRenderer`). Code lines carry no
   gutter. A Markdown thematic break renders as an empty line.
 - Only the input line (`ShellInputLine`) and the status bar (`ShellStatusBar`)
   draw a full-width rule, `glyphs.rule(width)`. Both sit outside the transcript,
@@ -914,10 +973,10 @@ A line sent while a command runs goes to `QueuedMessages` and never starts
 beside the command. The rules are these:
 
 - A message for the model is taken by the conversation that the shell started,
-  before its next request to the model. `IterativeExecutor` adds it to the
-  transcript as `User: <message>`. The agent's classic loop records it in
-  `AgentState` among the actions. The harness adds it as a `PERSON` turn
-  through `RunSignals.fromThePerson`.
+  before its next request to the model. `ConversationRun` adds it to the
+  transcript as `User: <message>` (`RunTranscript.userEntry`). The agent's
+  classic loop records it in `AgentState` among the actions. The harness adds it
+  as a `PERSON` turn through `RunSignals.fromThePerson`.
 - Only the first conversation opened on the shell's command thread can take a
   message. `QueuedMessages.open` returns `Conversation.NONE` to a conversation
   opened inside it, such as a command that a chat runs, and to any other
@@ -933,7 +992,7 @@ beside the command. The rules are these:
   it would reach the model twice.
 - The classic agent keeps each message in its resume point, so `/resume` shows
   it among the actions.
-- The registry runs an interruptible command on a thread of its own.
+- `InterruptibleRun` runs an interruptible command on a thread of its own.
   `ThreadHandover` carries `QueuedMessages.carrying` across that step, so the
   new thread is the owner while the command runs.
 - Each pass of `/loop` opens and closes its own conversation, so a message joins
@@ -953,7 +1012,7 @@ shows what was cleared. A transcript emptied on clear would erase that output
 from the saved session too. The session log is written as lines arrive and is
 never touched by the console. `ClearCommand` refuses a model, because the
 console is the user's view of what the model did. A switch of sessions still
-empties the transcript, through `InteractiveShell.clearOutput`.
+empties the transcript, through `InteractiveShell.reloadSession`.
 
 `Tab` and `Shift-Tab` walk one list of panes: every worker of the most recent
 run, then every background job, from `BackgroundPanes.all`. `BackgroundPane` is
@@ -996,13 +1055,14 @@ tick. A pointer that stops moving sends no more reports, and a pointer held
 against an edge must keep the scroll in motion.
 
 `ShellPastes` keeps what a paste stands for. A paste of more than one line, or
-longer than `MAX_INLINE_CHARS`, is kept there, and a marker (`[#1: 42 lines]`)
-goes into the input line. A dropped file is kept as its path under a marker that
-names the file. `InteractiveShell.onEnter` expands the markers it issued and
-runs that, while the console, the history and the session log keep the line as
-typed. Only markers this session issued are substituted, so a line that merely
-looks like one is sent as it reads. See "Images and message shape" for a dropped
-picture.
+longer than `PastedText.MAX_INLINE_CHARS` (200), is kept there, and a marker
+(`[#1: 42 lines]`) goes into the input line. A dropped file is kept as its path
+under a marker that names the file. `ShellSubmission.submit` expands the markers
+it issued and runs that, while the console, the history and the session log keep
+the line as typed, with any key in it masked
+(`SecretRedactor.redactCommandLine`). Only markers this session issued are
+substituted, so a line that merely looks like one is sent as it reads. See
+"Images and message shape" for a dropped picture.
 
 `InputEditing` answers where the caret lands when it moves a word at a time. A
 word is a run of letters, digits and underscores, which lets a path be crossed
@@ -1044,26 +1104,27 @@ converge on whatever the first one said. `WorkerPool` returns results in task
 order regardless of completion order, so "Worker 2" means the same worker every
 time.
 
-`WorkerActivity` is the one thing the shell polls directly. Every other activity
-reports itself by a print, and the header reads the transcript's active section.
-Workers break that by design. Without `WorkerActivity` the bar would hold the
-launch line for minutes, which looks the same as a hang.
+`WorkerRegistry.progress` is the one thing the shell polls directly
+(`ShellActivity`). Every other activity reports itself by a print, and the
+header reads the transcript's active section. Workers break that by design.
+Without the poll the bar would hold the launch line for minutes, which looks the
+same as a hang.
 
 ### Sessions and resumed context
 
-`ResumedContext.forCurrentSession()` is the shared gate that seeds a continued
+`session/ResumedContext.forSession` is the shared gate that seeds a continued
 run's transcript. Restored context leads every call that opens a resumed
 session, the loop's turns and the calls before them alike. A seed inside
-`IterativeExecutor` alone would leave the first call of `ChatCommand` without
-it, and that call decides what to do with the user's follow-up. The seed is
-bounded to a quarter of the prompt budget and marked as prior context. It is
+`IterativeExecutor` alone would leave the first call of a chat (`ChatFirstTurn`)
+without it, and that call decides what to do with the user's follow-up. The seed
+is bounded to a quarter of the prompt budget and marked as prior context. It is
 gated on `isResumed()`, because an unconditional seed would drag the previous
 invocation's conversation into every unrelated command that follows.
 
 Conversation history is an exchange, recorded where each half is knowable.
 `ChatCommand` records the user's request, because the user's actual words are
 still separable there from the prompt they are rendered into. A record in
-`AIManager` would store the whole rendered transcript and grow quadratically.
+`CompletionService` would store the whole rendered transcript and grow quadratically.
 CadetCoder drops consecutive duplicates, because a retried turn records the same
 text again.
 
@@ -1094,14 +1155,15 @@ Each command reports what a resume needs:
   `ResumeTranscript.bounded` keeps the latest 60,000 characters.
 - `AgentCommand` reports the directory of the harness record, or the classic
   loop's actions and `uberChecksPassed`. `AgentResumeNote` turns that into text
-  that follows the task, because the harness builds every request from the
-  task. `HarnessRun` throws `RunCutShort` when a model request fails or is
-  interrupted, so the record reaches the point in that case too. A resumed
-  agent also reports `earlier`: the work of the attempts before it, which a new
-  harness record does not hold.
-- `LoopCommand` reports the pass it was on, the passes asked for, the
-  iterations so far, what the last finished pass said, and the point of the
-  interrupted pass.
+  that follows the task, because the harness builds every request from the task.
+  `HarnessRun` tells `StandardHarness` where it keeps its record
+  (`HarnessRun.tellingWhereItKeepsItsRecord`) before the run starts, so the
+  record reaches the point when a model request fails or is interrupted too. A
+  resumed agent also reports `earlier`: the work of the attempts before it,
+  which a new harness record does not hold.
+- `LoopCommand` reports, through `LoopPasses`, the pass it was on, the passes
+  asked for, the iterations so far, what the last finished pass said, and the
+  point of the interrupted pass.
 - `WorkersCommand` reports the workers of an earlier attempt that finished. The
   scope adds the state of every workers run the run started.
 
@@ -1119,14 +1181,14 @@ gets two seconds to end before the shell takes the next command, so a save can
 arrive after the user moved on.
 
 `IterativeCommand.priorTranscript()` seeds a resumed run's transcript, so every
-turn shows what the interrupted run did. `ChatCommand` also puts it in the first
-request, which the executor does not build.
+turn shows what the interrupted run did. `ChatFirstTurn` also puts it in the
+first request, which the executor does not build.
 
 `ResumeBriefing.restore` tells the resumed run what its interrupted run left
 in the background. A job is still running only when this process holds a job
 with the same id and the same redacted command. Timers live only in memory.
 The point records which process holds them in `process`, and
-`SessionManager.saveSession` refreshes them while that process runs. A point
+`SessionStore.saveSession` refreshes them while that process runs. A point
 from another process, or from a session opened again, has its timers set
 again. `loadSessionById` clears `process`, because leaving a session cancels
 its timers.
@@ -1154,7 +1216,7 @@ as `ConnectorProtocol`:
 - `BEDROCK_CONVERSE`, Bedrock Converse, implemented by
   `net/AmazonBedrockBackend`.
 
-`ai/providers/ZaiPlatform` holds the ids of the four GLM connectors (`zai`,
+`net/ZaiPlatform` holds the ids of the four GLM connectors (`zai`,
 `zai-coding-plan`, `zhipuai`, `zhipuai-coding-plan`) and the Z.ai business
 codes. The ids match the models.dev catalog.
 
@@ -1206,9 +1268,8 @@ which is `local`, first asks where its server runs. `models select`,
 URL, and takes any part left out from the address in use. So `192.168.1.20`
 means the same port and path on another machine, and Enter keeps the address.
 
-The model list is fetched from the address given, and
-`ConnectorSupport.applyActiveModel` saves it as
-`ai.providerOptions.<id>.baseURL` together with the model.
+The model list is fetched from the address given, and `ActiveModel.apply` saves
+it as `ai.providerOptions.<id>.baseURL` together with the model.
 `models use local <model>` asks nothing.
 
 The picker lists every model the connector offers. Any model id can be typed in
@@ -1247,25 +1308,28 @@ fields, or both. The control records what the provider can actually promise, as
 the guarantee that `x-cmd-zdr` of Command Code and `provider.zdr` of OpenRouter
 give. A report of it as one would be worse than a report of nothing.
 
-`AuthHeaders.apply` is the one place a credential becomes a header, and it reads
-the connector's declared `AuthScheme`. A second copy would let a provider be
-authenticated correctly for one request and not for another. `AnthropicBackend`
+`net/AuthHeaders.apply` turns a connector's credential into a header, and it
+reads the connector's declared `AuthScheme`. A second copy would let a provider
+be authenticated correctly for one request and not for another. Only Bedrock's
+bearer key and the legacy `OpenAIBackend` behind `APIClient` set
+`Authorization` themselves. `AnthropicBackend`
 therefore takes the scheme and does not hardcode `x-api-key`, because
 `ModelWire` lets a gateway speak the Messages shape for the Claude models it
 resells. Command Code declares `BEARER` and routes `claude-*` to that protocol
 through `CommandCodeWire`.
 
-`OpenAICompatibleBackend` holds a `Supplier<String>` in place of a key, and
-resolves it in `applyAuth`. A fixed key is a supplier that returns the same
+`net/ConnectorRequests` holds a `Supplier<String>` in place of a key, and reads
+it for every request it sends. A fixed key is a supplier that returns the same
 string. A GitHub Copilot token lives about twenty-five minutes, while the client
-stays cached until the model or the login changes. `ConnectorAIClient` therefore
-hands down a supplier that mints a new token through
+stays cached until the model or the login changes.
+`ConnectorClients.copilotCredential` therefore hands down a
+`ProviderCredential` whose supplier mints a new token through
 `GitHubCopilotAuth.getValidCopilotToken` when the token comes within
 `REFRESH_MARGIN_SECONDS` of expiry. Without it, any run longer than the token's
 life fails with 401s, which `RetryPolicy` rightly refuses to retry.
 
 `ChatCompletionContent` reads the reply out of a Chat Completions response, for
-both backends that speak that protocol. `message.content` is documented as a
+every backend that speaks that protocol. `message.content` is documented as a
 string and frequently is not one:
 
 - It arrives as an array of content parts, which is the shape this client itself
@@ -1297,9 +1361,9 @@ That settles two failures at once:
 
 - No character is syntax, so a `/` in a file path is plain text and does not
   open a regular expression.
-- The clauses are counted as they are made and capped at `MAX_QUERY_TERMS` and
-  at Lucene's own clause limit, so a request longer than 1,024 terms is searched
-  and not refused.
+- `ContentQuery.forText` counts the clauses as it makes them and caps them at
+  `MAX_QUERY_TERMS` (256) and at Lucene's own clause limit, so a request longer
+  than 1,024 terms is searched and not refused.
 
 Do not escape the text in a caller, because the analyzer already reads it as
 plain text.
@@ -1313,7 +1377,7 @@ callers cannot disagree about them. `SearchReport` renders a result in the shape
 `grep` uses, because the two commands answer the same question by separate
 means.
 
-`GrepCommand.compilePattern` searches for a pattern that does not compile as a
+`GrepExpression.compile` searches for a pattern that does not compile as a
 regular expression as plain text instead, and says so. A pattern that does not
 compile is by definition not a valid expression, so no search that works changes
 meaning, and what is left is the text the caller wrote. So `grep placeBuy(`
@@ -1329,8 +1393,9 @@ over repeated `read`. It delegates each file to `ReadCommand` on purpose, so a
 batch cannot bypass path resolution, project-boundary enforcement or the
 credential-file refusal. Its three budgets always report what they dropped.
 
-`IterativeExecutor.requiresUserInput` examines the prompt alone and never
-consults command output. Output is data. It can contain any text the filesystem
+`UserAsk.requiresUserInput` takes the audience a step declared, and otherwise
+examines the prompt alone (`QuestionWording`). It never consults command
+output. Output is data. It can contain any text the filesystem
 or a subprocess produced, and that includes this application's own confirmation
 prompts. A read of it as protocol would let a `read` or `grep` over this
 repository turn the model's instruction format into a question aimed at the
@@ -1371,8 +1436,9 @@ own limit. A reply refused as a whole, by the injection check, has no action in
 it and is not reported as one.
 
 A call that arrives in a response field, outside the reply text, is the same
-answer. `ToolCalls.textFor` writes any of these back out as text, and the four
-backends hand that on so the turn does not fail:
+answer. `ToolCalls.textFor` writes any of these back out as text, and each
+protocol's reply reader (`ChatCompletionContent`, `AnthropicReply`,
+`ConverseReply`, `GeminiReply`) hands that on so the turn does not fail:
 
 - an OpenAI `tool_calls` array;
 - an Anthropic `tool_use` block;
@@ -1382,18 +1448,20 @@ backends hand that on so the turn does not fail:
 Text is the only thing the parsing engine reads, so this is the seam where a
 call in any shape joins the one path.
 
-`ai/parsing/ActionBlockParser` never folds a flag into a positional. Every
-per-command argument parser recognises that command's own flags before it
-assigns positionals. It drops an unrecognised `-` token and does not store it as
-a path, pattern or query. A value flag also refuses a value that is itself a
-flag. Consumption of one would turn a malformed pair such as `--path -p` into
-`--path=-p`, which the command's picocli parser rejects, so a recoverable typo
-would become a failed action and a wasted turn. The `--flag=value` form still
-expresses a value that genuinely begins with `-`.
+`ai/parsing/FlagGrammar` never folds a flag into a positional, and
+`ActionBlockParser` reads every argument line through it
+(`BlockArguments.read`). Every per-command argument parser recognises that
+command's own flags before it assigns positionals. It drops an unrecognised `-`
+token and does not store it as a path, pattern or query. A value flag also
+refuses a value that is itself a flag. Consumption of one would turn a malformed
+pair such as `--path -p` into `--path=-p`, which the command's picocli parser
+rejects, so a recoverable typo would become a failed action and a wasted turn.
+The `--flag=value` form still expresses a value that genuinely begins with `-`.
 
 ### Security
 
-`security/SecurityValidator` holds the one credential denylist. A command that
+`security/CredentialFiles` holds the one credential denylist, and
+`SecurityValidator` is the way to ask it. A command that
 adds its own rule makes the answer depend on which command you went through.
 `commands/ProjectFile` is how a new command asks that rule. It resolves a path
 and hands it to `isFileAccessAllowed`, which covers traversal, the project
@@ -1414,10 +1482,10 @@ backticks and every separator. It reports three things:
 - the files it redirects into;
 - the tokens it could not read, because a variable builds them.
 
-`SecurityValidator.screenCommand` is written against that parse and does not
-inspect raw characters. A screen of characters alone would refuse
-`awk '{print $1}'` for the `$` in its own script, and would say nothing about
-why.
+`security/CommandLineScreen`, which `SecurityValidator.screenCommand` asks, is
+written against that parse and does not inspect raw characters. A screen of
+characters alone would refuse `awk '{print $1}'` for the `$` in its own script,
+and would say nothing about why.
 
 `SecurityValidator.CommandScreening` separates three answers besides
 "allowed":
@@ -1428,8 +1496,8 @@ why.
   on `DangerousCommands`, a credential file, a protected system path, a
   redirect outside the project, a destructive `git push`, and network access
   while `security.allowRemoteExecution` is off are such answers. When several
-  apply to one line, `firstDoubt` joins their reasons, so the person sees each
-  one.
+  apply to one line, `ScreeningVerdicts.firstDoubt` joins their reasons, so the
+  person sees each one.
 - An unclear answer means the line cannot be read: a program named by a
   variable, or a `bash -c` whose string is built by expansion. A program on
   `DangerousCommands`' review list, such as `chmod`, is unclear by name. The
@@ -1442,8 +1510,8 @@ nothing is not asked.
 An unclear answer is logged as `SENT FOR REVIEW`, not as `BLOCKED`, and prints
 nothing. The decision that follows is logged and printed as its own event.
 
-The parse-time checks in `ai/parsing` follow the same screen. Their
-`SecurityValidator.screenPrograms` turns a held or unclear verdict into the
+The parse-time checks in `ai/parsing` follow the same screen.
+`ShellLineScreen.screenPrograms` turns a held or unclear verdict into the
 warning `Needs approval to run: <reason>`, and `JSONSchemaParser` marks an
 action as `SECURITY_RISK` only for an outright refusal. A held line therefore
 reaches `CommandGate`, which asks.
@@ -1462,20 +1530,20 @@ mode says who is asked. `security/PermissionModes` holds the mode:
 
 `auto` is the default and asks the model, in a request of its own. Anything but
 `ALLOW:` or `DENY:` as the first thing the model says is read as `DENY`, so a
-model that deliberates out loud gives no consent. `CommandGate.judged` puts a
+model that deliberates out loud gives no consent. `CommandConsent.judged` puts a
 `DENY` to the person, with the model's reason, and refuses the command only when
 nobody can be asked. The model's `DENY` is a reason to ask, because the model
 cannot see what the person wants as well as the person can. `ask` asks the user
-at the terminal. Inside a worker nobody can be asked, so in `ask` a command there that
-needs approval is refused. `allow` asks nobody: `CommandGate` runs an unclear
-command and skips the confirmation, and `StandInAnswer` answers a confirmation
-yes without a request. `allow` does not reach a question `forThePerson` marks:
-`CommandGate.askOnlyThePerson` asks the person in every mode, and the model is
-never asked it. No mode reaches a refusal. `/permissions` refuses a model through
-`ModelDispatch.refuseSetupChange`.
+at the terminal. Inside a worker nobody can be asked, so in `ask` a command
+there that needs approval is refused. `allow` asks nobody: `CommandGate` runs an
+unclear command and skips the confirmation, and `StandInAnswer` answers a
+confirmation yes without a request. `allow` does not reach a question
+`forThePerson` marks: `CommandConsent.askOnlyThePerson` asks the person in every
+mode, and the model is never asked it. No mode reaches a refusal. `/permissions`
+refuses a model through `ModelDispatch.refuseSetupChange`.
 
 The model is also shown the person's last three turns of the session
-(`ai/PersonsRequests`, from `SessionManager.recentUserRequests`), so it can
+(`ai/PersonsRequests`, from `SessionStore.recentUserRequests`), so it can
 tell work the person asked for from work they did not. Only turns that
 `addUserRequest` recorded are shown. What the assistant says a command is for
 is labelled as the assistant's claim.
@@ -1539,9 +1607,10 @@ the user's behalf. `WorkerPool.insideWorker` separates "nobody is there" from
 "the output is collected".
 
 A model may read the saved setup but not change it. `config`, `models`, `login`,
-`copilot`, `prompt`, `ubermode`, `compact` and `theme` refuse their subcommands
-that change it, through `ModelDispatch.refuseSetupChange`. `CommandGate`, which
-screens `bash`, ignores a model's `--force`, and so does `undo`.
+`copilot`, `prompt`, `ubermode`, `compact`, `theme` and `update` refuse their
+subcommands that change it, through `ModelDispatch.refuseSetupChange`.
+`CommandGate`, which screens `bash`, ignores a model's `--force`, and so does
+`undo`.
 
 `push --force` always asks the user through `CommandApproval.askThePerson`,
 never the model, and is refused when nobody can be asked. `GitPushes` marks a
@@ -1574,10 +1643,11 @@ the file before and after its edits, and `edit` and `refactor` show every fenced
 block of the change (`commands/ChangePreview`). A cut preview would make the
 model in `auto` mode decline good edits it cannot see.
 
-`commands/BashCommand` and `commands/ActionRun` are the two callers of the
-screen. Both screen the whole command line and never only its first word. Both
-read that line with `BashCommand.read`, so the options of `bash` itself are
-never mistaken for the program about to run. When the shell cannot find a
+`commands/CommandGate`, for `bash`, and `commands/ActionShellScreen`, for
+`ActionRun`, are the two callers of the screen at execution. Both screen the
+whole command line and never only its first word. Both read that line with
+`BashCommand.read`, so the options of `bash` itself are never mistaken for the
+program about to run. When the shell cannot find a
 program (exit code 127) and its name is a CadetCoder command, `bash` says to
 give it as an action of its own, as for `bash job list`.
 
@@ -1607,15 +1677,16 @@ these cases:
 A command that finds its files while it runs asks then. Every command that
 writes a file calls `FileQuestion.decideWrite` in place of
 `WritePathPolicy.decide`, so `edit` asks about a file named in the model's
-blocks. `ProjectFile.reasonNotToTouch` asks for `diff`, `stat` and `patch`.
-Both go through `FileQuestion.allowsDuring`, which asks only inside a model's
-action. A dry run of `patch` asks nobody.
+blocks. `ProjectFile.reasonNotToTouch` asks for `diff`, `stat` and `patch`. Both
+go through `FileQuestion.allowsReadingDuring` or
+`FileQuestion.allowsWritingDuring`, which ask only inside a model's action. A
+dry run of `patch` asks nobody.
 
 A yes becomes a grant in `security/FileGrants`. `FileQuestion.Answer.running`
 opens a scope for each model action, and a grant ends with the scope it was
 given in. A grant outside any scope is refused, so a command the person typed
-is never granted anything. `CommandRegistry` runs each command on a thread of
-its own, so `ThreadHandover` carries the scope there with
+is never granted anything. `InterruptibleRun` runs an interruptible command on
+a thread of its own, so `ThreadHandover` carries the scope there with
 `FileGrants.carrying`.
 
 - A granted path passes every file rule in
@@ -1639,13 +1710,15 @@ it, so a narrower list narrows both:
 
 An empty list means no list.
 
-`ai/parsing/SecurityValidator` does not judge a shell line itself. It asks
-`security/SecurityValidator.screenCommand`, the gate `bash` runs through, and
-turns a refusal into a violation that begins `Shell command refused:`. So
+`ai/parsing/SecurityValidator` does not judge a shell line itself. Its
+`ShellLineScreen` asks `security/SecurityValidator.screenCommand`, the gate
+`bash` runs through, and turns a refusal into a violation that begins
+`Shell command refused:`. So
 `git rm --cached x` passes here as it passes the gate, and the model is never
 told that an ordinary command is forbidden. A line the gate cannot read, such as
 a script file, is a warning here, because the approval step at execution asks
-about it. A network refusal is reported once, by this screen's own network rule.
+about it. A line that reaches the network is only a warning here; the gate holds
+it for the person while `security.allowRemoteExecution` is off.
 
 The gate reads every command on a line before it answers, and a refusal anywhere
 wins over a command it cannot read. So in `./build.sh && rm -rf work` the gate
@@ -1674,30 +1747,33 @@ because `asModelDrivenWork` turns prompts off for the duration of a step.
 `patch` asks nothing and announces nothing, because its caller wrote out the
 change in full and the patch is refused unless the file still matches it.
 
-`CommandRegistry.redactSensitiveArgs` masks `login` arguments before they are
-logged. `ConfigCommand` redacts secrets from displayed config. `LoginCommand`
-reads a key through `OutputRouter.getSecretInput`. In the shell, that puts the
+`CommandRegistry` masks `login` arguments before they are logged
+(`SecretRedactor.redactArguments`). `ConfigCommand` redacts secrets from
+displayed config. `ApiKeyCredential`, which `login` asks, reads a key through
+`OutputRouter.getSecretInput`. In the shell, that puts the
 question on the input line through `PromptHandshake.askForSecret`, and
 `ShellInputLine` draws one `*` for each typed character. The shell owns the
 terminal while it runs, so a read from `System.console()` beside it gets
 nothing. Outside the shell, the key comes from `System.console().readPassword`.
-With neither, `LoginCommand` refuses to read a key.
+With neither, `ApiKeyCredential` refuses to read a key.
 
 ### State and configuration
 
-State lives under `~/.cadet/`, set by `Configuration.defaultBaseDir` and
-overridable with `--base-dir`. No state lives under `~/.config/cadet`.
-Everything under the base directory resolves through `config.getBaseDir()`. The
-one file that cannot is `config.json` itself, which must be located before it
-can be read.
+State lives under `~/.cadet/`, the `config/CadetHome` that `Main` is given
+(`CadetHome.ofUser()`), and `--base-dir` or the `baseDir` setting moves it. No
+state lives under `~/.config/cadet`. Everything under the base directory
+resolves through `config.getBaseDir()`, which `Services.baseDir()` hands to the
+services that keep files. The one file that cannot is `config.json` itself,
+which must be located before it can be read, so `CadetHome.configFile()` names
+it.
 
-`ConfigManager.useConfigFile` is that one bootstrap setting, and `--config` is
-its only caller. It re-points the read and the write together. A load of a named
-file with a save to the default one would report a change as saved into a file
-the run does not read.
+`--config` names another file, and `Services.openNamed` opens it through
+`ConfigStore.openNamed`, which re-points the read and the write together. A load
+of a named file with a save to the default one would report a change as saved
+into a file the run does not read.
 
-Command-line flags last for the run they are given to. `Main` applies them
-through `ConfigManager.applyForThisRunOnly`, which compares the configuration
+Command-line flags last for the run they are given to. `GlobalOptions` applies
+them through `ConfigStore.applyForThisRunOnly`, which compares the configuration
 before and after. It records each setting the flags changed in
 `config/RunOnlySettings`. `saveConfig` writes those settings back as the file
 had them, as long as they still hold the flag's value. So a run with
@@ -1706,14 +1782,14 @@ had them, as long as they still hold the flag's value. So a run with
 A setting the run changes after the flag, such as `models use` after `--model`,
 is saved like any other change. A choice can equal the flag's own value, which
 the configuration cannot show. `config set` and `models use` therefore save
-through `ConfigManager.saveChoice`, which names the settings chosen.
+through `ConfigStore.saveChoice`, which names the settings chosen.
 
 `util/UserPath` is the single tilde expansion, applied by the path setters of
-`Configuration`, so a path means the same thing whichever route it arrives by.
-`Main.expandTildePath` delegates to it. Java does not expand `~` the way a shell
-does, so a path built from a raw `~` string creates a real directory named `~`
-in the working directory. `config/APathSettingBeginningWithATildeMeansHomeTest`
-locks this.
+`Configuration`, by `SettingCorrections`, and by `GlobalOptions` to `--config`
+and `--base-dir`, so a path means the same thing whichever route it arrives by.
+Java does not expand `~` the way a shell does, so a path built from a raw `~`
+string creates a real directory named `~` in the working directory.
+`config/APathSettingBeginningWithATildeMeansHomeTest` locks this.
 
 ### Changes as text
 
@@ -1728,8 +1804,9 @@ The line counts in a hunk's `@@` header decide where the hunk ends, and the
 marker on each line does not. A removed line that begins `-- ` looks the same as
 the `---` that opens the next file.
 
-`patch/PatchApply` places hunks. The line number in a header is a hint: the
-search starts there and widens outwards until the expected lines are found.
+`patch/PatchApply` places hunks. The line number in a header is a hint:
+`patch/HunkSearch` starts there and widens outwards until the expected lines
+are found, at most 1,000 lines either side.
 Every hunk is located against the original text, and the replacements are
 collected as spans, so an earlier hunk that lengthens the file does not move a
 later one. A file takes the whole patch or none of it.
@@ -1796,7 +1873,7 @@ creation that cannot happen stops the edit beside it.
   `Thread.threadId()` (JDK 19) fails the build.
 - Javadoc on public types and methods. Explain why where behaviour is
   non-obvious.
-- Route errors through `ErrorHandler`. Route user-facing messages through
+- Route errors through `FailureReporter`. Route user-facing messages through
   `OutputFormatter` or `ThemedOutputFormatter`. Never swallow an exception
   silently.
 - Validate at boundaries, and add explicit argument checks in each command's
@@ -1805,50 +1882,103 @@ creation that cannot happen stops the edit beside it.
   `security/WritePathPolicy` for writes, and never through a raw
   `new File(...)`. Screen shell commands through `commands/CommandGate`. All
   three rest on `security/SecurityValidator`.
+- A class is given what it uses through its constructor. `Main` builds the
+  run's `Services` and `CommandFactory`, and they construct everything else; no
+  class looks up a shared instance or receives `Services` itself. A test builds
+  the same graph with `testing/TestServices`.
+- Production code is held to the design rules in `pmd/guidelines.xml`: methods
+  of at most about 25 lines, cyclomatic complexity of at most 10, at most four
+  parameters, no boolean flag parameters, `Optional` only as a return value, no
+  class named `Manager`, `Helper`, `Util`, `Utils` or `Processor`, no mutable
+  static state, no `@SuppressWarnings`, no `System.out.println`, and the
+  error-handling rules. `mvn verify` runs the PMD `check` goal and fails on any
+  violation. Tests are not checked.
+- An exemption is an entry in the rule's `violationSuppressXPath` in
+  `pmd/guidelines.xml`, never an annotation in the source. Each entry names the
+  class and method it covers and is preceded by a comment that says why, as
+  `<!-- Main#call: the process's last boundary: ... -->`. Exempt only a real
+  boundary, such as the broad catch of a thread's entry point.
+- Packages depend on each other in one direction. `PackagesHaveNoCyclesTest`
+  reads the compiled classes with `jdeps` and fails on a cycle between packages
+  and on any package that depends on the root package, which holds the
+  composition root. A class that needs something from a package above it
+  declares the interface it needs, and the composition root hands it an
+  implementation. `harness/loop/RunSignals` and
+  `commands/CommandRegistryFactory` are such interfaces.
+- Two pieces of state stay process-wide, because they are devices every class
+  writes to, the way it writes to `System.out`: `logging/LoggingConfiguration`
+  (the settings the loggers read and the console they echo to) and
+  `ui/ConfiguredUi` (the interface settings, the themes, and who answers a
+  confirmation in the person's place). `Main` hands each piece over once, at
+  start-up, through the one method that sets it, and `reset` puts it back.
+  `DebugLogger`, `SessionLogger`, `LogFileWriter` and `OutputRouter` are the
+  process's log files and console, and `util/InterruptSignal` is the process's
+  F2. Add no other process-wide state.
+- Read the time from the `Clock` a class is given, never from the machine, so a
+  test can set it. Measure elapsed time on the given `util/Ticker`, because a
+  clock can be set back. `Surroundings.ofThisMachine()` is where a run takes
+  the machine's clock and `System::nanoTime`.
+- Reach the network only through a port a test can replace:
+  `build/ReleaseSource` for the update check, `commands/WebSearchSource` for
+  `websearch`, and `net/BackendLink` (an `HttpClient` and a `Clock`) for a
+  model's provider. `BackendSettings.Builder.transport` hands a backend its
+  client.
 
 ## Important files
 
 @include src/main/java/com/eonmux/cadetcoder/Main.java
-@include src/main/java/com/eonmux/cadetcoder/CommandRegistry.java
+@include src/main/java/com/eonmux/cadetcoder/Services.java
+@include src/main/java/com/eonmux/cadetcoder/CommandFactory.java
+@include src/main/java/com/eonmux/cadetcoder/commands/CommandRegistry.java
 @include README.md
 
 ## Development rules
 
-- A new command needs five things: the class in `commands/`, an
-  `implements CommandRegistry.Command`, a picocli `@Command(name=...)`
-  annotation that names it, a `getUsage()`, and an entry in the groups of
-  `HelpCommand`. Add `Callable<Integer>` plus `@Parameters` and `@Option`
-  bindings only if it needs picocli parsing. The description comes from the
-  annotation; do not also write a `getDescription()`.
+- A new command takes these steps:
+  1. Write the class in `commands/` and make it
+     `implements CommandRegistry.Command`, or
+     `CommandRegistry.InterruptibleCommand` when F2 should stop it.
+  2. Annotate it with picocli's `@Command(name = ..., description = ...)`. The
+     name, in lower case, is the registry key, and the description is the one
+     `help` shows; do not also write a `getDescription()`. Add
+     `Callable<Integer>` plus `@Parameters` and `@Option` bindings only if it
+     needs picocli parsing.
+  3. Give it a constructor that takes what it uses: a service from `Services`,
+     a settings bundle such as `TaskSettings` or `ConversationSettings`, or the
+     `CommandRegistry` when it dispatches other commands.
+  4. Construct it in `CommandFactory`, in the method of the group it belongs
+     to, such as `findingThings()` or `git()`. A command not constructed there
+     does not exist.
+  5. Add its name to that group in `commands/HelpContent`.
+  6. Write a `getUsage()` that names the command and lists every option it
+     accepts.
+  7. Advertise it to the model in `CommandCatalog`, or withhold it (see the
+     next rule).
+
+  `HelpCommandGroupingTest` fails a command without the annotation, with a
+  name that differs from its registry key, without a description or usage, or
+  without a group. `ui/CommandUsageTest` fails an option missing from the usage.
 - Advertise every command to the model in `CommandCatalog`, or record it as
   human-only in `CommandCatalogCoverageTest.WITHHELD` with the reason. The build
   fails when a command does neither. Whether the agent can call a command is a
   decision, and the default must not be "nobody noticed". A command absent from
   both does not exist as far as the model knows.
-- List every option a command accepts in its `getUsage()`. `CommandUsageTest`
-  enforces that.
+- Keep a command's state in its instance and nothing static. `CommandFactory`
+  builds new instances for each registry, so the shell, a script, a one-shot
+  command line and each worker run commands of their own.
 - Anything that writes to the project asks `security/ReadOnlyGuard` first and
   validates its path with `security/WritePathPolicy`.
 - A flag that means "the user already said yes", such as `--force`, counts only
-  when the user typed it. `ModelDispatch.personsForce(asked)` returns true only
-  for a flag the user gave, and `CommandGate` and `undo` both use it. Without
-  it, a model that writes `-f` would answer the confirmation on the user's
-  behalf.
+  when the user typed it. `ModelDispatch.forceCounts()` is false while a model's
+  action runs; `CommandGate` and `undo` both ask it and ignore the flag then.
+  Without it, a model that writes `-f` would answer the confirmation on the
+  user's behalf.
 - Screen any shell command with `commands/CommandGate`, which holds both the
   screen and the confirmation. A second copy of either gives one way to run a
   command a weaker check than the other.
 - A process that outlives the step which started it belongs to `JobRegistry`.
   Started outside it, nothing tells the model it runs, nothing collects its
   output, and nothing stops it when the session ends.
-- Registry keys come from `@Command(name=...)` when present. Otherwise they are
-  the class name minus the `Command` suffix, lower-cased.
-- Do not put a command outside `commands/`. The reflection scan of the registry
-  covers that package alone, so a `@Command` class anywhere else is never
-  discovered and does nothing.
-- Do not give a command class a name with `test` in it, in any case, and do not
-  make it an inner class. Discovery skips any class whose fully qualified name
-  contains `$` or contains "test" in any case
-  (`CommandRegistry.registerCoreCommands`). It also skips abstract classes.
 - Never capture output by replacement of `System.out`. It is process-global, and
   `WorkerPool` runs up to eight agent loops at once. A save-and-restore pair
   leaves one worker to restore another's buffer and the terminal silent for the
@@ -1876,7 +2006,7 @@ creation that cannot happen stops the edit beside it.
   hand-rolled scan silently loses every multi-line payload.
   `AgentPromptContractTest` and `ChatPromptContractTest` hold each prompt's own
   examples to what its parser accepts. The recovery path obeys the same rule:
-  `ErrorRecoveryManager` reads a recovered block's arguments through
+  `ReplyRecovery` reads a recovered block's arguments through
   `ActionBlockParser.argumentsIn`.
 - Words written after the verb on the `COMMAND:` line are put in front of the
   arguments, unless the arguments already begin with them. So
@@ -1888,12 +2018,25 @@ creation that cannot happen stops the edit beside it.
   `ToolCallSyntax`, and never add a second place that maps a name to a command.
 - `CommandRegistry.getCommands()` is a read-only view. Register and unregister
   through the methods of those names. A handout of the live map would let a
-  caller that means to read add or drop a command for the whole process.
+  caller that means to read add or drop a command for everyone who dispatches
+through that registry.
 
 ## Testing
 
 - The suite uses JUnit 4 (through the JUnit Vintage engine) and JUnit 5, with
-  AssertJ and Mockito. Run it with `mvn test`.
+  AssertJ and Mockito. Run it with `mvn test`, and the whole build, with PMD
+  and the coverage floor, with `mvn verify`.
+- The suite needs no network. Run it in a network namespace of its own to prove
+  that:
+
+  ```bash
+  unshare -rn sh -c 'ip link set lo up && MAVEN_OPTS="-Duser.home=$HOME" mvn -o -q -Dmaven.repo.local="$HOME/.m2/repository" verify'
+  ```
+
+  `unshare -rn` maps the user to root, so Java would read `/root` as the home
+  directory and Maven would not find its repository; the two settings point it
+  back at the real ones. A new namespace starts with the loopback interface
+  down, and the tests that serve HTTP on `localhost` need it up.
 - Surefire (in `pom.xml`) runs the suite as follows:
   - test classes run in alphabetical order;
   - all classes share one reused fork;
@@ -1901,12 +2044,31 @@ creation that cannot happen stops the edit beside it.
   - test output goes to files (`redirectTestOutputToFile`);
   - `user.home` is set to `target/test-home`, so tests never touch the real
     `~/.cadet`.
-- Anything process-wide that a test changes must be saved in `@Before` and put
-  back in `@After`, because all classes share one fork. That covers `user.home`,
-  `user.dir`, `Configuration.defaultBaseDir`, `System.out` and any singleton.
-  Restore the saved value; never reconstruct it. A rebuilt value that differs
-  sends the config tree of every later class somewhere the application never
-  reads.
+- Build what a test needs with `testing/TestServices`. `TestServices.create()`
+  wires services and commands the way `Main` does, over a new configuration
+  directory under the test home, with the shipped model catalog in it so no
+  test asks models.dev. `registry()` and `command(Class)` give the commands,
+  and `answeredBy(ModelChoice)` stands a fake in for the provider.
+- Hand a test its time and its network through `Surroundings`.
+  `testing/TestSurroundings.offline()` reaches no release and no search service;
+  `at(clock)`, `searchingWith(search)` and `releasing(releases, clock)` give the
+  test what it is about. `testing/TestClock` and `testing/ManualTicker` stand
+  still, or move by a fixed step on every reading, and otherwise move only when
+  the test advances them, so a test about an expiry or a timeout waits for
+  nothing. `TestServices.at(clock)` and
+  `TestServices.create(surroundings)` build services over them. A backend under
+  test is given `new BackendLink(client, TestClock.standing())` with a client
+  aimed at a server the test runs on `localhost`.
+- `testing/FreshProcessState` runs before every top-level test class, JUnit 4
+  classes included, and puts the process-wide logging and console state back as
+  it is before start-up (`LoggingConfiguration.reset`, `ConfiguredUi.reset`). It
+  is registered in
+  `src/test/resources/META-INF/services/org.junit.platform.launcher.TestExecutionListener`.
+- Anything else process-wide that a test changes must be saved in `@Before` and
+  put back in `@After`, because all classes share one fork. That covers
+  `user.home`, `user.dir` and `System.out`. Restore the saved value; never
+  reconstruct it. A rebuilt value that differs sends the config tree of every
+  later class somewhere the application never reads.
 - Run the suite from a git checkout. `GitIntegrationTest` resolves a repository
   from the working directory and errors with `RepositoryNotFound` otherwise.
 - Command tests assert on captured output through `TestOutputCapture`, and never

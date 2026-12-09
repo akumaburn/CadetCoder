@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
@@ -19,7 +20,7 @@ public class ExecuteCommandTest {
 
     @Before
     public void setUp() {
-        executeCommand = new ExecuteCommand();
+        executeCommand = TestServices.create().command(ExecuteCommand.class);
         outputCapture  = new TestOutputCapture();
         outputCapture.startCapture();
     }
@@ -143,14 +144,14 @@ public class ExecuteCommandTest {
 
     @Test
     public void testGetDescription() {
-        ExecuteCommand executeCommand = new ExecuteCommand();
+        ExecuteCommand executeCommand = TestServices.create().command(ExecuteCommand.class);
         assertThat(executeCommand.getDescription())
                 .isEqualTo("Run a file of commands, one per line");
     }
 
     @Test
     public void testGetUsage() {
-        ExecuteCommand executeCommand = new ExecuteCommand();
+        ExecuteCommand executeCommand = TestServices.create().command(ExecuteCommand.class);
         assertThat(executeCommand.getUsage())
                 .isEqualTo("execute <script_file>");
     }

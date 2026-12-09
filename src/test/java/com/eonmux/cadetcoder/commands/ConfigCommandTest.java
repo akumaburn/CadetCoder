@@ -1,6 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.config.Configuration;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import org.junit.*;
@@ -13,30 +13,22 @@ public class ConfigCommandTest {
     @Rule
     public TemporaryFolder tempFolder = new TemporaryFolder();
 
+    private TestServices      services;
     private ConfigCommand     configCommand;
     private TestOutputCapture outputCapture;
     private String            originalUserHome;
-    private String            originalBaseDir;
 
     @Before
     public void setUp() throws Exception {
-        configCommand = new ConfigCommand();
+        // user.home is process-wide and outlives this class unless it is put back: surefire runs
+        // every test in one reused fork, so whatever is left here is what the next classes see.
+        originalUserHome = System.getProperty("user.home");
+        System.setProperty("user.home", tempFolder.getRoot().getAbsolutePath());
+
+        services      = TestServices.create(tempFolder.getRoot().toPath().resolve(".cadet"));
+        configCommand = services.command(ConfigCommand.class);
         outputCapture = new TestOutputCapture();
         outputCapture.startCapture();
-
-        // Set up temp directory as home
-        // Both are process-wide and both outlive this class unless they are put back: surefire
-        // runs every test in one reused fork, so whatever is left here is what the next 90-odd
-        // classes see.
-        originalUserHome = System.getProperty("user.home");
-        originalBaseDir  = Configuration.defaultBaseDir;
-        System.setProperty("user.home", tempFolder.getRoot().getAbsolutePath());
-        Configuration.defaultBaseDir = tempFolder.getRoot().getAbsolutePath() + "/.cadet";
-
-        // Reset ConfigManager singleton
-        java.lang.reflect.Field configInstance = ConfigManager.class.getDeclaredField("instance");
-        configInstance.setAccessible(true);
-        configInstance.set(null, null);
     }
 
     @After
@@ -45,7 +37,6 @@ public class ConfigCommandTest {
         if (originalUserHome != null) {
             System.setProperty("user.home", originalUserHome);
         }
-        Configuration.defaultBaseDir = originalBaseDir;
     }
 
     @Test
@@ -73,7 +64,7 @@ public class ConfigCommandTest {
         assertThat(output).contains("Configuration updated: ai.temperature = 0.8");
 
         // Verify the configuration was actually updated
-        Configuration config = ConfigManager.getInstance().getConfig();
+        Configuration config = services.settings();
         assertThat(config.getAi().getTemperature()).isEqualTo(0.8f);
     }
 
@@ -88,7 +79,7 @@ public class ConfigCommandTest {
         assertThat(output).contains("Configuration updated: ai.model = gpt-4");
 
         // Verify the configuration was actually updated
-        Configuration config = ConfigManager.getInstance().getConfig();
+        Configuration config = services.settings();
         assertThat(config.getAi().getModel()).isEqualTo("gpt-4");
     }
 
@@ -127,14 +118,14 @@ public class ConfigCommandTest {
 
     @Test
     public void secretsAreNeverPrinted() {
-        ConfigManager.getInstance().getConfig().getAi().setApiKey("sk-NOT-FOR-THE-CONSOLE");
+        services.settings().getAi().setApiKey("sk-NOT-FOR-THE-CONSOLE");
         try {
             configCommand.execute(new String[0]);
             configCommand.execute(new String[] {"ai.apiKey"});
 
             assertThat(outputCapture.getAllOutput()).doesNotContain("sk-NOT-FOR-THE-CONSOLE");
         } finally {
-            ConfigManager.getInstance().getConfig().getAi().setApiKey("");
+            services.settings().getAi().setApiKey("");
         }
     }
 
@@ -161,7 +152,7 @@ public class ConfigCommandTest {
         assertThat(output).contains("Configuration updated: ui.colorEnabled = false");
 
         // Verify the configuration was actually updated
-        Configuration config = ConfigManager.getInstance().getConfig();
+        Configuration config = services.settings();
         assertThat(config.getUi().isColorEnabled()).isFalse();
     }
 
@@ -176,7 +167,7 @@ public class ConfigCommandTest {
         assertThat(output).contains("Configuration updated: ai.maxTokens = 8192");
 
         // Verify the configuration was actually updated
-        Configuration config = ConfigManager.getInstance().getConfig();
+        Configuration config = services.settings();
         assertThat(config.getAi().getMaxTokens()).isEqualTo(8192);
     }
 
@@ -185,7 +176,7 @@ public class ConfigCommandTest {
         // A real provider API key is stored keyed by a NON-secret provider id; the no-arg
         // dump must mask the VALUE, not print it. Sentinel value only - never a real key.
         final String sentinel = "FAKE_PROVIDER_KEY_MUST_BE_REDACTED";
-        ConfigManager.getInstance().getConfig().getAi().getProviderApiKeys().put("anthropic", sentinel);
+        services.settings().getAi().saveProviderApiKey("anthropic", sentinel);
 
         int exitCode = configCommand.execute(new String[] {});
 

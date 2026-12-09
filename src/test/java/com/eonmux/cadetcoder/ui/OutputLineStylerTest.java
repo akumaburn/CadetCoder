@@ -51,7 +51,7 @@ public class OutputLineStylerTest {
 
     @Test
     public void styleForRealThemeIsNonNullForEveryKind() {
-        TuiTheme theme = TuiThemeManager.getTheme("matrix");
+        TuiTheme theme = TuiThemes.getTheme("matrix");
         assertThat(theme).isNotNull();
         for (Kind k : Kind.values()) {
             assertThat(OutputLineStyler.styleFor(k, theme)).isNotNull();

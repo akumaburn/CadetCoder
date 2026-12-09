@@ -3,7 +3,7 @@ package com.eonmux.cadetcoder.commands;
 import com.eonmux.cadetcoder.ai.CommandApproval;
 import com.eonmux.cadetcoder.logging.ObservabilityLogger;
 import com.eonmux.cadetcoder.security.FileGrants;
-import com.eonmux.cadetcoder.security.ReadOnlyGuard;
+import com.eonmux.cadetcoder.security.Safeguards;
 import com.eonmux.cadetcoder.security.SecurityValidator;
 import com.eonmux.cadetcoder.security.WritePathPolicy;
 
@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
@@ -35,7 +36,8 @@ import java.util.function.Supplier;
  *
  * <p>{@link #put} asks about the paths an action names, before it runs. A command that finds its
  * files itself, such as {@code edit}, which learns them from the model's blocks, or {@code diff}
- * on its second file, asks through {@link #allowsDuring} when it reaches one. Both grant into the
+ * on its second file, asks through {@link #allowsReadingDuring} or {@link #allowsWritingDuring}
+ * when it reaches one. Both grant into the
  * scope of the action, so the yes ends with it.</p>
  *
  * <h2>Why both agent paths come here</h2>
@@ -43,6 +45,8 @@ import java.util.function.Supplier;
  * <p>The chat loop runs an action through {@link ActionRun}, and the {@code agent} harness runs a
  * command through its own environment. Each had to decide the same thing before dispatching, and a
  * question asked on one path only is a refusal on the other.</p>
+ *
+ * <p>Thread-safe: it holds only the run's safeguards.</p>
  */
 public final class FileQuestion {
 
@@ -66,6 +70,15 @@ public final class FileQuestion {
 
         static final Answer NOTHING_HELD = new Answer(null, false, List.of());
 
+        /**
+         * @param refusal  why the command may not run, or {@code null} when it may
+         * @param declined whether the refusal is the person's answer, rather than the rules'
+         * @param allowed  the files the person allowed although the rules refuse them
+         */
+        public Answer {
+            allowed = List.copyOf(allowed);
+        }
+
         /** @return whether the command may not run */
         public boolean refused() {
             return refusal != null;
@@ -86,7 +99,12 @@ public final class FileQuestion {
         }
     }
 
-    private FileQuestion() {
+    /** The run's safety policy: the file rules, the write policy and the permission mode. */
+    private final Safeguards safeguards;
+
+    /** @param safeguards the run's safety policy */
+    public FileQuestion(Safeguards safeguards) {
+        this.safeguards = Objects.requireNonNull(safeguards, "safeguards");
     }
 
     /**
@@ -97,8 +115,8 @@ public final class FileQuestion {
      * @param log       where a command with no path mapping is reported; may be {@code null}
      * @return whether it may run, and with which files allowed
      */
-    public static Answer put(String command, String[] arguments, LoggingCommandSupport log) {
-        List<String> filePaths = pathArgumentsOf(command, arguments, log);
+    public Answer put(String command, String[] arguments, LoggingCommandSupport log) {
+        List<String> filePaths = PathArgument.pathsNamed(command, arguments, log);
         if (filePaths.isEmpty()) {
             return Answer.NOTHING_HELD;
         }
@@ -119,6 +137,17 @@ public final class FileQuestion {
                                   false, List.of());
             }
         }
+        return askAbout(command, held);
+    }
+
+    /**
+     * Puts the held paths to the person.
+     *
+     * @param command the command
+     * @param held    each path the rules refuse and a yes would open, with the rule that holds it
+     * @return the person's answer, or {@link Answer#NOTHING_HELD} when nothing is held
+     */
+    private Answer askAbout(String command, Map<String, String> held) {
         if (held.isEmpty()) {
             return Answer.NOTHING_HELD;
         }
@@ -140,8 +169,8 @@ public final class FileQuestion {
      * @param filePath its path argument
      * @return the reason, or {@code null}
      */
-    static String whyPathIsRefused(String command, String filePath) {
-        SecurityValidator validator = new SecurityValidator();
+    String whyPathIsRefused(String command, String filePath) {
+        SecurityValidator validator = safeguards.rules();
         if ("read".equals(command) || "multiread".equals(command)) {
             return validator.whyReadIsRefused(filePath);
         }
@@ -150,7 +179,7 @@ public final class FileQuestion {
             return why;
         }
         Path                     file     = FileGrants.resolve(filePath);
-        WritePathPolicy.Decision decision = WritePathPolicy.decide(file);
+        WritePathPolicy.Decision decision = WritePathPolicy.decide(file, safeguards.rules());
         return decision.isAllowed() ? null : WritePathPolicy.reasonFor(decision, file);
     }
 
@@ -166,74 +195,75 @@ public final class FileQuestion {
      * @param file    the file about to be written
      * @return the decision, after the person's answer
      */
-    public static WritePathPolicy.Decision decideWrite(String command, Path file) {
-        WritePathPolicy.Decision decision = WritePathPolicy.decide(file);
+    public WritePathPolicy.Decision decideWrite(String command, Path file) {
+        WritePathPolicy.Decision decision = WritePathPolicy.decide(file, safeguards.rules());
         if (decision.isAllowed() || decision == WritePathPolicy.Decision.MALFORMED
             || command == null) {
             return decision;
         }
-        boolean allowed = allowsDuring(command, file, whyWriteIsHeld(file), true,
-                                       () -> WritePathPolicy.decide(file).isAllowed());
-        return allowed ? WritePathPolicy.decide(file) : decision;
+        boolean allowed = allowsWritingDuring(command, file, whyWriteIsHeld(file),
+                                              () -> WritePathPolicy.decide(file, safeguards.rules()).isAllowed());
+        return allowed ? WritePathPolicy.decide(file, safeguards.rules()) : decision;
     }
 
     /** The rule that holds a path, in the person's words, for the command about to open it. */
-    private static String whyHeld(String command, String filePath) {
+    private String whyHeld(String command, String filePath) {
         return WRITES.contains(command) ? whyWriteIsHeld(FileGrants.resolve(filePath))
-                                        : new SecurityValidator().whyFileIsHeld(filePath);
+                                        : safeguards.rules().whyFileIsHeld(filePath);
     }
 
     /** The rule that holds a write, in the person's words. */
-    private static String whyWriteIsHeld(Path file) {
-        String held = file == null ? null : new SecurityValidator().whyFileIsHeld(file.toString());
+    private String whyWriteIsHeld(Path file) {
+        String held = file == null ? null : safeguards.rules().whyFileIsHeld(file.toString());
         return held != null ? held
                             : "it is outside the working directory, and CadetCoder keeps writes inside it";
     }
 
     /**
-     * The paths a command names: every file a {@code multiread} will read, with its globs expanded;
-     * the directory a {@code grep} searches; otherwise the one its {@link PathArgument} entry
-     * points at.
-     */
-    static List<String> pathArgumentsOf(String command, String[] arguments,
-                                        LoggingCommandSupport log) {
-        if (arguments == null || arguments.length == 0) {
-            return List.of();
-        }
-        if ("multiread".equals(command)) {
-            return MultiReadCommand.filesNamed(arguments);
-        }
-        if ("grep".equals(command)) {
-            String root = GrepCommand.searchRoot(arguments);
-            return root == null ? List.of() : List.of(root);
-        }
-        int index = PathArgument.indexFor(command, log);
-        if (index < 0 || arguments.length <= index || arguments[index] == null) {
-            return List.of();
-        }
-        return List.of(arguments[index]);
-    }
-
-    /**
-     * Asks the person about a file a running command found refused, and grants it on a yes.
+     * Asks the person about a file a running command found refused to read, and grants it on a yes.
      *
      * <p>For a command that finds its files while it runs. The person is asked only inside a
      * model's action, whose scope ends the grant, and only when one can be asked and a yes would
      * let the command open the file.</p>
      *
-     * @param command           the command, as the person sees it named
-     * @param file              the file the rules refuse
-     * @param why               the rule that refuses it, in the person's words
-     * @param writes            whether the command is about to change the file
+     * @param command            the command, as the person sees it named
+     * @param file               the file the rules refuse
+     * @param why                the rule that refuses it, in the person's words
      * @param allowedOnceGranted whether the command's own check passes with the file granted
      * @return whether the person allowed it; the command then checks the file again
      */
-    public static boolean allowsDuring(String command, Path file, String why, boolean writes,
-                                       BooleanSupplier allowedOnceGranted) {
-        if (file == null || !FileGrants.isOpen() || !CommandApproval.aPersonCanBeAsked()
-            || (writes && ReadOnlyGuard.isEnabled())) {
-            return false;
-        }
+    public boolean allowsReadingDuring(String command, Path file, String why,
+                                              BooleanSupplier allowedOnceGranted) {
+        return aPersonCanBeAskedAbout(file) && grantsOnAYes(command, file, why, allowedOnceGranted);
+    }
+
+    /**
+     * Asks the person about a file a running command found refused to write, and grants it on a
+     * yes.
+     *
+     * <p>As {@link #allowsReadingDuring}, except that read-only mode refuses the write whatever the
+     * person would say, so nobody is asked then.</p>
+     *
+     * @param command            the command, as the person sees it named
+     * @param file               the file the rules refuse
+     * @param why                the rule that refuses it, in the person's words
+     * @param allowedOnceGranted whether the command's own check passes with the file granted
+     * @return whether the person allowed it; the command then checks the file again
+     */
+    public boolean allowsWritingDuring(String command, Path file, String why,
+                                              BooleanSupplier allowedOnceGranted) {
+        return aPersonCanBeAskedAbout(file) && !safeguards.readOnly().isEnabled()
+               && grantsOnAYes(command, file, why, allowedOnceGranted);
+    }
+
+    /** Whether there is a file, a grant scope to hold the yes, and a person to give it. */
+    private boolean aPersonCanBeAskedAbout(Path file) {
+        return file != null && FileGrants.isOpen() && CommandApproval.aPersonCanBeAsked();
+    }
+
+    /** Asks the person about a file a yes would open, and grants it when they agree. */
+    private boolean grantsOnAYes(String command, Path file, String why,
+                                        BooleanSupplier allowedOnceGranted) {
         String path = file.toString();
         if (!FileGrants.allowing(path, allowedOnceGranted::getAsBoolean)) {
             return false;
@@ -245,13 +275,13 @@ public final class FileQuestion {
     }
 
     /** Whether the person's yes would let the command open the path; sandbox mode can still refuse. */
-    private static boolean aYesWouldAllow(String command, String filePath) {
+    private boolean aYesWouldAllow(String command, String filePath) {
         return FileGrants.allowing(filePath, () -> whyPathIsRefused(command, filePath) == null);
     }
 
     /** Whether read-only mode refuses the command whatever the person says. */
-    private static boolean readOnlyRefuses(String command) {
-        return WRITES.contains(command) && ReadOnlyGuard.isEnabled();
+    private boolean readOnlyRefuses(String command) {
+        return WRITES.contains(command) && safeguards.readOnly().isEnabled();
     }
 
     /**
@@ -261,7 +291,7 @@ public final class FileQuestion {
      * it was before the person could be asked, so the refusal does not tell the model whether a
      * file outside the project exists.</p>
      */
-    private static boolean existsIfItMust(String command, String filePath) {
+    private boolean existsIfItMust(String command, String filePath) {
         if (CREATES.equals(command)) {
             return true;
         }
@@ -276,7 +306,7 @@ public final class FileQuestion {
      * @param held    each refused path, with the rule that refuses it
      * @return whether the person said yes
      */
-    private static boolean thePersonAllows(String command, Map<String, String> held) {
+    private boolean thePersonAllows(String command, Map<String, String> held) {
         String warning;
         String subject;
         if (held.size() == 1) {

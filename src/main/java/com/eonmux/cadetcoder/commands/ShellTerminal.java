@@ -1,10 +1,13 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.logging.CadetLogger;
 import com.eonmux.cadetcoder.ui.Clipboard;
 
 import dev.tamboui.terminal.Backend;
 
+import java.io.IOException;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.Supplier;
 
 /**
@@ -21,13 +24,20 @@ import java.util.function.Supplier;
  */
 final class ShellTerminal {
 
+    private static final CadetLogger LOG = CadetLogger.getLogger(ShellTerminal.class);
+
     private final Supplier<Backend> backend;
 
+    /** The machine's own clipboard, which a copy is put on besides the terminal's. */
+    private final Clipboard         clipboard;
+
     /**
-     * @param backend how to reach the terminal, answering {@code null} when the UI is not running
+     * @param backend   how to reach the terminal, answering {@code null} when the UI is not running
+     * @param clipboard the machine's own clipboard
      */
-    ShellTerminal(Supplier<Backend> backend) {
-        this.backend = backend;
+    ShellTerminal(Supplier<Backend> backend, Clipboard clipboard) {
+        this.backend   = backend;
+        this.clipboard = Objects.requireNonNull(clipboard, "clipboard");
     }
 
     /**
@@ -45,23 +55,24 @@ final class ShellTerminal {
             return;
         }
         write(List.of(Clipboard.osc52(text)));
-        Clipboard.systemCopy(text);
+        clipboard.systemCopy(text);
     }
 
     /** Writes sequences to the terminal, if there is one and it will take them. */
     private void write(List<String> sequences) {
+        Backend target = backend == null ? null : backend.get();
+        if (target == null) {
+            return;
+        }
         try {
-            Backend target = backend == null ? null : backend.get();
-            if (target == null) {
-                return;
-            }
             for (String sequence : sequences) {
                 target.writeRaw(sequence);
             }
             target.flush();
-        } catch (Exception ignored) {
+        } catch (IOException rejected) {
             // Best effort: a terminal that rejects the sequence simply does not change behaviour,
             // and there is no answer to read back that would say whether it did.
+            LOG.debug("The terminal did not take an escape sequence: " + rejected.getMessage());
         }
     }
 }

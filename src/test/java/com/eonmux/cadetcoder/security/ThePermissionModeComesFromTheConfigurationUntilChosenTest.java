@@ -1,16 +1,14 @@
 package com.eonmux.cadetcoder.security;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.ConfigOverrides;
 import com.eonmux.cadetcoder.config.Configuration;
-import org.junit.After;
+import com.eonmux.cadetcoder.config.PermissionMode;
+import com.eonmux.cadetcoder.config.SecurityConfig;
 import org.junit.Test;
-import org.mockito.MockedStatic;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 /**
@@ -18,23 +16,16 @@ import static org.mockito.Mockito.when;
  */
 public class ThePermissionModeComesFromTheConfigurationUntilChosenTest {
 
-    @After
-    public void forgetTheChoice() {
-        PermissionModes.choose(null);
+    /** Modes over settings that answer exactly as given, a missing approval included. */
+    private static PermissionModes modesWith(String approval, boolean readOnly) {
+        SecurityConfig security = mock(SecurityConfig.class);
+        when(security.getCommandApproval()).thenReturn(approval);
+        when(security.isReadOnlyMode()).thenReturn(readOnly);
+        return new PermissionModes(security);
     }
 
     private static PermissionMode currentWith(String approval, boolean readOnly) {
-        ConfigManager                manager  = mock(ConfigManager.class);
-        Configuration                config   = mock(Configuration.class);
-        Configuration.SecurityConfig security = mock(Configuration.SecurityConfig.class);
-        when(manager.getConfig()).thenReturn(config);
-        when(config.getSecurity()).thenReturn(security);
-        when(security.getCommandApproval()).thenReturn(approval);
-        when(security.isReadOnlyMode()).thenReturn(readOnly);
-        try (MockedStatic<ConfigManager> configs = mockStatic(ConfigManager.class)) {
-            configs.when(ConfigManager::getInstance).thenReturn(manager);
-            return PermissionModes.current();
-        }
+        return modesWith(approval, readOnly).current();
     }
 
     @Test
@@ -58,14 +49,15 @@ public class ThePermissionModeComesFromTheConfigurationUntilChosenTest {
 
     @Test
     public void aChoiceOutranksTheConfiguration() {
-        PermissionModes.choose(PermissionMode.ASK);
+        PermissionModes modes = modesWith("allow", true);
+        modes.choose(PermissionMode.ASK);
 
-        assertThat(currentWith("allow", true)).isEqualTo(PermissionMode.ASK);
+        assertThat(modes.current()).isEqualTo(PermissionMode.ASK);
     }
 
     @Test
     public void theDefaultIsAuto() {
-        assertThat(new Configuration.SecurityConfig().getCommandApproval()).isEqualTo("auto");
+        assertThat(new SecurityConfig().getCommandApproval()).isEqualTo("auto");
     }
 
     @Test

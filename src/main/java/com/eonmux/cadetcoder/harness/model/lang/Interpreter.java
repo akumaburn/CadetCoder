@@ -9,6 +9,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Runs a model, counts the rules it exercises, and stops it if it will not stop itself.
@@ -42,9 +43,14 @@ public final class Interpreter {
     private final Set<String>     hit = new LinkedHashSet<>();
 
     private long steps;
-    private long deadline;
+    /** When the run must have ended, on {@link System#nanoTime}, which no clock change moves. */
+    private long deadlineNanos;
     private int  depth;
 
+    /**
+     * @param program the model to run
+     * @param limits  what stops a model that does not stop by itself
+     */
     public Interpreter(Program program, ExecutionLimits limits) {
         this.program = program;
         this.limits  = limits;
@@ -71,9 +77,9 @@ public final class Interpreter {
         if (definition == null) {
             throw new ModelRuntimeException("this model does not define " + function);
         }
-        steps    = 0;
-        depth    = 0;
-        deadline = System.currentTimeMillis() + limits.maxMilliseconds();
+        steps         = 0;
+        depth         = 0;
+        deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(limits.maxMilliseconds());
         return invoke(new Closure(definition, null), arguments,
                       definition.line(), definition.column());
     }
@@ -94,8 +100,8 @@ public final class Interpreter {
      */
     boolean runPredicate(Closure predicate, Object observation, int line, int column) {
         if (depth == 0) {
-            steps    = 0;
-            deadline = System.currentTimeMillis() + limits.maxMilliseconds();
+            steps         = 0;
+            deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(limits.maxMilliseconds());
         }
         return Values.truthy(invoke(predicate, Collections.singletonList(observation),
                                     line, column));
@@ -103,17 +109,7 @@ public final class Interpreter {
 
     Object invoke(Closure closure, List<Object> arguments, int line, int column) {
         FunctionDef definition = closure.definition();
-        if (arguments.size() != definition.parameters().size()) {
-            throw new ModelRuntimeException(
-                    (definition.name() == null ? "this function" : definition.name())
-                    + " expects " + definition.parameters().size() + " arguments, was given "
-                    + arguments.size(), line, column);
-        }
-        if (depth >= ExecutionLimits.MAX_CALL_DEPTH) {
-            throw new ModelRuntimeException("calls are nested too deep past "
-                                            + ExecutionLimits.MAX_CALL_DEPTH + " levels",
-                                            line, column);
-        }
+        mayCall(definition, arguments.size(), line, column);
         depth++;
         try {
             hit.add(definition.armId());
@@ -127,6 +123,25 @@ public final class Interpreter {
             return returned.value;
         } finally {
             depth--;
+        }
+    }
+
+    /**
+     * Refuses a call that is handed the wrong number of arguments, or that nests too deep.
+     *
+     * @throws ModelRuntimeException if the call cannot be made
+     */
+    private void mayCall(FunctionDef definition, int given, int line, int column) {
+        if (given != definition.parameters().size()) {
+            throw new ModelRuntimeException(
+                    (definition.name() == null ? "this function" : definition.name())
+                    + " expects " + definition.parameters().size() + " arguments, was given "
+                    + given, line, column);
+        }
+        if (depth >= ExecutionLimits.MAX_CALL_DEPTH) {
+            throw new ModelRuntimeException("calls are nested too deep past "
+                                            + ExecutionLimits.MAX_CALL_DEPTH + " levels",
+                                            line, column);
         }
     }
 
@@ -177,11 +192,10 @@ public final class Interpreter {
                                                 name.line(), name.column());
             }
         } else if (assignment.target() instanceof Expr.Field field) {
-            Operators.put(evaluate(field.target(), scope), field.name(), value,
-                          field.line(), field.column());
+            Operators.put(evaluate(field.target(), scope), field.name(), value, field);
         } else if (assignment.target() instanceof Expr.Index index) {
             Operators.put(evaluate(index.target(), scope), evaluate(index.index(), scope), value,
-                          index.line(), index.column());
+                          index);
         } else {
             throw new ModelRuntimeException("this cannot be assigned to",
                                             assignment.line(), assignment.column());
@@ -264,9 +278,8 @@ public final class Interpreter {
                                    unary.line(), unary.column());
         }
         if (expression instanceof Expr.Binary binary) {
-            return Operators.binary(binary.operator(), evaluate(binary.left(), scope),
-                                    evaluate(binary.right(), scope),
-                                    binary.line(), binary.column());
+            return Operators.binary(binary, evaluate(binary.left(), scope),
+                                    evaluate(binary.right(), scope));
         }
         if (expression instanceof Expr.Logical logical) {
             return logical(logical, scope);
@@ -302,8 +315,7 @@ public final class Interpreter {
     private Object field(Expr.Field field, Scope scope) {
         Object target = evaluate(field.target(), scope);
         if (target instanceof Expect expectation) {
-            return ExpectMethods.bind(expectation, field.name(), this,
-                                      field.line(), field.column());
+            return ExpectMethods.bind(expectation, field, this);
         }
         return Operators.field(target, field.name(), field.line(), field.column());
     }
@@ -374,7 +386,7 @@ public final class Interpreter {
             throw new ModelRuntimeException("a model may not run for more than "
                                             + limits.maxSteps() + " steps", line, column);
         }
-        if (steps % CLOCK_INTERVAL == 0 && System.currentTimeMillis() > deadline) {
+        if (steps % CLOCK_INTERVAL == 0 && System.nanoTime() - deadlineNanos > 0) {
             throw new ModelRuntimeException("a model may not run for more than "
                                             + limits.maxMilliseconds() + " ms", line, column);
         }

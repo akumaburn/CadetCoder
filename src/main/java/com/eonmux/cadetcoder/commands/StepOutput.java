@@ -1,8 +1,9 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.OutputFormatter;
 import com.eonmux.cadetcoder.ui.CollapsedOutput;
 import com.eonmux.cadetcoder.ui.CommandOutputVisibility;
+import com.eonmux.cadetcoder.ui.CommandUsage;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
 
 import java.util.regex.Pattern;
 
@@ -15,8 +16,8 @@ import java.util.regex.Pattern;
  * next turn. The three uses want different things from it -- the model wants all of it, the console
  * wants the diagnostic without the payload, the transcript wants nothing the next prompt already
  * carries -- and every one of them is a decision about the same text. Spread across the run loop
- * they drifted: the same command output reached the console twice, the prompt twice, and the final
- * answer three times.</p>
+ * the decisions drift apart, and the same command output reaches the console twice, the prompt
+ * twice, and the final answer three times.</p>
  */
 final class StepOutput {
 
@@ -37,10 +38,10 @@ final class StepOutput {
      *
      * <p>The marker is <em>deleted where it appears</em>, at the start of a line; nothing around it
      * is discarded. This branch is the only place a completing step reaches the console, so cutting
-     * the text at the marker silently threw away whatever the model wrote before it -- and a model
-     * asked to end with a {@code SUCCESS:} summary routinely writes its actual answer first. The
-     * same cut could also land inside a fenced block and emit an unbalanced fence into a shell that
-     * renders results as Markdown.</p>
+     * the text at the marker would silently throw away whatever the model wrote before it -- and a
+     * model asked to end with a {@code SUCCESS:} summary routinely writes its actual answer first.
+     * The same cut could also land inside a fenced block and emit an unbalanced fence into a shell
+     * that renders results as Markdown.</p>
      *
      * <p>A {@code SUCCESS:} in the middle of a line is left alone: it is prose, not the marker.</p>
      *
@@ -114,8 +115,7 @@ final class StepOutput {
      */
     static void printForConsole(String output) {
         // Strip FIRST, and on every path. The preamble is boilerplate in all of them -- output
-        // visible, output short enough to show whole, output collapsed -- and stripping it only on
-        // one meant the commonest cases still showed it.
+        // visible, output short enough to show whole, output collapsed.
         String body = stripStepPreamble(output);
         if (body == null || body.isBlank()) {
             return;
@@ -167,8 +167,8 @@ final class StepOutput {
      * How many lines of text a block holds.
      *
      * <p>A trailing newline terminates the last line rather than starting another: every line a
-     * process writes is followed by a separator, and counting the empty field after it put every
-     * count one too high.</p>
+     * process writes is followed by a separator, and counting the empty field after it would put
+     * every count one too high.</p>
      *
      * @param body the text
      * @return the number of lines
@@ -185,18 +185,18 @@ final class StepOutput {
      * <p>A step's output is built for the MODEL, and opens with {@code "Command executed: <cmd>"}, a
      * blank line and {@code "Command Output:"}. On the console every one of those three lines is
      * already known -- the command was announced a moment earlier and its ordered record names it
-     * again -- so they were pure boilerplate repeated once per command. The model still receives the
+     * again -- so they are pure boilerplate repeated once per command. The model still receives the
      * text unchanged; only what is shown is trimmed.</p>
      *
      * <h2>Why a command that said nothing comes back with nothing</h2>
      *
-     * <p>An empty result used to be answered with the input unchanged, which handed back the whole
-     * of the boilerplate this method exists to remove: a command that printed nothing -- a
-     * {@code write} that worked, a {@code grep} with no matches -- was displayed as "Command
-     * executed: ..." followed by "Command Output:" and a blank space where its output would have
-     * been. That is the one case where the preamble is the entire message, so it is the one case
-     * where leaving it in is least defensible. Callers already treat a blank body as nothing to
-     * show, so the honest answer is the empty one.</p>
+     * <p>Answering an empty result with the input unchanged would hand back the whole of the
+     * boilerplate this method exists to remove: a command that printed nothing -- a {@code write}
+     * that worked, a {@code grep} with no matches -- would be displayed as "Command executed: ..."
+     * followed by "Command Output:" and a blank space where its output would have been. That is the
+     * one case where the preamble is the entire message, so it is the one case where leaving it in
+     * is least defensible. Callers treat a blank body as nothing to show, so the honest answer is
+     * the empty one.</p>
      *
      * @param output the step's output
      * @return the output with the preamble removed, or unchanged when it has none

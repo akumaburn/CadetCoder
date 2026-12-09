@@ -1,17 +1,17 @@
 package com.eonmux.cadetcoder.resume;
 
-import com.eonmux.cadetcoder.OutputFormatter;
 import com.eonmux.cadetcoder.agents.WorkerPool;
 import com.eonmux.cadetcoder.agents.WorkerResult;
 import com.eonmux.cadetcoder.agents.WorkerRun;
 import com.eonmux.cadetcoder.agents.WorkerTask;
-import com.eonmux.cadetcoder.commands.CommandUsage;
 import com.eonmux.cadetcoder.jobs.BackgroundJob;
-import com.eonmux.cadetcoder.jobs.JobRegistry;
+import com.eonmux.cadetcoder.jobs.BackgroundWork;
 import com.eonmux.cadetcoder.logging.DebugLogger;
 import com.eonmux.cadetcoder.security.SecretRedactor;
 import com.eonmux.cadetcoder.session.ResumePoint;
-import com.eonmux.cadetcoder.session.SessionManager;
+import com.eonmux.cadetcoder.session.SessionStore;
+import com.eonmux.cadetcoder.ui.CommandUsage;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -60,6 +60,12 @@ public final class ResumeScope implements AutoCloseable {
     /** How many of a worker's last lines are kept for the resume. */
     static final int WORKER_LINES_KEPT = 60;
 
+    /**
+     * The innermost run open on the calling thread.
+     *
+     * <p>Per-thread context, not shared state: a run opens and closes its scope on its own thread,
+     * and a run nested inside it on the same thread finds it here.</p>
+     */
     private static final ThreadLocal<ResumeScope> CURRENT = new ThreadLocal<>();
 
     /** How many outermost runs were opened, in this process. */
@@ -67,18 +73,25 @@ public final class ResumeScope implements AutoCloseable {
 
     private final ResumeScope     parent;
     private final long            order;
+    /** The session the outermost run saves its point into. */
+    private final SessionStore    sessions;
+    /** The jobs and timers a saved point records. */
+    private final BackgroundWork  background;
     private final String          session;
     private final List<WorkerRun> startedWorkers = new CopyOnWriteArrayList<>();
     private volatile ResumePoint  inner;
 
     /**
-     * @param parent the run this one is inside, or {@code null}
+     * @param parent     the run this one is inside, or {@code null}
+     * @param sessions   the run's session, which an outermost run saves its point into
+     * @param background the session's jobs and timers, which a saved point records
      */
-    private ResumeScope(ResumeScope parent) {
-        this.parent  = parent;
-        this.order   = parent != null ? parent.order : opened();
-        this.session = parent == null ? SessionManager.getInstance().getCurrentSessionId()
-                                      : parent.session;
+    private ResumeScope(ResumeScope parent, SessionStore sessions, BackgroundWork background) {
+        this.parent     = parent;
+        this.order      = parent != null ? parent.order : opened();
+        this.sessions   = parent != null ? parent.sessions : sessions;
+        this.background = parent != null ? parent.background : background;
+        this.session    = parent != null ? parent.session : sessions.getCurrentSessionId();
     }
 
     /**
@@ -97,10 +110,16 @@ public final class ResumeScope implements AutoCloseable {
     /**
      * Opens a run on the calling thread, inside whatever run is already open there.
      *
+     * @param sessions   the run's session, which the point is saved into when this run is the
+     *                   outermost; a run inside another saves into the session the outermost one
+     *                   does
+     * @param background the session's jobs and timers, which a saved point records
      * @return the run's scope, which the caller closes when the run ends
      */
-    public static ResumeScope open() {
-        ResumeScope scope = new ResumeScope(CURRENT.get());
+    public static ResumeScope open(SessionStore sessions, BackgroundWork background) {
+        Objects.requireNonNull(sessions, "sessions");
+        Objects.requireNonNull(background, "background");
+        ResumeScope scope = new ResumeScope(CURRENT.get(), sessions, background);
         CURRENT.set(scope);
         return scope;
     }
@@ -172,8 +191,9 @@ public final class ResumeScope implements AutoCloseable {
                                            + " the user moved on; its resume point is not saved.");
             return;
         }
-        SessionManager.getInstance().setResumePoint(
-                point.withBackground(workers, runningJobs(), ResumePoint.Timer.inSession())
+        sessions.setResumePoint(
+                point.withBackground(workers, runningJobs(),
+                                     ResumePoint.Timer.inSession(background.timers()))
                      .redacted(SecretRedactor::redact, SecretRedactor::redactCommandLine));
         OutputFormatter.printInfo("Saved where it stopped. " + CommandUsage.render("resume")
                                   + " carries it on.");
@@ -182,7 +202,7 @@ public final class ResumeScope implements AutoCloseable {
     /** @return whether no other outermost run started since this one, in the same session */
     private boolean stillCurrent() {
         return OPENED.get() == order
-               && Objects.equals(session, SessionManager.getInstance().getCurrentSessionId());
+               && Objects.equals(session, sessions.getCurrentSessionId());
     }
 
     /** @return the point a run inside this one reported, if one did */
@@ -233,9 +253,9 @@ public final class ResumeScope implements AutoCloseable {
                                          lines.size()));
     }
 
-    private static List<ResumePoint.Job> runningJobs() {
+    private List<ResumePoint.Job> runningJobs() {
         List<ResumePoint.Job> jobs = new ArrayList<>();
-        for (BackgroundJob job : JobRegistry.running()) {
+        for (BackgroundJob job : background.jobs().running()) {
             jobs.add(new ResumePoint.Job(job.id(), job.command(), job.description()));
         }
         return jobs;

@@ -1,8 +1,11 @@
 package com.eonmux.cadetcoder.resume;
 
+import com.eonmux.cadetcoder.jobs.BackgroundWork;
 import com.eonmux.cadetcoder.session.ResumePoint;
-import com.eonmux.cadetcoder.session.SessionManager;
+import com.eonmux.cadetcoder.session.SessionStore;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestClock;
+import com.eonmux.cadetcoder.testing.TestServices;
 
 import org.junit.After;
 import org.junit.Before;
@@ -22,55 +25,59 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class AlateSaveDoesNotReplaceWhatCameAfterItTest {
 
     private TestOutputCapture output;
+    private SessionStore      sessions;
+    private BackgroundWork    background;
 
     @Before
     public void setUp() {
-        SessionManager.getInstance().clearResumePoint();
-        output = new TestOutputCapture();
+        TestServices services = TestServices.create();
+        sessions   = services.session();
+        background = services.background();
+        output     = new TestOutputCapture();
         output.startCapture();
     }
 
     @After
     public void tearDown() {
         output.stopCapture();
-        SessionManager.getInstance().clearResumePoint();
     }
 
     private static ResumePoint aChat(String request) {
-        return ResumePoint.chat(List.of(request), new ResumePoint.Chat(request, List.of(), 0));
+        return ResumePoint.chat(List.of(request), new ResumePoint.Chat(request, List.of(), 0),
+                                TestClock.standing());
     }
 
     @Test
     public void aRunThatSavesAfterANewerRunStartedSavesNothing() {
-        ResumeScope older = ResumeScope.open();
+        ResumeScope older = ResumeScope.open(sessions, background);
         older.close();
-        try (ResumeScope newer = ResumeScope.open()) {
+        try (ResumeScope newer = ResumeScope.open(sessions, background)) {
             newer.stopped(aChat("the newer run"));
         }
 
         older.stopped(aChat("the older run"));
 
-        assertThat(SessionManager.getInstance().getResumePoint())
+        assertThat(sessions.getResumePoint())
                 .map(point -> point.chat().request())
                 .contains("the newer run");
     }
 
     @Test
     public void aRunThatSavesAfterTheSessionChangedSavesNothing() {
-        try (ResumeScope scope = ResumeScope.open()) {
-            SessionManager.getInstance().startNewSession();
+        try (ResumeScope scope = ResumeScope.open(sessions, background)) {
+            sessions.startNewSession();
             scope.stopped(aChat("a run of the earlier session"));
         }
 
-        assertThat(SessionManager.getInstance().getResumePoint()).isEmpty();
+        assertThat(sessions.getResumePoint()).isEmpty();
     }
 
     @Test
     public void aRunThatSavesInTimeSavesItsPoint() {
-        try (ResumeScope scope = ResumeScope.open()) {
+        try (ResumeScope scope = ResumeScope.open(sessions, background)) {
             scope.stopped(aChat("the run"));
         }
 
-        assertThat(SessionManager.getInstance().getResumePoint()).isPresent();
+        assertThat(sessions.getResumePoint()).isPresent();
     }
 }

@@ -6,12 +6,12 @@ package com.eonmux.cadetcoder.ai;
  */
 public interface AIClientFactory {
     /**
-     * Creates a new LocalAIClient instance.
+     * Creates a client for the local model server.
      */
-    LocalAIClient createLocalAIClient();
+    AIClient createLocalAIClient();
 
     /**
-     * Creates a new APIClient instance.
+     * Creates a client for the configured API endpoint.
      */
-    APIClient createAPIClient();
+    AIClient createAPIClient();
 }

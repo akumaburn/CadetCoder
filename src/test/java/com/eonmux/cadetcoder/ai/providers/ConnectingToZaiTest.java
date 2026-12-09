@@ -1,8 +1,11 @@
 package com.eonmux.cadetcoder.ai.providers;
 
 import com.eonmux.cadetcoder.ai.catalog.ModelsDevProvider;
+import com.eonmux.cadetcoder.net.AuthScheme;
 import com.eonmux.cadetcoder.net.OpenAICompatibleBackend;
+import com.eonmux.cadetcoder.net.ZaiPlatform;
 import com.eonmux.cadetcoder.security.SecretRedactor;
+import com.eonmux.cadetcoder.testing.TestClock;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -30,7 +33,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class ConnectingToZaiTest {
 
-    private final ProviderRegistry registry = ProviderRegistry.getInstance();
+    private final ProviderRegistry registry = new ProviderRegistry();
 
     /** The models.dev snapshot bundled in the jar: what the tool falls back to with no network. */
     private static Map<String, ModelsDevProvider> catalog;
@@ -87,7 +90,7 @@ public class ConnectingToZaiTest {
     @Test
     public void theySpeakChatCompletionsWithABearerKey() {
         for (String id : new String[]{"zai", "zai-coding-plan", "zhipuai", "zhipuai-coding-plan"}) {
-            ProviderConnector connector = registry.get(id);
+            ProviderConnector connector = registry.get(id).onClock(TestClock.standing());
             assertThat(connector.getProtocol()).as(id).isEqualTo(ConnectorProtocol.OPENAI_CHAT);
             assertThat(connector.getAuthScheme()).as(id).isEqualTo(AuthScheme.BEARER);
             assertThat(connector.createBackend("glm-5.1", "key", Map.of()))
@@ -116,7 +119,7 @@ public class ConnectingToZaiTest {
 
     @Test
     public void aBackendIsUsableOnceAKeyIsSuppliedAndNotBefore() {
-        ProviderConnector connector = registry.get("zai-coding-plan");
+        ProviderConnector connector = registry.get("zai-coding-plan").onClock(TestClock.standing());
         assertThat(connector.createBackend("glm-5.1", "", Map.of()).isAvailable()).isFalse();
         assertThat(connector.createBackend("glm-5.1", "key", Map.of()).isAvailable()).isTrue();
     }

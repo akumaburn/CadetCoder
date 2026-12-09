@@ -1,18 +1,35 @@
 package com.eonmux.cadetcoder.git;
 
-import com.eonmux.cadetcoder.testing.Await;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.GitConfig;
+import com.eonmux.cadetcoder.config.SecurityConfig;
+import com.eonmux.cadetcoder.security.PermissionModes;
+import com.eonmux.cadetcoder.security.ReadOnlyGuard;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.Await;
+import com.eonmux.cadetcoder.testing.TestClock;
+import com.eonmux.cadetcoder.ui.ConsoleNotices;
 import org.junit.*;
+import org.junit.rules.TemporaryFolder;
 import org.mockito.*;
 
+import java.io.IOException;
 import java.nio.file.*;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Collections;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
 
 public class AutoCommitSchedulerTest {
+
+    @Rule
+    public TemporaryFolder folder = new TemporaryFolder();
+
+    /** Where a file is written before it is moved into the watched project in one step. */
+    @Rule
+    public TemporaryFolder outside = new TemporaryFolder();
 
     @Mock
     private GitIntegration mockGitIntegration;
@@ -27,16 +44,11 @@ public class AutoCommitSchedulerTest {
     private WatchEvent<Path> mockWatchEvent;
 
     @Mock
-    private ConfigManager mockConfigManager;
+    private GitConfig mockGitConfig;
 
-    @Mock
-    private Configuration mockConfiguration;
-
-    @Mock
-    private Configuration.GitConfig mockGitConfig;
-
-    @Mock
-    private Configuration.SecurityConfig mockSecurityConfig;
+    private final SecurityConfig    security = new SecurityConfig();
+    private final ManualDelayedWork later    =
+            new ManualDelayedWork(TestClock.at(Instant.parse("2026-03-01T09:00:00Z")));
 
     private AutoCommitScheduler scheduler;
     private TestOutputCapture   outputCapture;
@@ -46,8 +58,39 @@ public class AutoCommitSchedulerTest {
     public void setUp() throws Exception {
         mocks         = MockitoAnnotations.openMocks(this);
         outputCapture = new TestOutputCapture();
-        scheduler     = new AutoCommitScheduler(mockGitIntegration);
-        lenient().when(mockConfiguration.getSecurity()).thenReturn(mockSecurityConfig);
+        scheduler     = new AutoCommitScheduler(mockGitIntegration, mockGitConfig,
+                                                new ReadOnlyGuard(new PermissionModes(security),
+                                                                  new ConsoleNotices()),
+                                                later);
+    }
+
+    /** Every commit message the scheduler committed under, oldest first. */
+    private List<String> committed() throws Exception {
+        ArgumentCaptor<String> messages = ArgumentCaptor.forClass(String.class);
+        verify(mockGitIntegration, atLeast(0)).commitEverything(messages.capture());
+        return messages.getAllValues();
+    }
+
+    /**
+     * Puts a file into the watched project as one change. Writing it in place is two changes (made,
+     * then written), and the second replaces the commit the first scheduled at a moment the test
+     * cannot see; a finished file moved in by one rename is reported once.
+     */
+    private void arriveAsOneChange(Path target, String content) throws IOException {
+        Path written = Files.writeString(outside.getRoot().toPath().resolve(target.getFileName()), content);
+        Files.move(written, target, StandardCopyOption.ATOMIC_MOVE);
+    }
+
+    /** Commits under a message that names the moment of the commit. */
+    private void messagesNamingTheMoment() {
+        when(mockGitConfig.getCommitMessageTemplate()).thenReturn("Auto-commit: {date} {time}");
+    }
+
+    /** The watch reporting {@code count} changes to one file at once. */
+    private WatchKey reporting(int count, WatchEvent.Kind<?> kind) {
+        doReturn(kind).when(mockWatchEvent).kind();
+        doReturn(Collections.nCopies(count, mockWatchEvent)).when(mockWatchKey).pollEvents();
+        return mockWatchKey;
     }
 
     @After
@@ -63,103 +106,99 @@ public class AutoCommitSchedulerTest {
 
     @Test
     public void testStart_RefusedInReadOnlyMode() throws Exception {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfiguration);
-            when(mockConfiguration.getGit()).thenReturn(mockGitConfig);
-            when(mockSecurityConfig.isReadOnlyMode()).thenReturn(true);
-            when(mockGitConfig.isAutoCommitEnabled()).thenReturn(true);
+        security.setReadOnlyMode(true);
+        when(mockGitConfig.isAutoCommitEnabled()).thenReturn(true);
 
-            scheduler.start();
+        scheduler.start();
 
-            assertThat(outputCapture.getAllOutput()).doesNotContain("Auto-commit scheduler started");
-            assertThat(outputCapture.getAllOutput()).contains("read-only");
-            verify(mockGitIntegration, never()).commit(anyString());
-        }
+        assertThat(outputCapture.getAllOutput()).doesNotContain("Auto-commit scheduler started");
+        assertThat(outputCapture.getAllOutput()).contains("read-only");
+        verify(mockGitIntegration, never()).commit(anyString());
     }
 
     @Test
     public void testStart_WithInterval() throws Exception {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfiguration);
-            when(mockConfiguration.getGit()).thenReturn(mockGitConfig);
-            when(mockGitConfig.isAutoCommitEnabled()).thenReturn(true);
-            when(mockGitConfig.getCommitTrigger()).thenReturn("oninterval");
-            when(mockGitConfig.getCommitMessageTemplate()).thenReturn("Auto-commit: {date}");
-            when(mockGitConfig.getAutoCommitIntervalMinutes()).thenReturn(60);
+        when(mockGitConfig.isAutoCommitEnabled()).thenReturn(true);
+        when(mockGitConfig.getCommitTrigger()).thenReturn("oninterval");
+        when(mockGitConfig.getCommitMessageTemplate()).thenReturn("Auto-commit: {date}");
+        when(mockGitConfig.getAutoCommitIntervalMinutes()).thenReturn(60);
 
-            scheduler.start();
+        scheduler.start();
 
-            assertThat(outputCapture.getOutput()).contains("Auto-commit scheduler started with interval");
-        }
+        assertThat(outputCapture.getOutput()).contains("Auto-commit scheduler started with interval");
     }
 
     @Test
     public void testStart_WithOnChange() throws Exception {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfiguration);
-            when(mockConfiguration.getGit()).thenReturn(mockGitConfig);
-            when(mockGitConfig.isAutoCommitEnabled()).thenReturn(true);
-            when(mockGitConfig.getCommitTrigger()).thenReturn("onchange");
-            when(mockGitConfig.getCommitMessageTemplate()).thenReturn("Auto-commit: {date}");
+        when(mockGitConfig.isAutoCommitEnabled()).thenReturn(true);
+        when(mockGitConfig.getCommitTrigger()).thenReturn("onchange");
+        when(mockGitConfig.getCommitMessageTemplate()).thenReturn("Auto-commit: {date}");
 
-            scheduler.start();
+        scheduler.start();
 
-            assertThat(outputCapture.getOutput()).contains("Auto-commit scheduler started with 'onChange' trigger");
-        }
+        assertThat(outputCapture.getOutput()).contains("Auto-commit scheduler started with 'onChange' trigger");
     }
 
     @Test
     public void testStart_Disabled() throws Exception {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfiguration);
-            when(mockConfiguration.getGit()).thenReturn(mockGitConfig);
-            when(mockGitConfig.isAutoCommitEnabled()).thenReturn(false);
+        when(mockGitConfig.isAutoCommitEnabled()).thenReturn(false);
 
-            scheduler.start();
+        scheduler.start();
 
-            // Should not start anything
-            assertThat(outputCapture.getOutput()).doesNotContain("Auto-commit scheduler started");
-        }
+        // Should not start anything
+        assertThat(outputCapture.getOutput()).doesNotContain("Auto-commit scheduler started");
     }
 
     @Test
-    public void testStop() throws Exception {
+    public void stoppingCallsOffTheCommitsStillToComeAndSaysSo() throws Exception {
+        when(mockGitConfig.isAutoCommitEnabled()).thenReturn(true);
+        when(mockGitConfig.getCommitTrigger()).thenReturn("oninterval");
+        when(mockGitConfig.getCommitMessageTemplate()).thenReturn("Auto-commit: {date}");
+        when(mockGitConfig.getAutoCommitIntervalMinutes()).thenReturn(60);
         scheduler.start();
-        Thread.sleep(100); // Let it start
 
         scheduler.stop();
+        later.elapse(Duration.ofHours(3));
 
         assertThat(outputCapture.getOutput()).contains("Auto-commit scheduler stopped.");
-
-        // Give thread time to stop
-        Thread.sleep(200);
-        assertThat(Thread.getAllStackTraces().keySet().stream()
-                         .noneMatch(t -> t.getName().equals("AutoCommitSchedulerThread"))).isTrue();
+        assertThat(later.stopped()).isTrue();
+        assertThat(committed()).as("nothing is committed once the scheduler has stopped").isEmpty();
     }
 
     @Test
-    public void testIntervalCommit() throws Exception {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfiguration);
-            when(mockConfiguration.getGit()).thenReturn(mockGitConfig);
-            when(mockGitConfig.isAutoCommitEnabled()).thenReturn(true);
-            when(mockGitConfig.getCommitTrigger()).thenReturn("oninterval");
-            when(mockGitConfig.getCommitMessageTemplate()).thenReturn("Auto-commit: {date}");
-            when(mockGitConfig.getAutoCommitIntervalMinutes()).thenReturn(60);
+    public void aCommitIsMadeEachTimeTheIntervalPasses() throws Exception {
+        when(mockGitConfig.isAutoCommitEnabled()).thenReturn(true);
+        when(mockGitConfig.getCommitTrigger()).thenReturn("oninterval");
+        when(mockGitConfig.getCommitMessageTemplate()).thenReturn("Auto-commit: {date} {time}");
+        when(mockGitConfig.getAutoCommitIntervalMinutes()).thenReturn(60);
 
-            scheduler.start();
+        scheduler.start();
+        later.elapse(Duration.ofMinutes(59));
+        assertThat(committed()).as("nothing before the first interval is up").isEmpty();
 
-            // Verify scheduler was started
-            assertThat(outputCapture.getOutput()).contains("Auto-commit scheduler started with interval: 60 minutes.");
+        later.elapse(Duration.ofMinutes(61));
 
-            // We can't verify immediate execution since it has a 60-minute delay
-            // The scheduler should have been started successfully
-        }
+        assertThat(outputCapture.getOutput())
+                .contains("Auto-commit scheduler started with interval: 60 minutes.");
+        assertThat(committed()).containsExactly("Auto-commit: 2026-03-01 10:00:00",
+                                                "Auto-commit: 2026-03-01 11:00:00");
+    }
+
+    /** A commit that fails is reported, and the next interval tries again rather than giving up. */
+    @Test
+    public void aFailedCommitIsReportedAndTheNextIntervalStillCommits() throws Exception {
+        when(mockGitConfig.isAutoCommitEnabled()).thenReturn(true);
+        when(mockGitConfig.getCommitTrigger()).thenReturn("oninterval");
+        when(mockGitConfig.getCommitMessageTemplate()).thenReturn("Auto-commit: {time}");
+        when(mockGitConfig.getAutoCommitIntervalMinutes()).thenReturn(10);
+        doThrow(new IllegalStateException("the index is locked")).doReturn(true)
+                .when(mockGitIntegration).commitEverything(anyString());
+
+        scheduler.start();
+        later.elapse(Duration.ofMinutes(20));
+
+        assertThat(outputCapture.getStderr()).contains("Auto-commit failed: the index is locked");
+        assertThat(committed()).containsExactly("Auto-commit: 09:10:00", "Auto-commit: 09:20:00");
     }
 
     /**
@@ -168,20 +207,15 @@ public class AutoCommitSchedulerTest {
      */
     @Test
     public void testIntervalComesFromConfiguration() throws Exception {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfiguration);
-            when(mockConfiguration.getGit()).thenReturn(mockGitConfig);
-            when(mockGitConfig.isAutoCommitEnabled()).thenReturn(true);
-            when(mockGitConfig.getCommitTrigger()).thenReturn("oninterval");
-            when(mockGitConfig.getCommitMessageTemplate()).thenReturn("Auto-commit: {date}");
-            when(mockGitConfig.getAutoCommitIntervalMinutes()).thenReturn(10);
+        when(mockGitConfig.isAutoCommitEnabled()).thenReturn(true);
+        when(mockGitConfig.getCommitTrigger()).thenReturn("oninterval");
+        when(mockGitConfig.getCommitMessageTemplate()).thenReturn("Auto-commit: {date}");
+        when(mockGitConfig.getAutoCommitIntervalMinutes()).thenReturn(10);
 
-            scheduler.start();
+        scheduler.start();
 
-            assertThat(outputCapture.getOutput())
-                    .contains("Auto-commit scheduler started with interval: 10 minutes.");
-        }
+        assertThat(outputCapture.getOutput())
+                .contains("Auto-commit scheduler started with interval: 10 minutes.");
     }
 
     /**
@@ -190,97 +224,84 @@ public class AutoCommitSchedulerTest {
      */
     @Test
     public void testAnIntervalBelowOneMinuteIsRefusedWithAReason() throws Exception {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfiguration);
-            when(mockConfiguration.getGit()).thenReturn(mockGitConfig);
-            when(mockGitConfig.isAutoCommitEnabled()).thenReturn(true);
-            when(mockGitConfig.getCommitTrigger()).thenReturn("oninterval");
-            when(mockGitConfig.getAutoCommitIntervalMinutes()).thenReturn(0);
+        when(mockGitConfig.isAutoCommitEnabled()).thenReturn(true);
+        when(mockGitConfig.getCommitTrigger()).thenReturn("oninterval");
+        when(mockGitConfig.getAutoCommitIntervalMinutes()).thenReturn(0);
 
-            scheduler.start();
+        scheduler.start();
 
-            assertThat(outputCapture.getAllOutput())
-                    .contains("git.autoCommitIntervalMinutes must be at least 1")
-                    .doesNotContain("Auto-commit scheduler started");
-        }
+        assertThat(outputCapture.getAllOutput())
+                .contains("git.autoCommitIntervalMinutes must be at least 1")
+                .doesNotContain("Auto-commit scheduler started");
     }
 
     @Test
     public void testStart_UnknownTrigger() throws Exception {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfiguration);
-            when(mockConfiguration.getGit()).thenReturn(mockGitConfig);
-            when(mockGitConfig.isAutoCommitEnabled()).thenReturn(true);
-            when(mockGitConfig.getCommitTrigger()).thenReturn("unknown");
+        when(mockGitConfig.isAutoCommitEnabled()).thenReturn(true);
+        when(mockGitConfig.getCommitTrigger()).thenReturn("unknown");
 
-            scheduler.start();
+        scheduler.start();
 
-            assertThat(outputCapture.getStderr())
-                    .contains("Unknown git.commitTrigger value: unknown")
-                    .contains("Expected");
-        }
+        assertThat(outputCapture.getStderr())
+                .contains("Unknown git.commitTrigger value: unknown")
+                .contains("Expected");
     }
 
     @Test
     public void testStart_MissingTriggerIsReportedRatherThanThrown() throws Exception {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfiguration);
-            when(mockConfiguration.getGit()).thenReturn(mockGitConfig);
-            when(mockGitConfig.isAutoCommitEnabled()).thenReturn(true);
-            when(mockGitConfig.getCommitTrigger()).thenReturn(null);
+        when(mockGitConfig.isAutoCommitEnabled()).thenReturn(true);
+        when(mockGitConfig.getCommitTrigger()).thenReturn(null);
 
-            scheduler.start();
+        scheduler.start();
 
-            assertThat(outputCapture.getStderr()).contains("Unknown git.commitTrigger value");
-        }
+        assertThat(outputCapture.getStderr()).contains("Unknown git.commitTrigger value");
     }
 
     @Test
-    public void testDebouncer() throws Exception {
-        // A Debouncer of its own, with a short delay. The behaviour under test is that rapid calls
-        // collapse into one; the production delay of 5000ms is not part of that claim, and waiting
-        // it out cost this test five seconds on every run to learn nothing extra.
-        java.lang.reflect.Field debouncerField = AutoCommitScheduler.class.getDeclaredField("debouncer");
-        debouncerField.setAccessible(true);
-        Class<?> debouncerClass = debouncerField.getType();
+    public void aBurstOfChangesIsCommittedOnceWhenItHasBeenQuietForFiveSeconds() throws Exception {
+        messagesNamingTheMoment();
 
-        java.lang.reflect.Constructor<?> ctor = debouncerClass.getDeclaredConstructor(long.class);
-        ctor.setAccessible(true);
-        Object debouncer = ctor.newInstance(60L);
+        scheduler.commitAfterProjectChanges(reporting(3, StandardWatchEventKinds.ENTRY_MODIFY));
+        later.elapse(Duration.ofSeconds(4));
+        assertThat(committed()).as("the burst has not been quiet long enough").isEmpty();
 
-        java.lang.reflect.Method debounceMethod = debouncerClass.getDeclaredMethod("debounce", Runnable.class);
-        debounceMethod.setAccessible(true);
-        java.lang.reflect.Method shutdown = debouncerClass.getDeclaredMethod("shutdown");
-        shutdown.setAccessible(true);
+        later.elapse(Duration.ofSeconds(1));
 
-        java.util.concurrent.atomic.AtomicInteger executions = new java.util.concurrent.atomic.AtomicInteger();
-        Runnable task = executions::incrementAndGet;
+        assertThat(committed()).containsExactly("Auto-commit: 2026-03-01 09:00:05");
+    }
 
-        try {
-            // Three calls inside one debounce window.
-            debounceMethod.invoke(debouncer, task);
-            debounceMethod.invoke(debouncer, task);
-            debounceMethod.invoke(debouncer, task);
+    @Test
+    public void aChangeDuringTheQuietSpellStartsItAgain() throws Exception {
+        messagesNamingTheMoment();
 
-            Await.until("the debounced task to run", () -> executions.get() >= 1);
-            // ... and only the last one survives.
-            Await.staysFalse("a second execution", () -> executions.get() > 1);
-        } finally {
-            shutdown.invoke(debouncer);
-        }
+        scheduler.commitAfterProjectChanges(reporting(1, StandardWatchEventKinds.ENTRY_CREATE));
+        later.elapse(Duration.ofSeconds(4));
+        scheduler.commitAfterProjectChanges(reporting(1, StandardWatchEventKinds.ENTRY_DELETE));
+        later.elapse(Duration.ofSeconds(4));
+        assertThat(committed()).as("five quiet seconds have not passed since the last change")
+                               .isEmpty();
+
+        later.elapse(Duration.ofSeconds(1));
+
+        assertThat(committed()).containsExactly("Auto-commit: 2026-03-01 09:00:09");
+        assertThat(later.waiting()).as("the commit the first change asked for was called off")
+                                   .isZero();
+    }
+
+    @Test
+    public void anOverflowIsNotAChangeToCommit() throws Exception {
+        messagesNamingTheMoment();
+
+        scheduler.commitAfterProjectChanges(reporting(1, StandardWatchEventKinds.OVERFLOW));
+        later.elapse(Duration.ofMinutes(1));
+
+        assertThat(committed()).isEmpty();
     }
 
     @Test
     public void testStartWatchService() throws Exception {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class);
-             MockedStatic<FileSystems> fsMock = mockStatic(FileSystems.class)) {
+        try (MockedStatic<FileSystems> fsMock = mockStatic(FileSystems.class)) {
 
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfiguration);
-            when(mockConfiguration.getGit()).thenReturn(mockGitConfig);
             when(mockGitConfig.isAutoCommitEnabled()).thenReturn(true);
             when(mockGitConfig.getCommitTrigger()).thenReturn("onchange");
             when(mockGitConfig.getCommitMessageTemplate()).thenReturn("Auto-commit: {date}");
@@ -306,57 +327,36 @@ public class AutoCommitSchedulerTest {
         }
     }
 
+    /**
+     * A commit writes under {@code .git}, and the run writes under {@code .cadet}; were either
+     * watched, each auto-commit would be the change that schedules the next one.
+     */
     @Test
-    public void testRegisterAll() throws Exception {
-        // Test the registerAll method through reflection
-        java.lang.reflect.Method registerMethod =
-                AutoCommitScheduler.class.getDeclaredMethod("registerAll", Path.class);
-        registerMethod.setAccessible(true);
+    public void testOnChange_WatchesTheProjectButNotGitOrCadet() throws Exception {
+        Path project = folder.getRoot().toPath();
+        Path sources = Files.createDirectories(project.resolve("src"));
+        Path objects = Files.createDirectories(project.resolve(".git").resolve("objects"));
+        Path runs    = Files.createDirectories(project.resolve(".cadet").resolve("runs"));
+        String wasWorkingDir = System.getProperty("user.dir");
+        System.setProperty("user.dir", project.toString());
+        try {
+            when(mockGitConfig.isAutoCommitEnabled()).thenReturn(true);
+            when(mockGitConfig.getCommitTrigger()).thenReturn("onchange");
+            when(mockGitConfig.getCommitMessageTemplate()).thenReturn("Auto-commit: {date}");
+            scheduler.start();
 
-        try (MockedStatic<Files> filesMock = mockStatic(Files.class)) {
+            Files.writeString(objects.resolve("ab12"), "an object a commit wrote");
+            Files.writeString(runs.resolve("ledger.jsonl"), "{}");
+            Await.staysFalse("a commit scheduled for bookkeeping", () -> later.waiting() > 0);
 
-            Path testPath     = mock(Path.class);
-            Path testFileName = mock(Path.class);
-            when(testPath.getFileName()).thenReturn(testFileName);
-            when(testFileName.toString()).thenReturn("test");
+            arriveAsOneChange(sources.resolve("Main.java"), "class Main {}");
+            Await.until("a commit scheduled for the project's own change",
+                        () -> later.waiting() == 1, 30_000);
+            later.elapse(Duration.ofSeconds(5));
 
-            Path gitPath     = mock(Path.class);
-            Path gitFileName = mock(Path.class);
-            when(gitPath.getFileName()).thenReturn(gitFileName);
-            when(gitFileName.toString()).thenReturn(".git");
-
-            Path cadetPath     = mock(Path.class);
-            Path cadetFileName = mock(Path.class);
-            when(cadetPath.getFileName()).thenReturn(cadetFileName);
-            when(cadetFileName.toString()).thenReturn(".cadet");
-
-            // Mock Files.walkFileTree to control the traversal
-            filesMock.when(() -> Files.walkFileTree(eq(testPath), any(SimpleFileVisitor.class)))
-                     .thenAnswer(invocation -> {
-                         SimpleFileVisitor<Path> visitor = invocation.getArgument(1);
-                         // Visit a normal directory
-                         visitor.preVisitDirectory(testPath, null);
-                         // Visit .git directory (should be skipped)
-                         visitor.preVisitDirectory(gitPath, null);
-                         // Visit .cadet directory (should be skipped)
-                         visitor.preVisitDirectory(cadetPath, null);
-                         return testPath;
-                     });
-
-            // Create scheduler and call registerAll
-            java.lang.reflect.Field watchServiceField = AutoCommitScheduler.class.getDeclaredField("watchService");
-            watchServiceField.setAccessible(true);
-            watchServiceField.set(scheduler, mockWatchService);
-
-            registerMethod.invoke(scheduler, testPath);
-
-            // Verify only the test path was registered, not .git or .cadet
-            verify(testPath, times(1)).register(eq(mockWatchService),
-                    eq(StandardWatchEventKinds.ENTRY_CREATE),
-                    eq(StandardWatchEventKinds.ENTRY_DELETE),
-                    eq(StandardWatchEventKinds.ENTRY_MODIFY));
-            verify(gitPath, never()).register(any(), any());
-            verify(cadetPath, never()).register(any(), any());
+            assertThat(committed()).containsExactly("Auto-commit: 2026-03-01");
+        } finally {
+            System.setProperty("user.dir", wasWorkingDir);
         }
     }
 }

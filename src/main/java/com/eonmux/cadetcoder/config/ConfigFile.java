@@ -20,15 +20,17 @@ import java.util.List;
  *
  * <p>Jackson refuses, by default, a file containing any property it cannot map, and a refusal here
  * costs the user everything: the caller's only answer to a file it could not read is to carry on
- * from the shipped defaults, so one unfamiliar key withdrew the model, the provider, the API keys
- * and every security setting at the same moment. The key does not have to be a mistake. A file
+ * from the shipped defaults, so one unfamiliar key would withdraw the model, the provider, the API
+ * keys and every security setting at the same moment. The key does not have to be a mistake. A file
  * written by a newer build has keys this one has never heard of, and a setting removed between
- * builds leaves one behind, so moving between versions was enough to lose the lot.</p>
+ * builds leaves one behind, so moving between versions would be enough to lose the lot.</p>
  *
  * <p>What is understood is therefore kept and the rest is reported by name. Passing over a key in
  * silence would be the other half of the same problem: a setting the user believes is in effect and
  * that nothing in the tool is reading. A file that is not JSON at all still fails -- there is
  * nothing in it to keep.</p>
+ *
+ * <p>Stateless, and safe to use from any thread.</p>
  */
 public final class ConfigFile {
 
@@ -45,19 +47,56 @@ public final class ConfigFile {
         public Loaded {
             unrecognized = List.copyOf(unrecognized);
         }
+
+        /**
+         * What to tell the user about the keys that were passed over, so that a setting nothing
+         * acts on is not left believed in.
+         *
+         * <p>Warnings rather than errors: the file was read, and the settings around the keys are in
+         * effect. They are worth a line because the usual cause is a spelling mistake in a file the
+         * user edits by hand. A key this build used to have is told apart from one it never had,
+         * with what became of it.</p>
+         *
+         * @param path the file that was read, as the messages name it
+         * @return one line per retired key, then one naming every unknown key; empty when every key
+         *         was understood
+         */
+        public List<String> warnings(Path path) {
+            List<String> warnings = new ArrayList<>();
+            List<String> unknown  = new ArrayList<>();
+            for (String key : unrecognized) {
+                String became = RetiredSettings.whatBecameOf(key);
+                if (became == null) {
+                    unknown.add(key);
+                } else {
+                    warnings.add(path + " still has " + key + ", which is no longer a setting: "
+                                 + became + ". The line is ignored and can be deleted.");
+                }
+            }
+            if (!unknown.isEmpty()) {
+                warnings.add(path + " contains " + unknown.size()
+                             + (unknown.size() == 1 ? " setting this build does not know: "
+                                                    : " settings this build does not know: ")
+                             + String.join(", ", unknown)
+                             + ". They are ignored; everything else in the file is in effect.");
+            }
+            return List.copyOf(warnings);
+        }
     }
 
     /**
      * Reads a configuration file.
      *
      * @param path the file to read
-     * @return what it says, and what in it was not understood
+     * @param home where global files live when the file names no base directory
+     * @return what it says, over the shipped defaults, and what in it was not understood
      * @throws IOException if the file cannot be read or is not JSON describing a configuration
      */
-    public static Loaded read(Path path) throws IOException {
+    public static Loaded read(Path path, CadetHome home) throws IOException {
         List<String>  unrecognized = new ArrayList<>();
         Configuration config       = readingMapper(unrecognized)
-                .readValue(path.toFile(), Configuration.class);
+                .readerForUpdating(new Configuration(home))
+                .readValue(path.toFile());
         return new Loaded(config, unrecognized);
     }
 

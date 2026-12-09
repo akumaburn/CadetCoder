@@ -1,9 +1,12 @@
 package com.eonmux.cadetcoder.logging;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.testing.Await;
+import com.eonmux.cadetcoder.testing.TestServices;
+import org.junit.Before;
 import org.junit.Test;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -37,10 +40,24 @@ public class SharedLogFileTest {
                      .count();
     }
 
+    @Before
+    public void logByTheRunsConfiguration() {
+        TestServices.create();
+        CadetLogger.reopenLogFile();
+    }
+
     private static Path configuredLogFile() {
-        Configuration config = ConfigManager.getInstance().getConfig();
+        Configuration config = LoggingConfiguration.current().orElseThrow();
         Path declared = Paths.get(config.getLogging().getLogFile());
         return declared.isAbsolute() ? declared : Paths.get(config.getBaseDir()).resolve(declared);
+    }
+
+    private static String readOrEmpty(Path file) {
+        try {
+            return Files.exists(file) ? Files.readString(file, StandardCharsets.UTF_8) : "";
+        } catch (IOException e) {
+            return "";
+        }
     }
 
     @Test
@@ -56,40 +73,32 @@ public class SharedLogFileTest {
     }
 
     @Test
-    public void aLineFromEachLoggerStillReachesTheFile() throws Exception {
+    public void aLineFromEachLoggerStillReachesTheFile() {
         String marker = "shared-log-marker-" + UUID.randomUUID();
         CadetLogger.getLogger("SharedLogFileTest.alpha").infoToFile(marker + "-alpha");
         CadetLogger.getLogger("SharedLogFileTest.beta").infoToFile(marker + "-beta");
 
         Path logFile = configuredLogFile();
-        String contents = "";
-        for (int attempt = 0; attempt < 100 && !contents.contains(marker + "-beta"); attempt++) {
-            Thread.sleep(20);
-            contents = Files.exists(logFile) ? Files.readString(logFile, StandardCharsets.UTF_8) : "";
-        }
+        Await.until("the second line to reach " + logFile,
+                    () -> readOrEmpty(logFile).contains(marker + "-beta"));
 
-        assertThat(contents)
+        assertThat(readOrEmpty(logFile))
                 .as("sharing a writer must not cost anyone their log lines")
                 .contains(marker + "-alpha")
                 .contains(marker + "-beta");
     }
 
     @Test
-    public void theLoggerNameStillIdentifiesWhoWroteTheLine() throws Exception {
+    public void theLoggerNameStillIdentifiesWhoWroteTheLine() {
         String marker = "shared-log-attribution-" + UUID.randomUUID();
         CadetLogger.getLogger("SharedLogFileTest.attributed").infoToFile(marker);
 
         Path logFile = configuredLogFile();
-        String line = "";
-        for (int attempt = 0; attempt < 100 && !line.contains(marker); attempt++) {
-            Thread.sleep(20);
-            if (Files.exists(logFile)) {
-                line = Files.readAllLines(logFile, StandardCharsets.UTF_8).stream()
-                            .filter(text -> text.contains(marker))
-                            .findFirst()
-                            .orElse("");
-            }
-        }
+        Await.until("the line to reach " + logFile, () -> readOrEmpty(logFile).contains(marker));
+        String line = readOrEmpty(logFile).lines()
+                                          .filter(text -> text.contains(marker))
+                                          .findFirst()
+                                          .orElse("");
 
         assertThat(line)
                 .as("one shared sink must not turn every line into an anonymous one")

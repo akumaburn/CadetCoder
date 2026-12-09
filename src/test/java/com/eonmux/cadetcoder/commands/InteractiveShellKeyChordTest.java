@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.commands;
 
 import com.eonmux.cadetcoder.commands.ShellKeys.CtrlCAction;
+import com.eonmux.cadetcoder.commands.ShellKeys.State;
 import dev.tamboui.tui.event.KeyEvent;
 import dev.tamboui.tui.event.KeyModifiers;
 import org.junit.Test;
@@ -31,7 +32,8 @@ public class InteractiveShellKeyChordTest {
     public void ctrlShiftC_alwaysCopies_neverQuits() {
         for (boolean processing : new boolean[] {false, true}) {
             for (boolean hasSel : new boolean[] {false, true}) {
-                assertThat(ShellKeys.classifyCtrlC(ctrlShiftC(), processing, hasSel, false))
+                State state = new State(processing, false, hasSel, false);
+                assertThat(ShellKeys.classifyCtrlC(ctrlShiftC(), state))
                         .as("Ctrl+Shift+C processing=%s hasSelection=%s", processing, hasSel)
                         .isEqualTo(CtrlCAction.COPY_SELECTION);
             }
@@ -45,7 +47,7 @@ public class InteractiveShellKeyChordTest {
     public void ctrlC_withSelection_idle_copies_doesNotQuit() {
         // This is the real-world Ctrl+Shift+C path on terminals that drop the Shift bit: text is
         // selected, no command running -> copy, NOT quit.
-        assertThat(ShellKeys.classifyCtrlC(ctrlC(), false, true, false))
+        assertThat(ShellKeys.classifyCtrlC(ctrlC(), new State(false, false, true, false)))
                 .isEqualTo(CtrlCAction.COPY_SELECTION);
     }
 
@@ -53,18 +55,18 @@ public class InteractiveShellKeyChordTest {
     public void ctrlC_noSelection_idle_asksThenQuits() {
         // The first press asks; the second, with nothing in between, is the answer. It ended the
         // session on the first press, which is not what the chord means in any other shell.
-        assertThat(ShellKeys.classifyCtrlC(ctrlC(), false, false, false))
+        assertThat(ShellKeys.classifyCtrlC(ctrlC(), new State(false, false, false, false)))
                 .isEqualTo(CtrlCAction.CONFIRM_QUIT);
-        assertThat(ShellKeys.classifyCtrlC(ctrlC(), false, false, true))
+        assertThat(ShellKeys.classifyCtrlC(ctrlC(), new State(false, false, false, true)))
                 .isEqualTo(CtrlCAction.QUIT);
     }
 
     @Test
     public void ctrlC_whileProcessing_interrupts_evenWithSelection() {
         // A running command must still be interruptible by Ctrl+C even if a stale selection lingers.
-        assertThat(ShellKeys.classifyCtrlC(ctrlC(), true, true, false))
+        assertThat(ShellKeys.classifyCtrlC(ctrlC(), new State(true, false, true, false)))
                 .isEqualTo(CtrlCAction.INTERRUPT);
-        assertThat(ShellKeys.classifyCtrlC(ctrlC(), true, false, false))
+        assertThat(ShellKeys.classifyCtrlC(ctrlC(), new State(true, false, false, false)))
                 .isEqualTo(CtrlCAction.INTERRUPT);
     }
 
@@ -72,13 +74,15 @@ public class InteractiveShellKeyChordTest {
 
     @Test
     public void plainC_isNone() {
-        assertThat(ShellKeys.classifyCtrlC(KeyEvent.ofChar('c', KeyModifiers.NONE), false, true, false))
+        assertThat(ShellKeys.classifyCtrlC(KeyEvent.ofChar('c', KeyModifiers.NONE),
+                                           new State(false, false, true, false)))
                 .isEqualTo(CtrlCAction.NONE);
     }
 
     @Test
     public void shiftCWithoutCtrl_isNone() {
-        assertThat(ShellKeys.classifyCtrlC(KeyEvent.ofChar('C', SHIFT), false, true, false))
+        assertThat(ShellKeys.classifyCtrlC(KeyEvent.ofChar('C', SHIFT),
+                                           new State(false, false, true, false)))
                 .isEqualTo(CtrlCAction.NONE);
         assertThat(ShellKeys.isCopySelectionChord(KeyEvent.ofChar('C', SHIFT))).isFalse();
     }

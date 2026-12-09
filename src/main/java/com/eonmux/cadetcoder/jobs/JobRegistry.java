@@ -1,6 +1,8 @@
 package com.eonmux.cadetcoder.jobs;
 
 import com.eonmux.cadetcoder.timers.TimerScope;
+import com.eonmux.cadetcoder.util.ShutdownHooks;
+import com.eonmux.cadetcoder.util.Ticker;
 
 import java.io.File;
 import java.io.IOException;
@@ -10,20 +12,23 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
 /**
  * Every background job, and the one place they are started, found and stopped.
  *
- * <h2>Why the state is process-global</h2>
+ * <h2>Who owns it</h2>
  *
  * <p>A job is started by a command -- the model's, run through the registry like any other -- and
  * read by whichever loop is about to build the next prompt, by a later step asking what happened,
- * and by the status bar the person at the terminal is looking at. Those are not connected by any
- * object one of them could be handed: commands are discovered reflectively and constructed with no
- * arguments. {@code TimerRegistry} is global for exactly this reason and is kept honest the same
- * way -- every read and write goes through one monitor, and the lists handed out are copies.</p>
+ * and by the status bar the person at the terminal is looking at. The program builds one register
+ * for the process and hands it to each of them, so they all see the same jobs, and the one exit
+ * hook it installs stops every job the session started; nothing else creates one.</p>
+ *
+ * <p>Shared between threads, so it is kept honest the way {@code TimerRegistry} is: every read and
+ * write goes through one monitor, and the lists handed out are copies.</p>
  *
  * <h2>Why every job is visible but a notice is not</h2>
  *
@@ -41,6 +46,8 @@ import java.util.Set;
  * announcement would stop meaning "this has just happened". Taking is not spending: whoever builds a
  * prompt says afterwards whether it was sent, with {@link #delivered()} or
  * {@link #returnUndelivered()}.</p>
+ *
+ * <p>Thread-safe.</p>
  */
 public final class JobRegistry {
 
@@ -52,7 +59,10 @@ public final class JobRegistry {
      */
     public static final int MAX_RUNNING = 8;
 
-    private static final Object LOCK = new Object();
+    private final Object lock = new Object();
+
+    /** What says how long each job has run. */
+    private final Ticker ticker;
 
     /**
      * Job id to job, oldest first. Replaced wholesale rather than edited.
@@ -62,10 +72,15 @@ public final class JobRegistry {
      * arrive together came out in an order that changed from one run of the program to the
      * next.</p>
      */
-    private static Map<String, BackgroundJob> jobs = Map.of();
+    private Map<String, BackgroundJob> jobs = Map.of();
 
     /** Jobs whose ending has been announced already, so it is announced once. */
-    private static Set<String> announced = Set.of();
+    private Set<String> announced = Set.of();
+
+    /** @param ticker what says how long each job has run */
+    public JobRegistry(Ticker ticker) {
+        this.ticker = Objects.requireNonNull(ticker, "ticker");
+    }
 
     /**
      * One scope's jobs, taken for a prompt that has not been sent yet.
@@ -77,7 +92,7 @@ public final class JobRegistry {
      * scope's jobs, which are genuinely on their way. Both halves lose an ending, in opposite
      * directions.</p>
      */
-    private static Map<String, List<BackgroundJob>> inFlight = Map.of();
+    private Map<String, List<BackgroundJob>> inFlight = Map.of();
 
     /**
      * Who is owed each job's ending, by job id.
@@ -86,21 +101,15 @@ public final class JobRegistry {
      * ends while its build runs is no longer anybody, so what it started is handed to the session.
      * {@link BackgroundJob#owner()} stays what it always was -- who started it.</p>
      */
-    private static Map<String, String> owed = Map.of();
+    private Map<String, String> owed = Map.of();
 
     /** How many jobs are between the capacity check and being recorded. */
-    private static int starting;
+    private int starting;
 
-    private static int nextId = 1;
+    private int nextId = 1;
 
     /** Whether the hook that stops surviving jobs at exit has been installed. */
-    private static boolean hookInstalled;
-
-    /** Whether this is listening for scopes ending; see {@link #watchForScopesEnding()}. */
-    private static boolean watchingScopes;
-
-    private JobRegistry() {
-    }
+    private boolean hookInstalled;
 
     /**
      * Starts a command in the background.
@@ -112,11 +121,32 @@ public final class JobRegistry {
      * @throws IllegalStateException when {@link #MAX_RUNNING} are already going
      * @throws IOException           when the process cannot be started
      */
-    public static BackgroundJob start(String command, String description, File directory)
+    public BackgroundJob start(String command, String description, File directory)
             throws IOException {
         String owner = TimerScope.current();
-        String id;
-        synchronized (LOCK) {
+        String id    = claimSlot();
+        // Started outside the monitor: a fork and an exec are slow enough to be felt, and every
+        // other reader waits on this lock -- the status bar redraws through running(), and `job
+        // list` and `job wait` tick through it. The slot was claimed above, so the ceiling still
+        // holds while this runs.
+        BackgroundJob job = null;
+        try {
+            job = new BackgroundJob(id, new BackgroundJob.Launch(command, description, owner,
+                                                                 directory), ticker);
+            return job;
+        } finally {
+            releaseSlot(job, owner);
+        }
+    }
+
+    /**
+     * Reserves room for one more job and names it.
+     *
+     * @return the id the job is to be started under
+     * @throws IllegalStateException when {@link #MAX_RUNNING} are already going or starting
+     */
+    private String claimSlot() {
+        synchronized (lock) {
             sweep();
             if (running().size() + starting >= MAX_RUNNING) {
                 throw new IllegalStateException(
@@ -124,46 +154,44 @@ public final class JobRegistry {
                         + " many as one session may have; stop one before starting another");
             }
             installExitHook();
-            watchForScopesEnding();
-            id = "j" + nextId++;
             starting++;
+            return "j" + nextId++;
         }
-        // Started outside the monitor: a fork and an exec are slow enough to be felt, and every
-        // other reader waits on this lock -- the status bar redraws through running(), and `job
-        // list` and `job wait` tick through it. The slot was claimed above, so the ceiling still
-        // holds while this runs.
-        BackgroundJob job;
-        try {
-            job = new BackgroundJob(id, command, description, owner, directory);
-        } catch (IOException | RuntimeException notStarted) {
-            synchronized (LOCK) {
-                starting--;
-            }
-            throw notStarted;
-        }
-        synchronized (LOCK) {
+    }
+
+    /**
+     * Gives back the room {@link #claimSlot()} reserved, recording the job in the same locked step
+     * when it did start, so the ceiling never counts it twice or not at all.
+     *
+     * @param job   the job, or {@code null} when it could not be started
+     * @param owner whose work it is
+     */
+    private void releaseSlot(BackgroundJob job, String owner) {
+        synchronized (lock) {
             starting--;
+            if (job == null) {
+                return;
+            }
             Map<String, BackgroundJob> updated = new LinkedHashMap<>(jobs);
-            updated.put(id, job);
+            updated.put(job.id(), job);
             jobs = Collections.unmodifiableMap(updated);
             Map<String, String> owners = new LinkedHashMap<>(owed);
-            owners.put(id, owner);
+            owners.put(job.id(), owner);
             owed = Map.copyOf(owners);
         }
-        return job;
     }
 
     /** @return every job this session has started, oldest first */
-    public static List<BackgroundJob> all() {
-        synchronized (LOCK) {
+    public List<BackgroundJob> all() {
+        synchronized (lock) {
             sweep();
             return List.copyOf(jobs.values());
         }
     }
 
     /** @return the jobs still going, oldest first */
-    public static List<BackgroundJob> running() {
-        synchronized (LOCK) {
+    public List<BackgroundJob> running() {
+        synchronized (lock) {
             sweep();
             List<BackgroundJob> live = new ArrayList<>();
             for (BackgroundJob job : jobs.values()) {
@@ -183,8 +211,8 @@ public final class JobRegistry {
      *
      * @return the jobs still going that this scope is owed news of, oldest first
      */
-    public static List<BackgroundJob> runningHere() {
-        synchronized (LOCK) {
+    public List<BackgroundJob> runningHere() {
+        synchronized (lock) {
             sweep();
             String              scope = TimerScope.current();
             List<BackgroundJob> live  = new ArrayList<>();
@@ -203,8 +231,8 @@ public final class JobRegistry {
      * @param job a job
      * @return whether it has ended and its ending was taken for a prompt
      */
-    public static boolean wasAnnounced(BackgroundJob job) {
-        synchronized (LOCK) {
+    public boolean wasAnnounced(BackgroundJob job) {
+        synchronized (lock) {
             return job != null && announced.contains(job.id());
         }
     }
@@ -215,13 +243,13 @@ public final class JobRegistry {
      * @param id what it was called when it started; the leading {@code j} may be left off
      * @return the job, when there is one by that name
      */
-    public static Optional<BackgroundJob> find(String id) {
+    public Optional<BackgroundJob> find(String id) {
         if (id == null || id.isBlank()) {
             return Optional.empty();
         }
         String wanted = id.trim().toLowerCase(java.util.Locale.ROOT);
         String padded = wanted.startsWith("j") ? wanted : "j" + wanted;
-        synchronized (LOCK) {
+        synchronized (lock) {
             BackgroundJob job = jobs.get(padded);
             return Optional.ofNullable(job);
         }
@@ -235,8 +263,8 @@ public final class JobRegistry {
      *
      * @return the newly finished jobs, in the order they were started
      */
-    public static List<BackgroundJob> takeFinished() {
-        synchronized (LOCK) {
+    public List<BackgroundJob> takeFinished() {
+        synchronized (lock) {
             sweep();
             String              scope = TimerScope.current();
             List<BackgroundJob> ended = new ArrayList<>();
@@ -260,8 +288,8 @@ public final class JobRegistry {
     }
 
     /** The prompt built with the calling scope's last {@link #takeFinished()} reached the model. */
-    public static void delivered() {
-        synchronized (LOCK) {
+    public void delivered() {
+        synchronized (lock) {
             dropWithdrawal(TimerScope.current());
         }
     }
@@ -271,8 +299,8 @@ public final class JobRegistry {
      *
      * @return how many announcements were put back
      */
-    public static int returnUndelivered() {
-        synchronized (LOCK) {
+    public int returnUndelivered() {
+        synchronized (lock) {
             String              scope = TimerScope.current();
             List<BackgroundJob> held  = inFlight.get(scope);
             if (held == null || held.isEmpty()) {
@@ -288,15 +316,15 @@ public final class JobRegistry {
         }
     }
 
-    /** Records what one scope has taken but not yet sent. Called with {@link #LOCK} held. */
-    private static void withdraw(String scope, List<BackgroundJob> taken) {
+    /** Records what one scope has taken but not yet sent. Called with the lock held. */
+    private void withdraw(String scope, List<BackgroundJob> taken) {
         Map<String, List<BackgroundJob>> next = new LinkedHashMap<>(inFlight);
         next.put(scope, List.copyOf(taken));
         inFlight = Map.copyOf(next);
     }
 
-    /** Forgets what one scope had in flight, whatever became of it. Called with {@link #LOCK} held. */
-    private static void dropWithdrawal(String scope) {
+    /** Forgets what one scope had in flight, whatever became of it. Called with the lock held. */
+    private void dropWithdrawal(String scope) {
         if (!inFlight.containsKey(scope)) {
             return;
         }
@@ -324,11 +352,11 @@ public final class JobRegistry {
      *
      * @param scope the scope that has ended
      */
-    static void scopeEnded(String scope) {
+    void scopeEnded(String scope) {
         if (scope == null || TimerScope.SESSION.equals(scope)) {
             return;
         }
-        synchronized (LOCK) {
+        synchronized (lock) {
             // What it had taken for a prompt it never sent goes back first: the scope is gone, so
             // nothing will ever call delivered() for it, and an ending left marked announced would
             // be owed to the session and never told to it.
@@ -353,7 +381,7 @@ public final class JobRegistry {
      * @param id the id it was given when it started
      * @return whether there was such a job still running to stop
      */
-    public static boolean stop(String id) {
+    public boolean stop(String id) {
         Optional<BackgroundJob> job = find(id);
         return job.isPresent() && job.get().stop();
     }
@@ -363,7 +391,7 @@ public final class JobRegistry {
      *
      * @return the jobs that were stopped, in the order they were started
      */
-    public static List<BackgroundJob> stopAll() {
+    public List<BackgroundJob> stopAll() {
         List<BackgroundJob> stopped = new ArrayList<>();
         for (BackgroundJob job : running()) {
             if (job.stop()) {
@@ -374,7 +402,7 @@ public final class JobRegistry {
     }
 
     /** Notes the ending of anything that has ended, so runtimes stop growing. */
-    private static void sweep() {
+    private void sweep() {
         for (BackgroundJob job : jobs.values()) {
             job.noteEnded();
         }
@@ -386,41 +414,14 @@ public final class JobRegistry {
      * <p>A job is a process, not a thread, so leaving the JVM does not end it: without this, a
      * session that started a watch build and exited would leave it running with nothing left that
      * knows about it, and the next session would start one more. Installed on the first start
-     * rather than at class load, so a session that never starts a job never installs a hook.</p>
+     * rather than when the register is built, so a session that never starts a job never installs
+     * a hook. Called with the lock held.</p>
      */
-    private static void installExitHook() {
+    private void installExitHook() {
         if (hookInstalled) {
             return;
         }
         hookInstalled = true;
-        com.eonmux.cadetcoder.util.ShutdownHooks.register("cadet-job-cleanup", JobRegistry::stopAll);
-    }
-
-    /**
-     * Asks to be told when a scope ends, so {@link #scopeEnded(String)} can re-home what it left.
-     *
-     * <p>Registered on the first start, beside the exit hook and for the same reason: a session
-     * that never starts a job has nothing to be told about. The listener is what keeps the
-     * dependency pointing one way -- jobs know about scopes, scopes know nothing about jobs.</p>
-     */
-    private static void watchForScopesEnding() {
-        if (watchingScopes) {
-            return;
-        }
-        watchingScopes = true;
-        TimerScope.onScopeEnd(JobRegistry::scopeEnded);
-    }
-
-    /** Forgets everything, stopping anything still running. Used by tests. */
-    public static void clear() {
-        stopAll();
-        synchronized (LOCK) {
-            jobs      = Map.of();
-            announced = Set.of();
-            inFlight  = Map.of();
-            owed      = Map.of();
-            starting  = 0;
-            nextId    = 1;
-        }
+        ShutdownHooks.register("cadet-job-cleanup", this::stopAll);
     }
 }

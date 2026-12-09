@@ -1,7 +1,6 @@
 package com.eonmux.cadetcoder.net;
 
-import com.eonmux.cadetcoder.ai.PromptData;
-import com.eonmux.cadetcoder.auth.AwsSigV4Signer;
+import com.eonmux.cadetcoder.ai.request.PromptData;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -14,13 +13,15 @@ import java.net.http.HttpClient;
 import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -38,10 +39,18 @@ import static org.mockito.Mockito.when;
  * minutes old, and the backoff between attempts is measured in exactly those minutes. So a Bedrock
  * call that hit a transient failure and waited came back as a 403 nothing could recover from --
  * turning a retryable blip into a hard authentication error.</p>
+ *
+ * <p>The backend reads the signing time from the clock it is given. The clock here moves a minute
+ * every time it is read, so each signing is told a time of its own. The signer itself is stood in
+ * for, numbering its signatures, so which request carried which signature can be read off the
+ * requests that were sent.</p>
  */
 class AsignatureIsMadeForTheAttemptThatCarriesItTest {
 
-    private HttpClient          transport;
+    private static final Instant FIRST_READING = Instant.parse("2026-03-01T10:00:00Z");
+
+    private HttpClient           transport;
+    private SteppingClock        clock;
     private AmazonBedrockBackend backend;
 
     @BeforeEach
@@ -50,9 +59,12 @@ class AsignatureIsMadeForTheAttemptThatCarriesItTest {
         System.setProperty(RetryPolicy.MAX_DELAY_MS_PROPERTY, "5");
 
         transport = mock(HttpClient.class);
-        backend   = new AmazonBedrockBackend("anthropic.claude-v2", "", "us-east-1", null,
-                                             new AwsSigV4Signer.Credentials("AKIA", "secret", null));
-        backend.httpClient = transport;
+        clock     = new SteppingClock(FIRST_READING, Duration.ofMinutes(1));
+        backend   = new AmazonBedrockBackend(
+                BackendSettings.builder("anthropic.claude-v2").baseUrl("").region("us-east-1")
+                               .awsCredentials(new AwsSigV4Signer.Credentials("AKIA", "secret", null))
+                               .transport(transport).clock(clock)
+                               .build());
     }
 
     @AfterEach
@@ -84,26 +96,19 @@ class AsignatureIsMadeForTheAttemptThatCarriesItTest {
                 .thenReturn(CompletableFuture.completedFuture(unavailable))
                 .thenReturn(CompletableFuture.completedFuture(answered));
 
-        AtomicInteger signings = new AtomicInteger();
         List<Instant> signedAt = new ArrayList<>();
-
-        try (MockedStatic<AwsSigV4Signer> signer = mockStatic(AwsSigV4Signer.class)) {
-            signer.when(() -> AwsSigV4Signer.signedHeaders(any(), any(), any(), any(), any(), any(),
-                                                           any(), any()))
-                  .thenAnswer(call -> {
-                      signedAt.add(call.getArgument(7));
-                      return Map.of("Authorization", "signature-" + signings.incrementAndGet(),
-                                    "X-Amz-Date", "stamp-" + signings.get());
-                  });
-
+        try (MockedStatic<AwsSigV4Signer> signer = numberingSignatures(signedAt)) {
             backend.complete(new PromptData("be brief", "hello"), Map.of());
         }
 
         ArgumentCaptor<HttpRequest> sent = ArgumentCaptor.forClass(HttpRequest.class);
         verify(transport, times(2)).sendAsync(sent.capture(), any());
 
-        assertThat(signings.get()).as("signed once per attempt, not once per call").isEqualTo(2);
-        assertThat(signedAt).as("and each signing asked what time it was").hasSize(2);
+        assertThat(signedAt).as("signed once per attempt, not once per call").hasSize(2);
+        assertThat(signedAt)
+                .as("and each signing was made at a time of its own, the one the clock gave it")
+                .doesNotHaveDuplicates();
+        assertThat(clock.readings()).containsSubsequence(signedAt);
 
         List<String> carried = new ArrayList<>();
         for (HttpRequest request : sent.getAllValues()) {
@@ -120,16 +125,61 @@ class AsignatureIsMadeForTheAttemptThatCarriesItTest {
         when(transport.sendAsync(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
                 .thenReturn(CompletableFuture.completedFuture(answered));
 
-        AtomicInteger signings = new AtomicInteger();
-        try (MockedStatic<AwsSigV4Signer> signer = mockStatic(AwsSigV4Signer.class)) {
-            signer.when(() -> AwsSigV4Signer.signedHeaders(any(), any(), any(), any(), any(), any(),
-                                                           any(), any()))
-                  .thenAnswer(call -> Map.of("Authorization",
-                                             "signature-" + signings.incrementAndGet()));
-
+        List<Instant> signedAt = new ArrayList<>();
+        try (MockedStatic<AwsSigV4Signer> signer = numberingSignatures(signedAt)) {
             backend.complete(new PromptData("be brief", "hello"), Map.of());
         }
 
-        assertThat(signings.get()).isEqualTo(1);
+        assertThat(signedAt).containsExactly(FIRST_READING);
+    }
+
+    /**
+     * Stands in for the signer: each signature is numbered in the order it was made, and the time
+     * it was made at is kept.
+     */
+    private static MockedStatic<AwsSigV4Signer> numberingSignatures(List<Instant> signedAt) {
+        MockedStatic<AwsSigV4Signer> signer = mockStatic(AwsSigV4Signer.class);
+        signer.when(() -> AwsSigV4Signer.signedHeaders(any(), any(), any(), any()))
+              .thenAnswer(call -> {
+                  signedAt.add(call.getArgument(3));
+                  return Map.of("Authorization", "signature-" + signedAt.size(),
+                                "X-Amz-Date", "stamp-" + signedAt.size());
+              });
+        return signer;
+    }
+
+    /** A clock that moves on by a fixed step every time it is read, and remembers each reading. */
+    private static final class SteppingClock extends Clock {
+
+        private final Duration      step;
+        private final List<Instant> readings = new ArrayList<>();
+        private       Instant       next;
+
+        SteppingClock(Instant first, Duration step) {
+            this.next = first;
+            this.step = step;
+        }
+
+        @Override
+        public synchronized Instant instant() {
+            Instant now = next;
+            readings.add(now);
+            next = next.plus(step);
+            return now;
+        }
+
+        synchronized List<Instant> readings() {
+            return List.copyOf(readings);
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            throw new UnsupportedOperationException("the signing clock is read in UTC only");
+        }
     }
 }

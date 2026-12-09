@@ -7,8 +7,11 @@ package com.eonmux.cadetcoder.harness.budget;
  * driver catches it, stops, and reports what has been achieved so far -- the ledger, the model and
  * the certificate all remain valid, because everything that was charged actually happened.</p>
  */
-public class BudgetExceededException extends RuntimeException {
+public final class BudgetExceededException extends RuntimeException {
 
+    /**
+     * @param message what went wrong
+     */
     public BudgetExceededException(String message) {
         super(message);
     }

@@ -1,11 +1,13 @@
 package com.eonmux.cadetcoder.harness.cadet;
 
+import com.eonmux.cadetcoder.ai.ModelAccess;
 import com.eonmux.cadetcoder.ai.UberMode;
 import com.eonmux.cadetcoder.commands.QueuedMessages;
+import com.eonmux.cadetcoder.config.AiConfig;
 import com.eonmux.cadetcoder.harness.loop.RunSignals;
 import com.eonmux.cadetcoder.harness.loop.SystemPrompt;
-import com.eonmux.cadetcoder.jobs.JobNotice;
-import com.eonmux.cadetcoder.timers.TimerNotice;
+import com.eonmux.cadetcoder.jobs.BackgroundNotices;
+import com.eonmux.cadetcoder.prompts.PromptTemplateEngine;
 
 import java.util.List;
 
@@ -39,37 +41,55 @@ public final class CadetSignals implements RunSignals {
     /** Where the messages the person sends while the run goes on come from. */
     private final QueuedMessages.Conversation conversation;
 
+    /** The AI settings, which say whether runs are driven to the end. */
+    private final AiConfig ai;
+
+    /** The prompt templates, among them the standing instruction a driven run is given. */
+    private final PromptTemplateEngine   prompts;
+
+    /** The timers that came due and the jobs that ended, said between rounds. */
+    private final BackgroundNotices      notices;
+
     private int questionsAsked;
 
     /**
-     * @param task what the run was asked to do
+     * @param task    what the run was asked to do
+     * @param model   the AI settings, which say whether runs are driven to the end, and the prompt
+     *                templates the standing instruction is written from
+     * @param notices the timers that came due and the jobs that ended, said between rounds
      */
-    public CadetSignals(String task) {
-        this(task, QueuedMessages.Conversation.NONE);
+    public CadetSignals(String task, ModelAccess model, BackgroundNotices notices) {
+        this(task, QueuedMessages.Conversation.NONE, model, notices);
     }
 
     /**
      * @param task         what this run was asked for
      * @param conversation where the messages the person sends while the run goes on come from
+     * @param model        the AI settings, which say whether runs are driven to the end, and the
+     *                     prompt templates the standing instruction is written from
+     * @param notices      the timers that came due and the jobs that ended, said between rounds
      */
-    public CadetSignals(String task, QueuedMessages.Conversation conversation) {
+    public CadetSignals(String task, QueuedMessages.Conversation conversation, ModelAccess model,
+                        BackgroundNotices notices) {
         this.task         = task;
         this.conversation = conversation;
+        this.ai           = model.ai();
+        this.prompts      = model.prompts();
+        this.notices      = notices;
     }
 
     @Override
     public String standingInstruction() {
-        return UberMode.directive();
+        return UberMode.directive(ai, prompts);
     }
 
     @Override
     public String beforeRound() {
-        String notice = TimerNotice.dueNow() + JobNotice.dueNow();
+        String notice = notices.dueNow();
         // The harness writes whatever this returns straight into the transcript, and the transcript
         // is what every later prompt is built from -- so by the time this returns the reminder has
         // arrived somewhere the model will read it, with nothing in between that can lose it.
-        TimerNotice.delivered();
-        JobNotice.delivered();
+        notices.delivered();
         return notice;
     }
 
@@ -85,11 +105,12 @@ public final class CadetSignals implements RunSignals {
 
     @Override
     public String questionDone(String declaration) {
-        if (!UberMode.shouldQuestion(questionsAsked)) {
+        if (!UberMode.shouldQuestion(questionsAsked, ai)) {
             return "";
         }
         questionsAsked++;
-        return UberMode.challenge(questionsAsked, task, declaration, HOW_TO_FINISH);
+        return UberMode.challenge(questionsAsked, UberMode.Claim.unplanned(task, declaration),
+                                  HOW_TO_FINISH);
     }
 
     /** @return how many of this run's claims of completion have been questioned */

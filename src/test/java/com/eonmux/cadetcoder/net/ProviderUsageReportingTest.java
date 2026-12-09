@@ -1,8 +1,9 @@
 package com.eonmux.cadetcoder.net;
 
-import com.eonmux.cadetcoder.ai.PromptData;
 import com.eonmux.cadetcoder.ai.metrics.ReportedUsage;
 import com.eonmux.cadetcoder.ai.metrics.TokenUsage;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.testing.TestClock;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -70,9 +71,8 @@ public class ProviderUsageReportingTest {
                 {"choices": [{"message": {"content": "done"}}],
                  "usage": {"prompt_tokens": 1000, "completion_tokens": 40,
                            "prompt_tokens_details": {"cached_tokens": 750}}}""");
-        LlamaServerBackend backend = new LlamaServerBackend("m", "http://localhost:1") {
-            { this.httpClient = transport; }
-        };
+        LlamaServerBackend backend = new LlamaServerBackend("m", "http://localhost:1",
+                                                            new BackendLink(transport, TestClock.standing()));
 
         assertThat(backend.complete(prompt(), new HashMap<>())).isEqualTo("done");
 
@@ -87,9 +87,8 @@ public class ProviderUsageReportingTest {
         answerWith("""
                 {"choices": [{"message": {"content": "done"}}],
                  "usage": {"prompt_tokens": 80, "completion_tokens": 9}}""");
-        OpenAIBackend backend = new OpenAIBackend("m", "http://localhost:1/v1", "k") {
-            { this.httpClient = transport; }
-        };
+        OpenAIBackend backend = new OpenAIBackend("m", "http://localhost:1/v1", "k",
+                                                  new BackendLink(transport, TestClock.standing()));
 
         assertThat(backend.complete(prompt(), new HashMap<>())).isEqualTo("done");
         assertThat(ReportedUsage.take().orElseThrow().inputTokens()).isEqualTo(80);
@@ -102,9 +101,9 @@ public class ProviderUsageReportingTest {
                  "usage": {"input_tokens": 30, "output_tokens": 500,
                            "cache_read_input_tokens": 900,
                            "cache_creation_input_tokens": 70}}""");
-        AnthropicBackend backend = new AnthropicBackend("m", "http://localhost:1/v1", "k") {
-            { this.httpClient = transport; }
-        };
+        AnthropicBackend backend = new AnthropicBackend(
+                BackendSettings.builder("m").baseUrl("http://localhost:1/v1").apiKey("k")
+                               .transport(transport).clock(TestClock.standing()).build());
 
         assertThat(backend.complete(prompt(), new HashMap<>())).isEqualTo("done");
 
@@ -120,9 +119,9 @@ public class ProviderUsageReportingTest {
                  "usageMetadata": {"promptTokenCount": 2048, "candidatesTokenCount": 64,
                                    "cachedContentTokenCount": 2000}}""");
         GoogleGenerativeAIBackend backend =
-                new GoogleGenerativeAIBackend("m", "http://localhost:1/v1beta", "k") {
-                    { this.httpClient = transport; }
-                };
+                new GoogleGenerativeAIBackend(
+                        BackendSettings.builder("m").baseUrl("http://localhost:1/v1beta").apiKey("k")
+                                       .transport(transport).clock(TestClock.standing()).build());
 
         assertThat(backend.complete(prompt(), new HashMap<>())).isEqualTo("done");
 
@@ -136,9 +135,8 @@ public class ProviderUsageReportingTest {
         // The fallback matters as much as the reporting: an absent usage block must leave the
         // caller free to estimate, not hand it a request that apparently cost nothing.
         answerWith("{\"choices\": [{\"message\": {\"content\": \"done\"}}]}");
-        LlamaServerBackend backend = new LlamaServerBackend("m", "http://localhost:1") {
-            { this.httpClient = transport; }
-        };
+        LlamaServerBackend backend = new LlamaServerBackend("m", "http://localhost:1",
+                                                            new BackendLink(transport, TestClock.standing()));
 
         assertThat(backend.complete(prompt(), new HashMap<>())).isEqualTo("done");
         assertThat(ReportedUsage.take()).isEmpty();
@@ -149,9 +147,8 @@ public class ProviderUsageReportingTest {
         answerWith("""
                 {"choices": [{"message": {"content": "done"}}],
                  "usage": {"prompt_tokens": 12, "completion_tokens": 3}}""");
-        LlamaServerBackend backend = new LlamaServerBackend("m", "http://localhost:1") {
-            { this.httpClient = transport; }
-        };
+        LlamaServerBackend backend = new LlamaServerBackend("m", "http://localhost:1",
+                                                            new BackendLink(transport, TestClock.standing()));
         backend.complete(prompt(), new HashMap<>());
 
         Optional<TokenUsage> first  = ReportedUsage.take();

@@ -1,11 +1,15 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
-import com.eonmux.cadetcoder.OutputFormatter;
-import com.eonmux.cadetcoder.ai.ContextWindow;
 import com.eonmux.cadetcoder.ai.PromptBudget;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.AiConfig;
+import com.eonmux.cadetcoder.config.CompactionConfig;
+import com.eonmux.cadetcoder.config.ConfigStore;
+import com.eonmux.cadetcoder.ui.CommandUsage;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
+
+import java.util.Objects;
+import java.util.OptionalDouble;
+import java.util.OptionalInt;
 
 /**
  * Shows and changes when a long run folds its own history to stay inside the model's input window.
@@ -17,9 +21,26 @@ import com.eonmux.cadetcoder.config.Configuration;
  * manual trigger would have no subject — it would report success having done nothing. Compaction is
  * therefore automatic and threshold-driven, and this command is how the thresholds are set and
  * inspected.</p>
+ *
+ * <p>Holds no state of its own, so one instance serves every thread; the settings it changes are
+ * the configuration's.</p>
  */
 @picocli.CommandLine.Command (name = "compact", description = "Show or change when a long run folds its own history")
-public class CompactCommand implements CommandRegistry.Command {
+public final class CompactCommand implements CommandRegistry.Command {
+
+    /** The run's configuration, which a compaction setting is saved to. */
+    private final ConfigStore  config;
+    /** How many tokens a prompt may take, which the status reports. */
+    private final PromptBudget budget;
+
+    /**
+     * @param config the run's configuration, which a compaction setting is saved to
+     * @param budget how many tokens a prompt may take, which the status reports
+     */
+    public CompactCommand(ConfigStore config, PromptBudget budget) {
+        this.config = Objects.requireNonNull(config, "config");
+        this.budget = Objects.requireNonNull(budget, "budget");
+    }
 
     @Override
     public int execute(String[] args) {
@@ -30,6 +51,10 @@ public class CompactCommand implements CommandRegistry.Command {
                 return refused;
             }
         }
+        return perform(action, args);
+    }
+
+    private int perform(String action, String[] args) {
         switch (action) {
             case "status":
                 return showStatus();
@@ -53,20 +78,21 @@ public class CompactCommand implements CommandRegistry.Command {
     }
 
     private int showStatus() {
-        Configuration.CompactionConfig settings = settings();
-        int window = ContextWindow.tokens();
-        int budget = PromptBudget.tokens();
+        CompactionConfig settings = settings();
+        AiConfig ai = config.getConfig().getAi();
+        int window  = budget.window().tokens(ai);
+        int allowed = budget.tokens(ai);
 
         OutputFormatter.printHeader("Context compaction");
         OutputFormatter.printInfo(
                 "State:           " + (settings.isEnabled() ? "on" : "off") + "\n"
                 + "Input window:    " + String.format("%,d", window) + " tokens\n"
-                + "Prompt budget:   " + String.format("%,d", budget)
+                + "Prompt budget:   " + String.format("%,d", allowed)
                 + " tokens  (the window, less the generation limit and a margin)\n"
                 + "Folds at:        " + percent(settings.getTrigger()) + " of budget  ("
-                + String.format("%,d", (int) (settings.getTrigger() * budget)) + " tokens)\n"
+                + String.format("%,d", (int) (settings.getTrigger() * allowed)) + " tokens)\n"
                 + "Folds down to:   " + percent(settings.getTarget()) + " of budget  ("
-                + String.format("%,d", (int) (settings.getTarget() * budget)) + " tokens)\n"
+                + String.format("%,d", (int) (settings.getTarget() * allowed)) + " tokens)\n"
                 + "Kept verbatim:   " + settings.getKeepHeadEntries() + " entries at the start, "
                 + settings.getKeepTailEntries() + " at the end");
         OutputFormatter.println();
@@ -83,58 +109,58 @@ public class CompactCommand implements CommandRegistry.Command {
     }
 
     private int setShare(String[] args, String name) {
-        if (args.length < 2) {
-            OutputFormatter.printError("compact " + name + " needs a value between 0 and 1");
+        OptionalDouble parsed = parseShareOrReport(args, name);
+        if (parsed.isEmpty()) {
             return 1;
         }
-        double value;
-        try {
-            value = Double.parseDouble(args[1].trim());
-        } catch (NumberFormatException e) {
-            OutputFormatter.printError("Not a number: " + args[1]);
-            return 1;
-        }
-        if (value <= 0 || value >= 1) {
-            OutputFormatter.printError("A share must be between 0 and 1, exclusive.");
-            return 1;
-        }
-        Configuration.CompactionConfig settings = settings();
+        double value = parsed.getAsDouble();
+        CompactionConfig settings = settings();
         if ("trigger".equals(name)) {
             if (value <= settings.getTarget()) {
-                OutputFormatter.printError("The trigger must be above the target ("
-                                           + percent(settings.getTarget())
-                                           + "), or a run would fold on every turn.");
-                return 1;
+                return refuse("The trigger must be above the target (" + percent(settings.getTarget())
+                              + "), or a run would fold on every turn.");
             }
             settings.setTrigger(value);
         } else {
             if (value >= settings.getTrigger()) {
-                OutputFormatter.printError("The target must be below the trigger ("
-                                           + percent(settings.getTrigger())
-                                           + "), or a run would fold on every turn.");
-                return 1;
+                return refuse("The target must be below the trigger (" + percent(settings.getTrigger())
+                              + "), or a run would fold on every turn.");
             }
             settings.setTarget(value);
         }
         return save("compaction " + name + " is now " + percent(value));
     }
 
-    private int setCount(String[] args, String name) {
+    /**
+     * Reads the share given after {@code name}, printing why when there is no usable one.
+     *
+     * @return the share, strictly between 0 and 1, or empty when the argument is missing or invalid
+     */
+    private static OptionalDouble parseShareOrReport(String[] args, String name) {
         if (args.length < 2) {
-            OutputFormatter.printError("compact " + name + " needs a number of entries");
-            return 1;
+            OutputFormatter.printError("compact " + name + " needs a value between 0 and 1");
+            return OptionalDouble.empty();
         }
-        int value;
+        double value;
         try {
-            value = Integer.parseInt(args[1].trim());
+            value = Double.parseDouble(args[1].trim());
         } catch (NumberFormatException e) {
             OutputFormatter.printError("Not a number: " + args[1]);
+            return OptionalDouble.empty();
+        }
+        if (value <= 0 || value >= 1) {
+            OutputFormatter.printError("A share must be between 0 and 1, exclusive.");
+            return OptionalDouble.empty();
+        }
+        return OptionalDouble.of(value);
+    }
+
+    private int setCount(String[] args, String name) {
+        OptionalInt parsed = parseCountOrReport(args, name);
+        if (parsed.isEmpty()) {
             return 1;
         }
-        if (value < 0) {
-            OutputFormatter.printError("A count cannot be negative.");
-            return 1;
-        }
+        int value = parsed.getAsInt();
         int effective = value;
         if ("keep-head".equals(name)) {
             // A head of zero is a legitimate trade: it gives up the cache-eligible prefix for room.
@@ -151,8 +177,37 @@ public class CompactCommand implements CommandRegistry.Command {
         return save("compaction " + name + " is now " + effective + unit + note);
     }
 
+    /**
+     * Reads the entry count given after {@code name}, printing why when there is no usable one.
+     *
+     * @return the count, never negative, or empty when the argument is missing or invalid
+     */
+    private static OptionalInt parseCountOrReport(String[] args, String name) {
+        if (args.length < 2) {
+            OutputFormatter.printError("compact " + name + " needs a number of entries");
+            return OptionalInt.empty();
+        }
+        int value;
+        try {
+            value = Integer.parseInt(args[1].trim());
+        } catch (NumberFormatException e) {
+            OutputFormatter.printError("Not a number: " + args[1]);
+            return OptionalInt.empty();
+        }
+        if (value < 0) {
+            OutputFormatter.printError("A count cannot be negative.");
+            return OptionalInt.empty();
+        }
+        return OptionalInt.of(value);
+    }
+
+    private static int refuse(String reason) {
+        OutputFormatter.printError(reason);
+        return 1;
+    }
+
     private int save(String what) {
-        if (!ConfigManager.getInstance().saveConfig()) {
+        if (!config.saveConfig()) {
             OutputFormatter.printError("Could not save the configuration; the change applies to this run only.");
             return 1;
         }
@@ -160,14 +215,13 @@ public class CompactCommand implements CommandRegistry.Command {
         return 0;
     }
 
-    private static Configuration.CompactionConfig settings() {
-        return ConfigManager.getInstance().getConfig().getCompaction();
+    private CompactionConfig settings() {
+        return config.getConfig().getCompaction();
     }
 
     private static String percent(double share) {
         return Math.round(share * 100) + "%";
     }
-
 
     @Override
     public String getUsage() {

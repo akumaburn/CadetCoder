@@ -89,7 +89,7 @@ public class RequestMetricsTest {
 
     @Test
     public void cacheHitRatioAndPerRequestRateAreDerivedFromTheCounts() {
-        RequestMetrics metrics = new RequestMetrics(900, 100, 200, 2_000, true);
+        RequestMetrics metrics = new RequestMetrics(new TokenUsage(900, 100, 200), 2_000, TokenSource.ESTIMATED);
 
         assertThat(metrics.inputTokens()).isEqualTo(1000);
         assertThat(metrics.cacheHitRatio()).isEqualTo(0.9);
@@ -98,7 +98,7 @@ public class RequestMetricsTest {
 
     @Test
     public void aRequestWithNoInputOrOutputReportsZeroRatherThanDividingByZero() {
-        RequestMetrics metrics = new RequestMetrics(0, 0, 0, 0, true);
+        RequestMetrics metrics = new RequestMetrics(new TokenUsage(0, 0, 0), 0, TokenSource.ESTIMATED);
 
         assertThat(metrics.cacheHitRatio()).isZero();
         assertThat(metrics.tokensPerSecond()).isZero();
@@ -106,15 +106,15 @@ public class RequestMetricsTest {
 
     @Test
     public void estimatedFiguresAreMarkedSoTheyAreNotMistakenForBilledUsage() {
-        assertThat(new RequestMetrics(900, 100, 200, 2_000, true).toSummaryLine(-1, 0))
+        assertThat(new RequestMetrics(new TokenUsage(900, 100, 200), 2_000, TokenSource.ESTIMATED).toSummaryLine(-1, 0))
                 .startsWith("~");
-        assertThat(new RequestMetrics(900, 100, 200, 2_000, false).toSummaryLine(-1, 0))
+        assertThat(new RequestMetrics(new TokenUsage(900, 100, 200), 2_000, TokenSource.PROVIDER_REPORTED).toSummaryLine(-1, 0))
                 .doesNotStartWith("~");
     }
 
     @Test
     public void theSummaryLineCarriesEveryFigureThatWasAskedFor() {
-        String line = new RequestMetrics(900, 100, 200, 2_000, true).toSummaryLine(47.0, 5);
+        String line = new RequestMetrics(new TokenUsage(900, 100, 200), 2_000, TokenSource.ESTIMATED).toSummaryLine(47.0, 5);
 
         assertThat(line)
                 .contains("1,000 in")
@@ -332,7 +332,7 @@ public class RequestMetricsTest {
 
     @Test
     public void inputAndOutputAreNamedPeersOnEveryLine() {
-        String line = new RequestMetrics(900, 100, 200, 2_000, true).toSummaryLine(47.0, 5);
+        String line = new RequestMetrics(new TokenUsage(900, 100, 200), 2_000, TokenSource.ESTIMATED).toSummaryLine(47.0, 5);
 
         // The user's complaint: the two sides were not separately legible. Input carries its
         // cached/new split, output stands on its own, and the rate says which side it counts.

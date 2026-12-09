@@ -73,7 +73,8 @@ final class DeepSeekTokenToolCallSyntax implements ToolCallSyntax {
         List<ToolCall> calls = new ArrayList<>();
         Matcher        call  = CALL.matcher(text);
         while (call.find()) {
-            Map<String, Object> arguments = JsonText.objectIn(JsonText.firstValueIn(call.group(2)));
+            Map<String, Object> arguments = JsonText.objectIn(JsonText.firstValueIn(call.group(2)))
+                                                    .orElse(Map.of());
             ToolCall            read      = ToolCall.of(call.group(1), arguments, name());
             if (read != null) {
                 calls.add(read);

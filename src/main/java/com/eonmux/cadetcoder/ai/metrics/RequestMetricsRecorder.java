@@ -9,7 +9,7 @@ import java.util.function.LongSupplier;
  * request took, and how fast the session is producing output.
  *
  * <p>Instrumentation lives here rather than in each command because
- * {@code AIManager.complete(PromptData, Map)} is the single point every completion funnels through.
+ * {@code CompletionService.complete(PromptData, Map)} is the single point every completion funnels through.
  * One hook there measures the chat loop, the agent loop and every one-shot command identically.</p>
  *
  * <h2>How the cached/new split is measured</h2>
@@ -21,12 +21,12 @@ import java.util.function.LongSupplier;
  * a provider reports real usage, {@link #completeWithUsage} records that instead and the figures stop
  * being estimates.</p>
  *
+ * <p>The program builds one for a run, so its totals are the run's.</p>
+ *
  * <p>Thread-safe. A request may be issued from an agent worker thread while the TUI reads the
  * in-flight elapsed time from the render thread.</p>
  */
 public final class RequestMetricsRecorder {
-
-    private static final RequestMetricsRecorder INSTANCE = new RequestMetricsRecorder();
 
     /** Output throughput: how fast the session is generating. */
     private final TokenRateMeter rateMeter;
@@ -101,7 +101,8 @@ public final class RequestMetricsRecorder {
      */
     private boolean anyEstimated;
 
-    RequestMetricsRecorder() {
+    /** A recorder that has measured nothing yet, timing requests by the system clock. */
+    public RequestMetricsRecorder() {
         this(new TokenRateMeter(), System::currentTimeMillis);
     }
 
@@ -116,11 +117,6 @@ public final class RequestMetricsRecorder {
         this.rateMeter      = rateMeter;
         this.inputRateMeter = new TokenRateMeter(rateMeter.windowMillis(), clock);
         this.clock          = clock;
-    }
-
-    /** @return the shared recorder */
-    public static RequestMetricsRecorder getInstance() {
-        return INSTANCE;
     }
 
     /** A request that has started but not yet completed. */
@@ -180,8 +176,9 @@ public final class RequestMetricsRecorder {
      * @return the metrics for this request
      */
     public RequestMetrics complete(InFlight inFlight, String response) {
-        return record(inFlight, inFlight.cachedInputTokens, inFlight.newInputTokens,
-                TokenEstimator.estimate(response), true);
+        return record(inFlight, new TokenUsage(inFlight.cachedInputTokens, inFlight.newInputTokens,
+                                               TokenEstimator.estimate(response)),
+                      TokenSource.ESTIMATED);
     }
 
     /**
@@ -195,7 +192,8 @@ public final class RequestMetricsRecorder {
      */
     public RequestMetrics completeWithUsage(InFlight inFlight, int cachedInputTokens,
                                             int newInputTokens, int outputTokens) {
-        return record(inFlight, cachedInputTokens, newInputTokens, outputTokens, false);
+        return record(inFlight, new TokenUsage(cachedInputTokens, newInputTokens, outputTokens),
+                      TokenSource.PROVIDER_REPORTED);
     }
 
     /**
@@ -211,8 +209,7 @@ public final class RequestMetricsRecorder {
         inFlightSince.set(oldestStart(clock.getAsLong()));
     }
 
-    private RequestMetrics record(InFlight handle, int cachedInput, int newInput,
-                                  int output, boolean estimated) {
+    private RequestMetrics record(InFlight handle, TokenUsage tokens, TokenSource source) {
         long duration = Math.max(0, clock.getAsLong() - handle.startedAtMillis);
         inFlight.remove(handle);
         inFlightSince.set(oldestStart(clock.getAsLong()));
@@ -221,23 +218,22 @@ public final class RequestMetricsRecorder {
         // against; another worker's prompt is a different conversation and would not share a prefix.
         previousPrompt.set(handle.prompt);
 
-        rateMeter.record(output);
-        inputRateMeter.record(cachedInput + (long) newInput);
-        return accumulate(cachedInput, newInput, output, duration, estimated);
+        rateMeter.record(tokens.outputTokens());
+        inputRateMeter.record(tokens.cachedInputTokens() + (long) tokens.newInputTokens());
+        return accumulate(tokens, duration, source);
     }
 
     /** Folds one completed request into the session totals. */
-    private synchronized RequestMetrics accumulate(int cachedInput, int newInput, int output,
-                                                   long duration, boolean estimated) {
-
-        totalCachedInputTokens += cachedInput;
-        totalNewInputTokens    += newInput;
-        totalOutputTokens.addAndGet(output);
+    private synchronized RequestMetrics accumulate(TokenUsage tokens, long duration,
+                                                   TokenSource source) {
+        totalCachedInputTokens += tokens.cachedInputTokens();
+        totalNewInputTokens    += tokens.newInputTokens();
+        totalOutputTokens.addAndGet(tokens.outputTokens());
         totalDurationMillis    += duration;
         requestCount++;
-        anyEstimated |= estimated;
+        anyEstimated |= source == TokenSource.ESTIMATED;
 
-        return new RequestMetrics(cachedInput, newInput, output, duration, estimated);
+        return new RequestMetrics(tokens, duration, source);
     }
 
     /**
@@ -254,21 +250,21 @@ public final class RequestMetricsRecorder {
 
     /** A live view of the request currently in flight. */
     public static final class InFlightStatus {
-        private final long    elapsedMillis;
-        private final int     cachedInputTokens;
-        private final int     newInputTokens;
-        private final long    totalOutputTokens;
-        private final boolean outputEstimated;
-        private final int     concurrentRequests;
+        private final long        elapsedMillis;
+        private final int         cachedInputTokens;
+        private final int         newInputTokens;
+        private final long        totalOutputTokens;
+        private final TokenSource outputSource;
+        private final int         concurrentRequests;
 
         private InFlightStatus(long elapsedMillis, int cachedInputTokens, int newInputTokens,
-                               long totalOutputTokens, boolean outputEstimated,
+                               long totalOutputTokens, TokenSource outputSource,
                                int concurrentRequests) {
             this.elapsedMillis      = elapsedMillis;
             this.cachedInputTokens  = cachedInputTokens;
             this.newInputTokens     = newInputTokens;
             this.totalOutputTokens  = totalOutputTokens;
-            this.outputEstimated    = outputEstimated;
+            this.outputSource       = outputSource;
             this.concurrentRequests = concurrentRequests;
         }
 
@@ -330,7 +326,7 @@ public final class RequestMetricsRecorder {
             // has actually been generated.
             long out = totalOutputTokens;
             if (out > 0) {
-                text.append(" · total ").append(outputEstimated ? "~" : "")
+                text.append(" · total ").append(outputSource == TokenSource.ESTIMATED ? "~" : "")
                     .append(RequestMetrics.formatCompact(out)).append(" out");
             }
             return text.toString();
@@ -359,7 +355,8 @@ public final class RequestMetricsRecorder {
         }
         return java.util.Optional.of(new InFlightStatus(
                 Math.max(0, clock.getAsLong() - since),
-                cached, fresh, totalOutputTokens.get(), anyEstimated, count));
+                cached, fresh, totalOutputTokens.get(),
+                anyEstimated ? TokenSource.ESTIMATED : TokenSource.PROVIDER_REPORTED, count));
     }
 
     /**

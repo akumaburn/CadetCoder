@@ -4,6 +4,7 @@ import com.eonmux.cadetcoder.harness.belief.BeliefStore;
 import com.eonmux.cadetcoder.harness.budget.Budget;
 import com.eonmux.cadetcoder.harness.certify.Certificate;
 import com.eonmux.cadetcoder.harness.certify.Certification;
+import com.eonmux.cadetcoder.harness.certify.Grounding;
 import com.eonmux.cadetcoder.harness.commit.CommitGate;
 import com.eonmux.cadetcoder.harness.commit.CommitPolicy;
 import com.eonmux.cadetcoder.harness.env.Environment;
@@ -71,36 +72,17 @@ public final class ToolSession {
             throw new IllegalArgumentException("a run needs an environment, a workspace, a budget "
                                                + "and a commit policy");
         }
-        Ledger ledger = new Ledger(workspace.resolve(LEDGER_NAME));
-        return new ToolSession(env, workspace, ledger, new ModelRegistry(workspace),
-                               new BeliefStore(workspace.resolve(BELIEFS_NAME)), budget,
-                               new CommitGate(env, ledger, budget, policy));
+        return new ToolSession(env, workspace, budget, policy);
     }
 
-    /**
-     * Builds a session on stores that already exist.
-     *
-     * @param env       the world to act on
-     * @param workspace where this run's record lives
-     * @param ledger    what really happened
-     * @param registry  every version of the theory
-     * @param beliefs   what the agent holds and what it is still asking
-     * @param budget    what the run is allowed to spend
-     * @param gate      the only way to the world
-     */
-    public ToolSession(Environment env, Path workspace, Ledger ledger, ModelRegistry registry,
-                       BeliefStore beliefs, Budget budget, CommitGate gate) {
-        if (env == null || workspace == null || ledger == null || registry == null
-            || beliefs == null || budget == null || gate == null) {
-            throw new IllegalArgumentException("a session cannot be missing any of its parts");
-        }
+    private ToolSession(Environment env, Path workspace, Budget budget, CommitPolicy policy) {
         this.env       = env;
         this.workspace = workspace;
-        this.ledger    = ledger;
-        this.registry  = registry;
-        this.beliefs   = beliefs;
+        this.ledger    = new Ledger(workspace.resolve(LEDGER_NAME));
+        this.registry  = new ModelRegistry(workspace);
+        this.beliefs   = new BeliefStore(workspace.resolve(BELIEFS_NAME), budget.clock());
         this.budget    = budget;
-        this.gate      = gate;
+        this.gate      = new CommitGate(env, ledger, budget, policy);
         this.notes     = new Notes(workspace.resolve(NOTES_NAME));
     }
 
@@ -163,27 +145,27 @@ public final class ToolSession {
     /**
      * A certificate for a model that is about the ledger there is now, replaying if it has to.
      *
-     * @param model           the theory
-     * @param strictGrounding whether drift is fatal for this question
+     * @param model     the theory
+     * @param grounding whether drift is fatal for this question
      * @return a certificate that covers the current head
      */
-    public Certificate certified(WorldModel model, boolean strictGrounding) {
+    public Certificate certified(WorldModel model, Grounding grounding) {
         Certificate kept = certificates.get(model.digest());
-        if (kept != null && kept.covers(ledger.head()) && kept.strictGrounding() == strictGrounding) {
+        if (kept != null && kept.covers(ledger.head()) && kept.grounding() == grounding) {
             return kept;
         }
-        return certify(model, strictGrounding);
+        return certify(model, grounding);
     }
 
     /**
      * Replays the whole ledger through a model, whatever was known before.
      *
-     * @param model           the theory
-     * @param strictGrounding whether drift is fatal for this run
+     * @param model     the theory
+     * @param grounding whether drift is fatal for this run
      * @return what the replay established
      */
-    public Certificate certify(WorldModel model, boolean strictGrounding) {
-        Certificate certificate = Certification.certify(model, ledger, strictGrounding);
+    public Certificate certify(WorldModel model, Grounding grounding) {
+        Certificate certificate = Certification.certify(model, ledger, grounding);
         remember(certificate);
         return certificate;
     }

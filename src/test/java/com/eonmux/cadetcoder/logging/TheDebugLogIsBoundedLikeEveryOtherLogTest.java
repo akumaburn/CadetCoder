@@ -1,6 +1,5 @@
 package com.eonmux.cadetcoder.logging;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
 
 import org.junit.After;
@@ -8,7 +7,6 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import org.mockito.MockedStatic;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
@@ -21,7 +19,6 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 /**
@@ -47,7 +44,7 @@ public class TheDebugLogIsBoundedLikeEveryOtherLogTest {
     @Rule
     public TemporaryFolder folder = new TemporaryFolder();
 
-    private MockedStatic<ConfigManager> configManager;
+    private Configuration previousConfiguration;
 
     @Before
     public void setUp() throws Exception {
@@ -59,19 +56,14 @@ public class TheDebugLogIsBoundedLikeEveryOtherLogTest {
         config.getLogging().setMaxLogSize(MAX_LOG_SIZE_MB);
         config.getLogging().setMaxLogFiles(MAX_LOG_FILES);
 
-        ConfigManager configured = mock(ConfigManager.class);
-        when(configured.getConfig()).thenReturn(config);
+        previousConfiguration = AdoptedConfiguration.replaceWith(config);
 
-        configManager = mockStatic(ConfigManager.class);
-        configManager.when(ConfigManager::getInstance).thenReturn(configured);
     }
 
     @After
     public void tearDown() throws Exception {
         try {
-            if (configManager != null) {
-                configManager.close();
-            }
+            AdoptedConfiguration.restore(previousConfiguration);
         } finally {
             forgetLogger();
         }

@@ -35,7 +35,7 @@ public class WhatOneLineOfTheSessionLogSaysTest {
     private static String lineFor(LogEntryType type, String source, String message,
                                   Map<String, String> metadata, Throwable failure) {
         return SessionLogLine.from(
-                SessionLogEntry.of(1, type, source, message, metadata, failure));
+                SessionLogEntry.of(1, new SessionEvent(type, source, message, metadata, failure)));
     }
 
     private static String lineFor(LogEntryType type, String message) {
@@ -99,10 +99,10 @@ public class WhatOneLineOfTheSessionLogSaysTest {
 
     @Test
     public void anAiRequestIsWrittenAboutWhereItCameFromRatherThanWhatItSaid() {
-        String line = lineFor(LogEntryType.AI_REQUEST, "AIManager", "AI request sent: hello",
+        String line = lineFor(LogEntryType.AI_REQUEST, "CompletionService", "AI request sent: hello",
                               recorded("model", "a-model"), null);
 
-        assertThat(line).isEqualTo("AI_REQUEST: AIManager | Model: a-model");
+        assertThat(line).isEqualTo("AI_REQUEST: CompletionService | Model: a-model");
     }
 
     @Test

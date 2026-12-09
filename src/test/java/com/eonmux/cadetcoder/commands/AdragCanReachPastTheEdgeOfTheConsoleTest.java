@@ -1,5 +1,9 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.agents.WorkerRegistry;
+import com.eonmux.cadetcoder.jobs.JobRegistry;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+
 import org.junit.Test;
 
 import java.util.ArrayList;
@@ -34,7 +38,8 @@ public class AdragCanReachPastTheEdgeOfTheConsoleTest {
     private static final int HEIGHT = 10;  // rows on screen
     private static final int WIDTH  = 40;
 
-    private final ShellConsoleView console = new ShellConsoleView();
+    private final ShellConsoleView console =
+            new ShellConsoleView(new BackgroundPanes(new WorkerRegistry(), new JobRegistry(ManualTicker.standing())));
 
     /**
      * A console showing {@code HEIGHT} rows of a {@code lines}-line document, scrolled to
@@ -55,7 +60,7 @@ public class AdragCanReachPastTheEdgeOfTheConsoleTest {
         console.jumpToTop();
         console.scrollLines(scroll);
         int resolved = console.resolveScroll(lines, HEIGHT);
-        console.publish(document, owners, TOP, LEFT, WIDTH, HEIGHT, resolved);
+        console.publish(new ShellHitMap(document, owners, TOP, LEFT, WIDTH, HEIGHT, resolved));
     }
 
     // ------------------------------------------------------------------ which way, and how fast

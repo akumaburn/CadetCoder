@@ -83,48 +83,16 @@ public class GitIntegrationTest {
 
     @Test
     public void testConstructor_NoGitRepository() throws Exception {
-        // Skip this test if we're running inside a git repository
-        // The FileRepositoryBuilder.findGitDir() will find parent .git directories
-        File currentGit = new File(".git");
-        if (currentGit.exists()) {
-            // Skip test - we're in a git repository
-            return;
-        }
-
-        // Create a temp directory in /tmp to avoid any parent .git directories
-        File tmpRoot = new File("/tmp/cadet-test-" + System.currentTimeMillis());
-        tmpRoot.mkdirs();
-        File deepDir = new File(tmpRoot, "deep/nested/folder/test");
-        deepDir.mkdirs();
-
-        // Change to the deep directory without git
-        String originalDir = System.getProperty("user.dir");
-        System.setProperty("user.dir", deepDir.getAbsolutePath());
+        // A directory of this test's own with no .git in it; the temp root above it has one.
+        File noRepository = tempFolder.newFolder("deep", "nested", "folder", "test");
 
         try {
-            new GitIntegration();
+            new GitIntegration(noRepository);
             fail("Should have thrown IOException");
         } catch (IOException e) {
             assertThat(e).isInstanceOf(RepositoryNotFoundException.class);
             assertThat(outputCapture.getStderr()).contains("Git repository not found");
-        } finally {
-            // Restore original directory
-            System.setProperty("user.dir", originalDir);
-            // Clean up temp directory
-            deleteRecursively(tmpRoot);
         }
-    }
-
-    private void deleteRecursively(File file) {
-        if (file.isDirectory()) {
-            File[] children = file.listFiles();
-            if (children != null) {
-                for (File child : children) {
-                    deleteRecursively(child);
-                }
-            }
-        }
-        file.delete();
     }
 
     @Test
@@ -320,10 +288,10 @@ public class GitIntegrationTest {
             System.setProperty("user.dir", tempFolder.getRoot().getAbsolutePath());
 
             GitIntegration gitIntegration = new GitIntegration();
-            // skipVerify=true bypasses the soft lint entirely and commits. Status is still read
-            // once, to find out whether there is anything staged to commit at all; the lint's own
-            // read of it is the one that is skipped.
-            gitIntegration.commit("Test commit message", true);
+            // Skipping the soft lint commits without it. Status is still read once, to find out
+            // whether there is anything staged to commit at all; the lint's own read of it is the
+            // one that is skipped.
+            gitIntegration.commit("Test commit message", PreCommitLint.SKIP);
 
             verify(mockCommitCommand).call();
             verify(gitMock.constructed().get(0), times(1)).status();

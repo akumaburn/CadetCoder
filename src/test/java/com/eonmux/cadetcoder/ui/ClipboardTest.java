@@ -3,7 +3,9 @@ package com.eonmux.cadetcoder.ui;
 import org.junit.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -51,24 +53,95 @@ public class ClipboardTest {
         assertRoundTrip("café→✓");
     }
 
+    /** Only looks a tool up on {@code PATH}; nothing is copied. */
     @Test
     public void hasSystemClipboardNeverThrows() {
-        assertThatCode(Clipboard::hasSystemClipboard).doesNotThrowAnyException();
+        assertThatCode(() -> Clipboard.ofThisMachine().hasSystemClipboard())
+                .doesNotThrowAnyException();
     }
 
     @Test
-    public void systemCopyNeverThrowsForNull() {
-        assertThatCode(() -> Clipboard.systemCopy(null)).doesNotThrowAnyException();
+    public void nothingIsCopiedForNullOrEmpty() {
+        Tools     tools     = new Tools(0);
+        Clipboard clipboard = new Clipboard("Linux", tools);
+
+        assertThat(clipboard.systemCopy(null)).isFalse();
+        assertThat(clipboard.systemCopy("")).isFalse();
+        assertThat(tools.ran).isEmpty();
     }
 
     @Test
-    public void systemCopyNeverThrowsForEmpty() {
-        assertThatCode(() -> Clipboard.systemCopy("")).doesNotThrowAnyException();
+    public void onLinuxWaylandIsTriedFirstAndThenEachX11Tool() {
+        Tools     tools     = new Tools(-1);
+        Clipboard clipboard = new Clipboard("Linux", tools);
+
+        assertThat(clipboard.systemCopy("text")).isFalse();
+        assertThat(tools.ran).containsExactly(List.of("wl-copy"),
+                                              List.of("xclip", "-selection", "clipboard"),
+                                              List.of("xsel", "--clipboard", "--input"));
     }
 
     @Test
-    public void systemCopyNeverThrowsForText() {
-        assertThatCode(() -> Clipboard.systemCopy("café→✓")).doesNotThrowAnyException();
+    public void theFirstToolThatWorksIsTheLastOneRun() {
+        Tools     tools     = new Tools(1);
+        Clipboard clipboard = new Clipboard("Linux", tools);
+
+        assertThat(clipboard.systemCopy("café→✓")).isTrue();
+        assertThat(tools.ran).containsExactly(List.of("wl-copy"),
+                                              List.of("xclip", "-selection", "clipboard"));
+        assertThat(new String(tools.fed, StandardCharsets.UTF_8))
+                .as("the text goes to the tool as UTF-8")
+                .isEqualTo("café→✓");
+    }
+
+    @Test
+    public void macAndWindowsEachHaveTheirOwnTool() {
+        Tools mac     = new Tools(0);
+        Tools windows = new Tools(0);
+
+        assertThat(new Clipboard("Mac OS X", mac).systemCopy("text")).isTrue();
+        assertThat(new Clipboard("Windows 11", windows).systemCopy("text")).isTrue();
+
+        assertThat(mac.ran).containsExactly(List.of("pbcopy"));
+        assertThat(windows.ran).containsExactly(List.of("clip"));
+    }
+
+    @Test
+    public void aClipboardIsThereWhenAToolCanBeFoundOnThePath() {
+        Tools tools = new Tools(2);
+
+        assertThat(new Clipboard("Linux", tools).hasSystemClipboard()).isTrue();
+        assertThat(tools.ran).containsExactly(List.of("sh", "-c", "command -v wl-copy"),
+                                              List.of("sh", "-c", "command -v xclip"),
+                                              List.of("sh", "-c", "command -v xsel"));
+        assertThat(new Clipboard("Linux", new Tools(-1)).hasSystemClipboard()).isFalse();
+    }
+
+    @Test
+    public void onWindowsAToolIsLookedForWithWhere() {
+        Tools tools = new Tools(0);
+
+        assertThat(new Clipboard("Windows 11", tools).hasSystemClipboard()).isTrue();
+        assertThat(tools.ran).containsExactly(List.of("where", "clip"));
+    }
+
+    /** Tools that record what was run and succeed only for the one at a given position. */
+    private static final class Tools implements Clipboard.Tools {
+        private final int                working;
+        private final List<List<String>> ran = new ArrayList<>();
+        private byte[]                   fed;
+
+        /** @param working the position of the run that succeeds; any other number for none */
+        private Tools(int working) {
+            this.working = working;
+        }
+
+        @Override
+        public boolean exitsCleanly(List<String> command, byte[] input) {
+            ran.add(command);
+            fed = input.clone();
+            return ran.size() - 1 == working;
+        }
     }
 
     /**

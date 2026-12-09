@@ -1,7 +1,9 @@
 package com.eonmux.cadetcoder.security;
 
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.function.Predicate;
 
 /**
  * Decides whether a path may be written to.
@@ -10,9 +12,9 @@ import java.nio.file.Paths;
  *
  * <p>Every command that writes a file has to answer the same question, and the answer has to be the
  * same one: a policy enforced by three commands out of four is not a policy, it is a gap with a
- * documentation problem. {@code write}, {@code edit} and {@code multiedit} each carried their own
- * near-identical copy of this rule, and {@code notebookedit} -- which writes a file like any of them
- * -- had no copy at all and accepted any path it was handed.</p>
+ * documentation problem. A copy of this rule in each of {@code write}, {@code edit} and
+ * {@code multiedit} leaves the next writer -- {@code notebookedit} writes a file like any of
+ * them -- free to have no copy at all and accept any path it is handed.</p>
  *
  * <h2>The rule</h2>
  *
@@ -34,6 +36,8 @@ import java.nio.file.Paths;
  *
  * <p>The decision is returned rather than printed, so each caller keeps its own logging and its own
  * failure value.</p>
+ *
+ * <p>Stateless and thread-safe.</p>
  */
 public final class WritePathPolicy {
 
@@ -65,37 +69,61 @@ public final class WritePathPolicy {
      *
      * @param filePath the path a command is about to write to; {@code null} is {@link
      *                 Decision#MALFORMED}
+     * @param rules    the run's file rules, which may refuse the path wherever it is
      * @return what the caller is permitted to do
      */
-    public static Decision decide(Path filePath) {
-        if (filePath == null) {
+    public static Decision decide(Path filePath, SecurityValidator rules) {
+        return decide(filePath, rules::isFileAccessAllowed);
+    }
+
+    /**
+     * Examines one path, with the file rules given as the test they apply.
+     *
+     * @param filePath      the path a command is about to write to
+     * @param accessAllowed whether the file rules allow a path, as a string
+     * @return what the caller is permitted to do
+     */
+    static Decision decide(Path filePath, Predicate<String> accessAllowed) {
+        String workingDirectory = System.getProperty("user.dir");
+        if (filePath == null || workingDirectory == null) {
             return Decision.MALFORMED;
         }
-
         try {
-            if (!new SecurityValidator().isFileAccessAllowed(filePath.toString())) {
-                return Decision.DENIED_BY_POLICY;
-            }
-
-            Path currentDir     = Paths.get(System.getProperty("user.dir")).toAbsolutePath().normalize();
-            Path normalizedFile = normalize(filePath, currentDir);
-
-            if (FileGrants.isGranted(normalizedFile)) {
-                return Decision.ALLOWED;
-            }
-
-            String systemTmpDir = System.getProperty("java.io.tmpdir");
-            if (systemTmpDir != null
-                && normalizedFile.startsWith(Paths.get(systemTmpDir).toAbsolutePath().normalize())) {
-                return Decision.ALLOWED;
-            }
-
-            return normalizedFile.startsWith(currentDir)
-                   ? Decision.ALLOWED
-                   : Decision.OUTSIDE_WORKING_DIRECTORY;
-        } catch (Exception unresolvable) {
+            return decideResolvable(filePath, Paths.get(workingDirectory).toAbsolutePath().normalize(),
+                                    accessAllowed);
+        } catch (InvalidPathException | SecurityException unresolvable) {
             return Decision.MALFORMED;
         }
+    }
+
+    /**
+     * Applies the three rules to a path.
+     *
+     * @param filePath      the path a command is about to write to
+     * @param currentDir    the working directory, absolute and normalized
+     * @param accessAllowed whether the file rules allow a path
+     * @return what the caller is permitted to do
+     * @throws InvalidPathException when a path cannot be resolved
+     * @throws SecurityException    when the file system refuses to resolve one
+     */
+    private static Decision decideResolvable(Path filePath, Path currentDir,
+                                             Predicate<String> accessAllowed) {
+        if (!accessAllowed.test(filePath.toString())) {
+            return Decision.DENIED_BY_POLICY;
+        }
+        Path normalizedFile = normalize(filePath, currentDir);
+        if (FileGrants.isGranted(normalizedFile) || isInSystemTemporaryDirectory(normalizedFile)) {
+            return Decision.ALLOWED;
+        }
+        return normalizedFile.startsWith(currentDir)
+               ? Decision.ALLOWED
+               : Decision.OUTSIDE_WORKING_DIRECTORY;
+    }
+
+    private static boolean isInSystemTemporaryDirectory(Path normalizedFile) {
+        String systemTmpDir = System.getProperty("java.io.tmpdir");
+        return systemTmpDir != null
+               && normalizedFile.startsWith(Paths.get(systemTmpDir).toAbsolutePath().normalize());
     }
 
     /**

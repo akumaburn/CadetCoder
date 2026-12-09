@@ -29,8 +29,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class TheSessionLogSaysWhatItCouldNotKeepTest {
 
     private static SessionLogEntry entry(long sequence) {
-        return SessionLogEntry.of(sequence, LogEntryType.SESSION_EVENT, "Test",
-                                  "entry " + sequence, null, null);
+        return SessionLogEntry.of(sequence, SessionEvent.of(LogEntryType.SESSION_EVENT, "Test",
+                                                     "entry " + sequence, null));
     }
 
     private static PendingEntries holding(int capacity) {
@@ -43,7 +43,7 @@ public class TheSessionLogSaysWhatItCouldNotKeepTest {
 
         pending.add(entry(1));
 
-        assertThat(pending.next(1, TimeUnit.MILLISECONDS).message).isEqualTo("entry 1");
+        assertThat(pending.next(1, TimeUnit.MILLISECONDS).message()).isEqualTo("entry 1");
     }
 
     @Test
@@ -53,8 +53,8 @@ public class TheSessionLogSaysWhatItCouldNotKeepTest {
         pending.add(entry(1));
         pending.add(entry(2));
 
-        assertThat(pending.nextIfWaiting().message).isEqualTo("entry 1");
-        assertThat(pending.nextIfWaiting().message).isEqualTo("entry 2");
+        assertThat(pending.nextIfWaiting().message()).isEqualTo("entry 1");
+        assertThat(pending.nextIfWaiting().message()).isEqualTo("entry 2");
         assertThat(pending.nextIfWaiting()).isNull();
     }
 
@@ -144,7 +144,7 @@ public class TheSessionLogSaysWhatItCouldNotKeepTest {
         pending.nextIfWaiting();
         pending.add(entry(3));
 
-        assertThat(pending.nextIfWaiting().message).isEqualTo("entry 3");
+        assertThat(pending.nextIfWaiting().message()).isEqualTo("entry 3");
     }
 
     @Test

@@ -152,7 +152,7 @@ class AggregateMetricsTest {
     @Test
     @DisplayName("A request line reports prompt-processing and generation speed separately")
     void perRequestLineCarriesBothSpeeds() {
-        RequestMetrics metrics = new RequestMetrics(900, 100, 200, 2_000, false);
+        RequestMetrics metrics = new RequestMetrics(new TokenUsage(900, 100, 200), 2_000, TokenSource.PROVIDER_REPORTED);
 
         assertThat(metrics.inputTokensPerSecond()).isEqualTo(500.0);
         assertThat(metrics.tokensPerSecond()).isEqualTo(100.0);

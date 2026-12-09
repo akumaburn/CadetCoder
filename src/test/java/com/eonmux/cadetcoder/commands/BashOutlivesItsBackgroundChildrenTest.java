@@ -1,14 +1,16 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.ai.RecentRequests;
+import com.eonmux.cadetcoder.ai.SafetyCheck;
+import com.eonmux.cadetcoder.config.SecurityConfig;
+import com.eonmux.cadetcoder.security.Safeguards;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import org.mockito.MockedStatic;
 
 import java.io.File;
 import java.io.IOException;
@@ -16,9 +18,6 @@ import java.nio.file.Files;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * A shell command is over when its process exits, not when its output pipe closes.
@@ -42,37 +41,30 @@ public class BashOutlivesItsBackgroundChildrenTest {
     @Rule
     public TemporaryFolder tempFolder = new TemporaryFolder();
 
-    private BashCommand                bashCommand;
-    private TestOutputCapture          outputCapture;
-    private MockedStatic<ConfigManager> configMock;
+    private BashCommand       bashCommand;
+    private TestOutputCapture outputCapture;
 
     @Before
     public void setUp() {
-        bashCommand   = new BashCommand();
+        TestServices                 services = TestServices.create();
+        SecurityConfig security = services.settings().getSecurity();
+        security.setReadOnlyMode(false);
+        security.setSandboxMode(false);
+        security.setRequireConfirmation(false);
+        security.setAllowRemoteExecution(true);
+        security.setAllowOutsideProject(true);
+        security.setAllowedCommands(new String[0]);
+
+        Safeguards safeguards = services.services().safeguards();
+        bashCommand   = new BashCommand(services.registry(), safeguards, new SafetyCheck(
+                services.completions(),
+                new SafetyCheck.Evidence(safeguards.rules(), RecentRequests.NONE)));
         outputCapture = new TestOutputCapture();
         outputCapture.startCapture();
-
-        Configuration.SecurityConfig security = mock(Configuration.SecurityConfig.class);
-        when(security.isReadOnlyMode()).thenReturn(false);
-        when(security.isSandboxMode()).thenReturn(false);
-        when(security.isRequireConfirmation()).thenReturn(false);
-        when(security.isAllowRemoteExecution()).thenReturn(true);
-        when(security.isAllowOutsideProject()).thenReturn(true);
-        when(security.getAllowedCommands()).thenReturn(new String[0]);
-
-        Configuration config = mock(Configuration.class);
-        when(config.getSecurity()).thenReturn(security);
-
-        ConfigManager manager = mock(ConfigManager.class);
-        when(manager.getConfig()).thenReturn(config);
-
-        configMock = mockStatic(ConfigManager.class);
-        configMock.when(ConfigManager::getInstance).thenReturn(manager);
     }
 
     @After
     public void tearDown() {
-        configMock.close();
         outputCapture.stopCapture();
     }
 
@@ -136,7 +128,7 @@ public class BashOutlivesItsBackgroundChildrenTest {
                 assertThat(frame.getClassName())
                         .as("non-daemon thread %s is stuck in BashCommand and will outlive the session",
                                 thread.getName())
-                        .isNotEqualTo(BashCommand.class.getName());
+                        .isNotIn(BashCommand.class.getName(), ShellProcessRun.class.getName());
             }
         }
     }

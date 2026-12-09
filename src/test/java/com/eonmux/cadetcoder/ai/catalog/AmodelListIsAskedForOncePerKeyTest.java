@@ -2,6 +2,7 @@ package com.eonmux.cadetcoder.ai.catalog;
 
 import com.eonmux.cadetcoder.ai.providers.ProviderConnector;
 import com.eonmux.cadetcoder.ai.providers.ProviderRegistry;
+import com.eonmux.cadetcoder.testing.ManualTicker;
 import com.sun.net.httpserver.HttpServer;
 
 import org.junit.jupiter.api.AfterEach;
@@ -13,6 +14,7 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -32,8 +34,10 @@ public class AmodelListIsAskedForOncePerKeyTest {
 
     private static final String LISTED = "{\"object\":\"list\",\"data\":[{\"id\":\"glm-5.1\"}]}";
 
-    private final ProviderConnector connector = ProviderRegistry.getInstance().get("zai-coding-plan");
-    private final AtomicInteger     asked     = new AtomicInteger();
+    private final ProviderConnector    connector = new ProviderRegistry().get("zai-coding-plan");
+    private final ManualTicker         ticker    = ManualTicker.standing();
+    private final ProviderModelListing listing   = new ProviderModelListing(ticker);
+    private final AtomicInteger        asked     = new AtomicInteger();
 
     private HttpServer          server;
     private volatile int        status = 200;
@@ -41,7 +45,6 @@ public class AmodelListIsAskedForOncePerKeyTest {
 
     @BeforeEach
     public void setUp() throws IOException {
-        ProviderModelListing.resetForTesting();
         server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         server.createContext("/models", exchange -> {
             asked.incrementAndGet();
@@ -59,13 +62,12 @@ public class AmodelListIsAskedForOncePerKeyTest {
     @AfterEach
     public void tearDown() {
         server.stop(0);
-        ProviderModelListing.resetForTesting();
     }
 
     @Test
     public void aListIsAskedForOnce() {
-        assertThat(ProviderModelListing.fetch(connector, "key-a", options)).hasSize(1);
-        assertThat(ProviderModelListing.fetch(connector, "key-a", options)).hasSize(1);
+        assertThat(listing.fetch(connector, "key-a", options)).hasSize(1);
+        assertThat(listing.fetch(connector, "key-a", options)).hasSize(1);
 
         assertThat(asked).hasValue(1);
     }
@@ -74,28 +76,44 @@ public class AmodelListIsAskedForOncePerKeyTest {
     public void aViewOfEveryConnectorDoesNotAskAgainStraightAfterARefusal() {
         status = 401;
 
-        assertThat(ProviderModelListing.fetchForEveryConnector(connector, "key-a", options))
+        assertThat(listing.fetchForEveryConnector(connector, "key-a", options))
                 .isEmpty();
-        assertThat(ProviderModelListing.fetchForEveryConnector(connector, "key-a", options))
+        assertThat(listing.fetchForEveryConnector(connector, "key-a", options))
                 .isEmpty();
 
         assertThat(asked).hasValue(1);
     }
 
     @Test
-    public void aConnectorTheUserNamesIsAskedAgainAfterAFailure() {
+    public void aViewOfEveryConnectorAsksAgainOnceTheFailureIsAMinuteOld() {
         status = 401;
-        ProviderModelListing.fetchForEveryConnector(connector, "key-a", options);
+        listing.fetchForEveryConnector(connector, "key-a", options);
         status = 200;
 
-        assertThat(ProviderModelListing.fetch(connector, "key-a", options)).hasSize(1);
+        ticker.advance(Duration.ofSeconds(59));
+        assertThat(listing.fetchForEveryConnector(connector, "key-a", options))
+                .as("a failure from the last minute still stands")
+                .isEmpty();
+
+        ticker.advance(Duration.ofSeconds(1));
+        assertThat(listing.fetchForEveryConnector(connector, "key-a", options)).hasSize(1);
+        assertThat(asked).hasValue(2);
+    }
+
+    @Test
+    public void aConnectorTheUserNamesIsAskedAgainAfterAFailure() {
+        status = 401;
+        listing.fetchForEveryConnector(connector, "key-a", options);
+        status = 200;
+
+        assertThat(listing.fetch(connector, "key-a", options)).hasSize(1);
         assertThat(asked).hasValue(2);
     }
 
     @Test
     public void anotherKeyIsAskedForItsOwnList() {
-        ProviderModelListing.fetch(connector, "key-a", options);
-        ProviderModelListing.fetch(connector, "key-b", options);
+        listing.fetch(connector, "key-a", options);
+        listing.fetch(connector, "key-b", options);
 
         assertThat(asked).as("the list is what one key may call").hasValue(2);
     }
@@ -103,9 +121,9 @@ public class AmodelListIsAskedForOncePerKeyTest {
     @Test
     public void aRefusalOfOneKeyDoesNotHideTheListOfAnother() {
         status = 401;
-        ProviderModelListing.fetch(connector, "key-a", options);
+        listing.fetch(connector, "key-a", options);
         status = 200;
 
-        assertThat(ProviderModelListing.fetch(connector, "key-b", options)).hasSize(1);
+        assertThat(listing.fetch(connector, "key-b", options)).hasSize(1);
     }
 }

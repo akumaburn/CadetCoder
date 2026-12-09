@@ -1,21 +1,23 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.ExitCode;
-import com.eonmux.cadetcoder.InterruptSignal;
-import com.eonmux.cadetcoder.ai.PromptData;
 import com.eonmux.cadetcoder.ai.UberMode;
-import com.eonmux.cadetcoder.harness.cadet.RunCutShort;
-import com.eonmux.cadetcoder.harness.cadet.RunOutcome;
-import com.eonmux.cadetcoder.harness.cadet.RunRecord;
-import com.eonmux.cadetcoder.harness.cadet.RunRequest;
+import com.eonmux.cadetcoder.ai.request.PromptData;
 import com.eonmux.cadetcoder.harness.loop.RunResult;
 import com.eonmux.cadetcoder.harness.loop.RunStatus;
+import com.eonmux.cadetcoder.harness.run.RunOutcome;
+import com.eonmux.cadetcoder.harness.run.RunRecord;
+import com.eonmux.cadetcoder.harness.run.RunRequest;
 import com.eonmux.cadetcoder.net.LLMException;
 import com.eonmux.cadetcoder.resume.ResumeBriefing;
 import com.eonmux.cadetcoder.session.ResumePoint;
-import com.eonmux.cadetcoder.session.SessionManager;
+import com.eonmux.cadetcoder.test.ModelStandIn;
 import com.eonmux.cadetcoder.test.StubbedProvider;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestClock;
+import com.eonmux.cadetcoder.testing.TestServices;
+import com.eonmux.cadetcoder.util.ExitCode;
+import com.eonmux.cadetcoder.util.InterruptSignal;
+import java.util.function.Supplier;
 
 import org.junit.After;
 import org.junit.Before;
@@ -40,6 +42,17 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class AnInterruptedRunIsResumedWhereItStoppedTest {
 
+    /**
+     * Who answers: each run a test starts names the stub that answers it, and a resume is answered
+     * by a second stub over the same services, whose session holds what the first run saved.
+     */
+    private final ModelStandIn model    = new ModelStandIn(
+            StubbedProvider.failing("this test puts nothing to the model"));
+    private final TestServices services = TestServices.answeredBy(model);
+
+    /** When the points a test saves by hand were interrupted. */
+    private final TestClock clock = TestClock.standing();
+
     private static final String LIST_FILES = "ACTION_START\nCOMMAND: ls\nARGS: .\n"
                                              + "REASON: see what is there\nACTION_END";
 
@@ -50,7 +63,6 @@ public class AnInterruptedRunIsResumedWhereItStoppedTest {
 
     @Before
     public void setUp() {
-        SessionManager.getInstance().clearResumePoint();
         output = new TestOutputCapture();
         output.startCapture();
     }
@@ -59,11 +71,10 @@ public class AnInterruptedRunIsResumedWhereItStoppedTest {
     public void tearDown() {
         output.stopCapture();
         InterruptSignal.clear();
-        SessionManager.getInstance().clearResumePoint();
     }
 
-    private static ResumePoint saved() {
-        return SessionManager.getInstance().getResumePoint().orElseThrow(
+    private ResumePoint saved() {
+        return services.session().getResumePoint().orElseThrow(
                 () -> new AssertionError("the interrupt saved no resume point"));
     }
 
@@ -73,10 +84,9 @@ public class AnInterruptedRunIsResumedWhereItStoppedTest {
 
     @Test
     public void aChatSavesItsRequestAndWhatItDidWhenItIsInterrupted() {
-        try (StubbedProvider ignored = StubbedProvider.interruptedAt(2, LIST_FILES)) {
-            assertThat(new ChatCommand().execute(new String[] {"tidy the notes"}))
-                    .isEqualTo(ExitCode.INTERRUPTED);
-        }
+        model.answerWith(StubbedProvider.interruptedAt(2, LIST_FILES));
+        assertThat(chat().execute(new String[] {"tidy the notes"}))
+                .isEqualTo(ExitCode.INTERRUPTED);
 
         ResumePoint point = saved();
         assertThat(point.kind()).isEqualTo(ResumePoint.CHAT);
@@ -87,64 +97,55 @@ public class AnInterruptedRunIsResumedWhereItStoppedTest {
 
     @Test
     public void aResumedChatIsShownTheRequestAndTheWorkBeforeTheInterrupt() {
-        try (StubbedProvider ignored = StubbedProvider.interruptedAt(2, LIST_FILES)) {
-            new ChatCommand().execute(new String[] {"tidy the notes"});
-        }
+        model.answerWith(StubbedProvider.interruptedAt(2, LIST_FILES));
+        chat().execute(new String[] {"tidy the notes"});
         InterruptSignal.clear();
 
-        try (StubbedProvider resumed = StubbedProvider.answering("SUCCESS: the notes are tidy")) {
-            assertThat(new ResumeCommand().execute(new String[0])).isEqualTo(ExitCode.OK);
+        StubbedProvider resumed =
+                model.answerWith(StubbedProvider.answering("SUCCESS: the notes are tidy"));
+        assertThat(services.command(ResumeCommand.class).execute(new String[0])).isEqualTo(ExitCode.OK);
 
-            String first = userPrompts(resumed).get(0);
-            assertThat(first).contains("tidy the notes")
-                             .contains("Command executed: ls")
-                             .contains("The user interrupted")
-                             .as("an action the interrupt stopped may be run again")
-                             .contains(ResumeBriefing.STOPPED_IS_NOT_REFUSED);
-            assertThat(userPrompts(resumed)).allMatch(
-                    prompt -> prompt.contains(ResumeBriefing.STOPPED_IS_NOT_REFUSED));
-        }
-        assertThat(SessionManager.getInstance().getResumePoint())
+        String first = userPrompts(resumed).get(0);
+        assertThat(first).contains("tidy the notes")
+                         .contains("Command executed: ls")
+                         .contains("The user interrupted")
+                         .as("an action the interrupt stopped may be run again")
+                         .contains(ResumeBriefing.STOPPED_IS_NOT_REFUSED);
+        assertThat(userPrompts(resumed)).allMatch(
+                prompt -> prompt.contains(ResumeBriefing.STOPPED_IS_NOT_REFUSED));
+        assertThat(services.session().getResumePoint())
                 .as("a run that was carried on to its end leaves nothing to resume")
                 .isEmpty();
     }
 
     @Test
     public void aResumedChatKeepsTheUberModeQuestionsItHadPassed() {
-        com.eonmux.cadetcoder.config.Configuration.AiConfig ai =
-                com.eonmux.cadetcoder.config.ConfigManager.getInstance().getConfig().getAi();
-        boolean wasOn = ai.isUberMode();
-        ai.setUberMode(true);
-        try {
-            int passed = UberMode.questionCount() - 1;
-            SessionManager.getInstance().setResumePoint(ResumePoint.chat(
-                    List.of("tidy the notes"),
-                    new ResumePoint.Chat("tidy the notes", List.of("System: did some work"),
-                                         passed)));
+        services.settings().getAi().setUberMode(true);
+        int passed = UberMode.questionCount() - 1;
+        services.session().setResumePoint(ResumePoint.chat(
+                List.of("tidy the notes"),
+                new ResumePoint.Chat("tidy the notes", List.of("System: did some work"),
+                                     passed),
+                clock));
 
-            try (StubbedProvider ignored = StubbedProvider.answering("SUCCESS: done")) {
-                assertThat(new ResumeCommand().execute(new String[0])).isEqualTo(ExitCode.OK);
-            }
+        model.answerWith(StubbedProvider.answering("SUCCESS: done"));
+        assertThat(services.command(ResumeCommand.class).execute(new String[0])).isEqualTo(ExitCode.OK);
 
-            int last = UberMode.questionCount();
-            assertThat(output.getOutput())
-                    .contains("(" + last + " of " + last + ")")
-                    .doesNotContain("(1 of " + last + ")");
-        } finally {
-            ai.setUberMode(wasOn);
-        }
+        int last = UberMode.questionCount();
+        assertThat(output.getOutput())
+                .contains("(" + last + " of " + last + ")")
+                .doesNotContain("(1 of " + last + ")");
     }
 
     @Test
     public void aRunInterruptedAgainReplacesTheResumePoint() {
-        try (StubbedProvider ignored = StubbedProvider.interruptedAt(2, LIST_FILES)) {
-            new ChatCommand().execute(new String[] {"tidy the notes"});
-        }
+        model.answerWith(StubbedProvider.interruptedAt(2, LIST_FILES));
+        chat().execute(new String[] {"tidy the notes"});
         InterruptSignal.clear();
 
-        try (StubbedProvider ignored = StubbedProvider.interruptedAt(1, LIST_FILES)) {
-            assertThat(new ResumeCommand().execute(new String[0])).isEqualTo(ExitCode.INTERRUPTED);
-        }
+        model.answerWith(StubbedProvider.interruptedAt(1, LIST_FILES));
+        assertThat(services.command(ResumeCommand.class).execute(new String[0]))
+                .isEqualTo(ExitCode.INTERRUPTED);
 
         assertThat(saved().chat().request()).isEqualTo("tidy the notes");
         assertThat(String.join("\n", saved().chat().transcript()))
@@ -155,11 +156,9 @@ public class AnInterruptedRunIsResumedWhereItStoppedTest {
     @Test
     public void aLoopCarriesOnFromTheInterruptedPassWithThePassesLeft() {
         // Pass 1 finishes. Pass 2 runs one action and is interrupted at its next request.
-        try (StubbedProvider ignored = StubbedProvider.interruptedAt(3, "SUCCESS: pass one done",
-                                                                     LIST_FILES)) {
-            assertThat(new LoopCommand().execute(new String[] {"--times=3", "tidy", "up"}))
-                    .isEqualTo(ExitCode.INTERRUPTED);
-        }
+        model.answerWith(StubbedProvider.interruptedAt(3, "SUCCESS: pass one done", LIST_FILES));
+        assertThat(services.command(LoopCommand.class).execute(new String[] {"--times=3", "tidy", "up"}))
+                .isEqualTo(ExitCode.INTERRUPTED);
         ResumePoint point = saved();
         assertThat(point.kind()).isEqualTo(ResumePoint.LOOP);
         assertThat(point.loop().pass()).isEqualTo(2);
@@ -170,51 +169,48 @@ public class AnInterruptedRunIsResumedWhereItStoppedTest {
                 .isEqualTo(1);
         InterruptSignal.clear();
 
-        try (StubbedProvider resumed = StubbedProvider.answering("SUCCESS: finished pass two",
-                                                                 "SUCCESS: pass three done")) {
-            assertThat(new ResumeCommand().execute(new String[0])).isEqualTo(ExitCode.OK);
+        StubbedProvider resumed = model.answerWith(
+                StubbedProvider.answering("SUCCESS: finished pass two", "SUCCESS: pass three done"));
+        assertThat(services.command(ResumeCommand.class).execute(new String[0])).isEqualTo(ExitCode.OK);
 
-            List<String> prompts = userPrompts(resumed);
-            assertThat(prompts).hasSize(2);
-            assertThat(prompts.get(0)).contains("pass 2 of 3").contains("Command executed: ls");
-            assertThat(prompts.get(1)).contains("pass 3 of 3").contains("finished pass two");
-            assertThat(prompts).noneMatch(prompt -> prompt.contains("pass 1 of 3"));
-        }
+        List<String> prompts = userPrompts(resumed);
+        assertThat(prompts).hasSize(2);
+        assertThat(prompts.get(0)).contains("pass 2 of 3").contains("Command executed: ls");
+        assertThat(prompts.get(1)).contains("pass 3 of 3").contains("finished pass two");
+        assertThat(prompts).noneMatch(prompt -> prompt.contains("pass 1 of 3"));
     }
 
     @Test
     public void aChatCutOffFromTheModelPartWaySavesWhatItDid() {
-        try (StubbedProvider ignored = StubbedProvider.refusingAt(2, LIST_FILES)) {
-            assertThat(new ChatCommand().execute(new String[] {"tidy the notes"}))
-                    .isEqualTo(ExitCode.UNREACHABLE);
-        }
+        model.answerWith(StubbedProvider.refusingAt(2, LIST_FILES));
+        assertThat(chat().execute(new String[] {"tidy the notes"}))
+                .isEqualTo(ExitCode.UNREACHABLE);
 
         assertThat(String.join("\n", saved().chat().transcript())).contains("Command executed: ls");
     }
 
     @Test
     public void aChatCutOffBeforeItDidAnythingLeavesTheEarlierPointAlone() {
-        SessionManager.getInstance().setResumePoint(ResumePoint.loop(
+        services.session().setResumePoint(ResumePoint.loop(
                 ResumePoint.LOOP, List.of("--times=2", "tidy", "up"),
-                new ResumePoint.Loop(2, 2, 3, null, null)));
+                new ResumePoint.Loop(2, 2, 3, null, null), clock));
 
-        try (StubbedProvider ignored = StubbedProvider.refusingAt(1, "never asked for")) {
-            assertThat(new ChatCommand().execute(new String[] {"something else"}))
-                    .isEqualTo(ExitCode.UNREACHABLE);
-        }
+        model.answerWith(StubbedProvider.refusingAt(1, "never asked for"));
+        assertThat(chat().execute(new String[] {"something else"}))
+                .isEqualTo(ExitCode.UNREACHABLE);
 
         assertThat(saved().kind()).isEqualTo(ResumePoint.LOOP);
     }
 
     @Test
     public void aResumedLoopCutOffFromTheModelSavesThePassItWasOn() {
-        SessionManager.getInstance().setResumePoint(ResumePoint.loop(
+        services.session().setResumePoint(ResumePoint.loop(
                 ResumePoint.LOOP, List.of("--times=3", "tidy", "up"),
-                new ResumePoint.Loop(2, 3, 4, "pass one said this", null)));
+                new ResumePoint.Loop(2, 3, 4, "pass one said this", null), clock));
 
-        try (StubbedProvider ignored = StubbedProvider.refusingAt(2, LIST_FILES)) {
-            assertThat(new ResumeCommand().execute(new String[0])).isEqualTo(ExitCode.UNREACHABLE);
-        }
+        model.answerWith(StubbedProvider.refusingAt(2, LIST_FILES));
+        assertThat(services.command(ResumeCommand.class).execute(new String[0]))
+                .isEqualTo(ExitCode.UNREACHABLE);
 
         ResumePoint point = saved();
         assertThat(point.loop().pass()).isEqualTo(2);
@@ -226,9 +222,8 @@ public class AnInterruptedRunIsResumedWhereItStoppedTest {
     @Test
     public void secretsInTheRunAreNotSaved() {
         String key = "sk-live0123456789abcdef";
-        try (StubbedProvider ignored = StubbedProvider.interruptedAt(2, LIST_FILES)) {
-            new ChatCommand().execute(new String[] {"deploy with the key " + key});
-        }
+        model.answerWith(StubbedProvider.interruptedAt(2, LIST_FILES));
+        chat().execute(new String[] {"deploy with the key " + key});
 
         ResumePoint point = saved();
         assertThat(point.chat().request()).doesNotContain(key);
@@ -238,19 +233,19 @@ public class AnInterruptedRunIsResumedWhereItStoppedTest {
 
     @Test
     public void aLoopInterruptedBetweenPassesStartsTheNextPass() {
-        SessionManager.getInstance().setResumePoint(ResumePoint.loop(
+        services.session().setResumePoint(ResumePoint.loop(
                 ResumePoint.LOOPFRESH, List.of("--times=2", "tidy", "up"),
-                new ResumePoint.Loop(2, 2, 5, "pass one said this", null)));
+                new ResumePoint.Loop(2, 2, 5, "pass one said this", null), clock));
 
-        try (StubbedProvider resumed = StubbedProvider.answering("SUCCESS: pass two done")) {
-            assertThat(new ResumeCommand().execute(new String[0])).isEqualTo(ExitCode.OK);
+        StubbedProvider resumed =
+                model.answerWith(StubbedProvider.answering("SUCCESS: pass two done"));
+        assertThat(services.command(ResumeCommand.class).execute(new String[0])).isEqualTo(ExitCode.OK);
 
-            List<String> prompts = userPrompts(resumed);
-            assertThat(prompts).hasSize(1);
-            assertThat(prompts.get(0)).contains("pass 2 of 2")
-                                      .as("loopfresh tells a pass nothing of the last")
-                                      .doesNotContain("pass one said this");
-        }
+        List<String> prompts = userPrompts(resumed);
+        assertThat(prompts).hasSize(1);
+        assertThat(prompts.get(0)).contains("pass 2 of 2")
+                                  .as("loopfresh tells a pass nothing of the last")
+                                  .doesNotContain("pass one said this");
     }
 
     @Test
@@ -271,8 +266,7 @@ public class AnInterruptedRunIsResumedWhereItStoppedTest {
         AtomicReference<RunRequest> asked = new AtomicReference<>();
         RunOutcome finished = new RunOutcome(
                 new RunResult(RunStatus.DONE, 1, 1, 2, 0, "fixed"), new RunRecord(record));
-        int exit = new ResumeCommand(ChatCommand::new, () -> agentAnswering(asked, finished),
-                                     WorkersCommand::new).execute(new String[0]);
+        int exit = resumingAgentsIn(() -> agentAnswering(asked, finished)).execute(new String[0]);
 
         assertThat(exit).isEqualTo(ExitCode.OK);
         assertThat(asked.get().task()).startsWith("fix the parser")
@@ -287,15 +281,12 @@ public class AnInterruptedRunIsResumedWhereItStoppedTest {
     @Test
     public void anAgentInterruptedWhileTheModelAnsweredKeepsItsRecord() throws Exception {
         Path record = folder.newFolder("20260101-000000-cut").toPath();
-        AgentCommand agent = new AgentCommand() {
-            @Override
-            protected RunOutcome underTheHarness(RunRequest request, boolean verbose,
-                                                 QueuedMessages.Conversation conversation) {
-                InterruptSignal.request();
-                throw new RunCutShort(new RunRecord(record),
-                                      LLMException.stopped(null, "stub", null, null));
-            }
-        };
+        AgentCommand agent = new AgentCommand(services.registry(), services.harness(),
+                                              (request, binding) -> {
+            binding.recordKept().accept(new RunRecord(record));
+            InterruptSignal.request();
+            throw LLMException.stopped(null, "stub", null, null);
+        });
 
         assertThat(agent.execute(new String[] {"-y", "fix the parser"}))
                 .isEqualTo(ExitCode.INTERRUPTED);
@@ -309,23 +300,21 @@ public class AnInterruptedRunIsResumedWhereItStoppedTest {
         Files.writeString(new RunRecord(first).notes(), "The bug is in Parser.readHeader.\n");
         Path second = folder.newFolder("20260101-000100-two").toPath();
         Files.writeString(new RunRecord(second).notes(), "The fix needs a test for empty headers.\n");
-        SessionManager.getInstance().setResumePoint(ResumePoint.agent(
+        services.session().setResumePoint(ResumePoint.agent(
                 List.of("-y", "fix the parser"),
-                new ResumePoint.Agent(first.toString(), List.of(), null, 0)));
+                new ResumePoint.Agent(first.toString(), List.of(), null, 0), clock));
 
         RunOutcome calledOff = new RunOutcome(
                 new RunResult(RunStatus.STOPPED, 1, 1, 2, 0, "stopped by the user"),
                 new RunRecord(second));
-        assertThat(new ResumeCommand(ChatCommand::new,
-                                     () -> agentAnswering(new AtomicReference<>(), calledOff),
-                                     WorkersCommand::new).execute(new String[0]))
+        assertThat(resumingAgentsIn(() -> agentAnswering(new AtomicReference<>(), calledOff))
+                           .execute(new String[0]))
                 .isEqualTo(ExitCode.INTERRUPTED);
 
         AtomicReference<RunRequest> asked = new AtomicReference<>();
         RunOutcome finished = new RunOutcome(
                 new RunResult(RunStatus.DONE, 1, 1, 2, 0, "fixed"), new RunRecord(second));
-        new ResumeCommand(ChatCommand::new, () -> agentAnswering(asked, finished),
-                          WorkersCommand::new).execute(new String[0]);
+        resumingAgentsIn(() -> agentAnswering(asked, finished)).execute(new String[0]);
 
         assertThat(asked.get().task()).contains("The bug is in Parser.readHeader.")
                                       .contains("The fix needs a test for empty headers.");
@@ -333,60 +322,54 @@ public class AnInterruptedRunIsResumedWhereItStoppedTest {
 
     @Test
     public void aResumedClassicAgentKeepsTheUberModeQuestionsItHadPassed() {
-        com.eonmux.cadetcoder.config.Configuration.AiConfig ai =
-                com.eonmux.cadetcoder.config.ConfigManager.getInstance().getConfig().getAi();
-        boolean wasOn = ai.isUberMode();
-        ai.setUberMode(true);
-        try {
-            SessionManager.getInstance().setResumePoint(ResumePoint.agent(
-                    List.of("-y", "--classic", "tidy the notes"),
-                    new ResumePoint.Agent(null, List.of("ls . -> exit 0: notes.md"), null,
-                                          UberMode.questionCount() - 1)));
+        services.settings().getAi().setUberMode(true);
+        services.session().setResumePoint(ResumePoint.agent(
+                List.of("-y", "--classic", "tidy the notes"),
+                new ResumePoint.Agent(null, List.of("ls . -> exit 0: notes.md"), null,
+                                      UberMode.questionCount() - 1),
+                clock));
 
-            try (StubbedProvider ignored = StubbedProvider.answering("TASK COMPLETE: done")) {
-                new ResumeCommand().execute(new String[0]);
-            }
+        model.answerWith(StubbedProvider.answering("TASK COMPLETE: done"));
+        services.command(ResumeCommand.class).execute(new String[0]);
 
-            int last = UberMode.questionCount();
-            assertThat(output.getOutput())
-                    .contains("(" + last + " of " + last + ")")
-                    .doesNotContain("(1 of " + last + ")");
-        } finally {
-            ai.setUberMode(wasOn);
-        }
+        int last = UberMode.questionCount();
+        assertThat(output.getOutput())
+                .contains("(" + last + " of " + last + ")")
+                .doesNotContain("(1 of " + last + ")");
     }
 
     @Test
     public void thereIsNothingToResumeUntilARunIsInterrupted() {
-        assertThat(new ResumeCommand().execute(new String[0])).isEqualTo(1);
+        assertThat(services.command(ResumeCommand.class).execute(new String[0])).isEqualTo(1);
         assertThat(output.getOutput()).contains("Nothing to resume");
     }
 
     @Test
     public void aRunFromAnotherProjectIsNotResumedHere() {
         ResumePoint elsewhere = new ResumePoint(ResumePoint.CHAT, "/somewhere/else",
-                System.currentTimeMillis(), ResumePoint.THIS_PROCESS, List.of("tidy"),
+                clock.millis(), ResumePoint.THIS_PROCESS, List.of("tidy"),
                 new ResumePoint.Chat("tidy", List.of(), 0), null, null, null, null, null);
-        SessionManager.getInstance().setResumePoint(elsewhere);
+        services.session().setResumePoint(elsewhere);
 
-        assertThat(new ResumeCommand().execute(new String[0])).isEqualTo(1);
+        assertThat(services.command(ResumeCommand.class).execute(new String[0])).isEqualTo(1);
         assertThat(output.getAllOutput()).contains("/somewhere/else");
-        assertThat(SessionManager.getInstance().getResumePoint())
+        assertThat(services.session().getResumePoint())
                 .as("it is kept for when CadetCoder runs in that project")
                 .isPresent();
     }
 
     @Test
     public void showSaysWhatWouldBeResumedAndDiscardForgetsIt() {
-        SessionManager.getInstance().setResumePoint(ResumePoint.chat(List.of("tidy the notes"),
-                new ResumePoint.Chat("tidy the notes", List.of(), 0)));
+        services.session().setResumePoint(ResumePoint.chat(List.of("tidy the notes"),
+                new ResumePoint.Chat("tidy the notes", List.of(), 0), clock));
 
-        assertThat(new ResumeCommand().execute(new String[] {"show"})).isEqualTo(ExitCode.OK);
+        assertThat(services.command(ResumeCommand.class).execute(new String[] {"show"})).isEqualTo(ExitCode.OK);
         assertThat(output.getOutput()).contains("tidy the notes");
-        assertThat(SessionManager.getInstance().getResumePoint()).isPresent();
+        assertThat(services.session().getResumePoint()).isPresent();
 
-        assertThat(new ResumeCommand().execute(new String[] {"discard"})).isEqualTo(ExitCode.OK);
-        assertThat(SessionManager.getInstance().getResumePoint()).isEmpty();
+        assertThat(services.command(ResumeCommand.class).execute(new String[] {"discard"}))
+                .isEqualTo(ExitCode.OK);
+        assertThat(services.session().getResumePoint()).isEmpty();
     }
 
     @Test
@@ -394,15 +377,23 @@ public class AnInterruptedRunIsResumedWhereItStoppedTest {
         assertThat(ModelDispatch.startsALoop("resume")).isTrue();
     }
 
-    private static AgentCommand agentAnswering(AtomicReference<RunRequest> asked,
-                                               RunOutcome answer) {
-        return new AgentCommand() {
-            @Override
-            protected RunOutcome underTheHarness(RunRequest request, boolean verbose,
-                                                 QueuedMessages.Conversation conversation) {
-                asked.set(request);
-                return answer;
-            }
-        };
+    private AgentCommand agentAnswering(AtomicReference<RunRequest> asked, RunOutcome answer) {
+        return new AgentCommand(services.registry(), services.harness(), (request, binding) -> {
+            asked.set(request);
+            return answer;
+        });
+    }
+
+    /** A resume whose agents come from {@code agents}; every other kind of run is the program's own. */
+    private ResumeCommand resumingAgentsIn(Supplier<AgentCommand> agents) {
+        ResumableRuns standard = services.resumableRuns();
+        return new ResumeCommand(new ResumableRuns(standard.chats(), agents, standard.loops(),
+                                                   standard.workers()),
+                                 services.services().session(), services.background(),
+                                 services.clock());
+    }
+
+    private ChatCommand chat() {
+        return new ChatCommand(services.registry(), services.conversation(), services.actionRules());
     }
 }

@@ -62,6 +62,10 @@ public class AbranchIsPushedWhereItWasAskedToGoTest {
         });
     }
 
+    private static PushOptions recordingTheUpstreamOf(String branch) {
+        return new PushOptions(PushOptions.History.KEEP, branch, PushOptions.Upstream.RECORD);
+    }
+
     @Test
     public void aPlainPushIsNotForcedAndNamesNoRefspec() throws Exception {
         try (MockedConstruction<Git> ignored = withMockedGit()) {
@@ -75,7 +79,8 @@ public class AbranchIsPushedWhereItWasAskedToGoTest {
     @Test
     public void forcingIsPassedThroughToJgit() throws Exception {
         try (MockedConstruction<Git> ignored = withMockedGit()) {
-            new GitIntegration().push(true, null, false);
+            new GitIntegration().push(new PushOptions(PushOptions.History.OVERWRITE, null,
+                                                      PushOptions.Upstream.LEAVE));
 
             verify(jgitPush).setForce(true);
         }
@@ -84,7 +89,8 @@ public class AbranchIsPushedWhereItWasAskedToGoTest {
     @Test
     public void aNamedBranchIsPushedRatherThanWhicheverIsCheckedOut() throws Exception {
         try (MockedConstruction<Git> ignored = withMockedGit()) {
-            new GitIntegration().push(false, "release-2", false);
+            new GitIntegration().push(new PushOptions(PushOptions.History.KEEP, "release-2",
+                                                      PushOptions.Upstream.LEAVE));
 
             // Spelled out explicitly: left to the configured refspec, JGit pushes the CURRENT
             // branch, which is the one thing `-b release-2` is asking it not to do.
@@ -100,7 +106,7 @@ public class AbranchIsPushedWhereItWasAskedToGoTest {
         try (MockedConstruction<Git> ignored = withMockedGit()) {
             GitIntegration git = new GitIntegration();
 
-            assertThat(git.push(false, "feature-x", true)).isEmpty();
+            assertThat(git.push(recordingTheUpstreamOf("feature-x"))).isEmpty();
 
             // Git records the upstream after a successful push, and so does this: the branch now
             // tracks origin/feature-x, and the user is told so.
@@ -125,7 +131,7 @@ public class AbranchIsPushedWhereItWasAskedToGoTest {
         })) {
             GitIntegration git = new GitIntegration();
 
-            assertThat(git.push(false, "feature-x", true)).isNotEmpty();
+            assertThat(git.push(recordingTheUpstreamOf("feature-x"))).isNotEmpty();
 
             // The commits never reached the remote, so a tracking entry pointing at them would
             // record a relationship that does not exist.

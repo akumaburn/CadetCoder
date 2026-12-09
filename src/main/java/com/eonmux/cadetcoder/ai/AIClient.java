@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.ai;
 
+import com.eonmux.cadetcoder.ai.request.PromptData;
 import java.util.Map;
 
 /**
@@ -12,8 +13,13 @@ public interface AIClient {
      * @param promptData The prompt to send
      * @param parameters Additional parameters for the model
      * @return The AI model's response
+     * @throws com.eonmux.cadetcoder.net.LLMException when the provider does not yield a completion,
+     *                                                typed by why
+     * @throws IllegalStateException                  when the client is not available to be asked
+     * @throws IllegalArgumentException               when the request cannot be built, as for an
+     *                                                endpoint that is not a valid address
      */
-    String complete(PromptData promptData, Map<String, Object> parameters) throws Exception;
+    String complete(PromptData promptData, Map<String, Object> parameters);
 
     /**
      * Checks if the AI client is available
@@ -36,7 +42,7 @@ public interface AIClient {
      *
      * <p>Every client here drops images the wire cannot carry or the model cannot read, inside
      * {@link #complete}, because that is where the backend and the model id are known. The decision
-     * was therefore invisible to the caller, and {@code AIManager} marked the turn's attachment
+     * was therefore invisible to the caller, and {@code CompletionService} marked the turn's attachment
      * delivered on the strength of having attached it -- so a picture dropped by
      * {@link ImageChannel} was recorded as shown to a model that never saw it, and
      * {@link PromptAttachments}, whose whole contract is that an attachment is spent once delivered

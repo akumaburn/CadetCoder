@@ -20,7 +20,7 @@ class ArecoveryIsLearntWhenItIsAcceptedTest {
 
     @Test
     void producingTextIsNotYetArecovery() {
-        ErrorRecoveryManager manager = new ErrorRecoveryManager();
+        ReplyRecovery manager = new ReplyRecovery();
 
         manager.attemptRecovery("just some prose about the file",
                                 new ParsingContext.Builder("do the work").build(), AN_ERROR);
@@ -32,7 +32,7 @@ class ArecoveryIsLearntWhenItIsAcceptedTest {
 
     @Test
     void whatWasAcceptedIsWhatIsRemembered() {
-        ErrorRecoveryManager manager = new ErrorRecoveryManager();
+        ReplyRecovery manager = new ReplyRecovery();
 
         manager.attemptRecovery("just some prose about the file",
                                 new ParsingContext.Builder("do the work").build(), AN_ERROR);
@@ -44,7 +44,7 @@ class ArecoveryIsLearntWhenItIsAcceptedTest {
 
     @Test
     void theErrorIsStillCountedEvenWhenNothingWasAccepted() {
-        ErrorRecoveryManager manager = new ErrorRecoveryManager();
+        ReplyRecovery manager = new ReplyRecovery();
 
         manager.attemptRecovery("just some prose about the file",
                                 new ParsingContext.Builder("do the work").build(), AN_ERROR);

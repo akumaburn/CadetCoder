@@ -2,6 +2,7 @@ package com.eonmux.cadetcoder.commands;
 
 import com.eonmux.cadetcoder.logging.ObservabilityLogger;
 
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -144,6 +145,33 @@ final class PathArgument {
             return NONE;
         }
         return index;
+    }
+
+    /**
+     * The paths a command names: every file a {@code multiread} will read, with its globs expanded;
+     * the directory a {@code grep} searches; otherwise the one argument {@link #indexFor} points at.
+     *
+     * @param command   the command about to be dispatched
+     * @param arguments its arguments; may be {@code null}
+     * @param log       where to report a command the table does not know; may be {@code null}
+     * @return the paths, in order; empty when the command names none
+     */
+    static List<String> pathsNamed(String command, String[] arguments, LoggingCommandSupport log) {
+        if (arguments == null || arguments.length == 0) {
+            return List.of();
+        }
+        if ("multiread".equals(command)) {
+            return MultiReadCommand.filesNamed(arguments);
+        }
+        if ("grep".equals(command)) {
+            String root = GrepCommand.searchRoot(arguments);
+            return root == null ? List.of() : List.of(root);
+        }
+        int index = indexFor(command, log);
+        if (index < 0 || arguments.length <= index || arguments[index] == null) {
+            return List.of();
+        }
+        return List.of(arguments[index]);
     }
 
     /** Every command the table covers, so a coverage check can compare it against the registry. */

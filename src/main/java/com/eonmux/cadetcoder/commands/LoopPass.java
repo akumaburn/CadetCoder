@@ -19,6 +19,9 @@ package com.eonmux.cadetcoder.commands;
  * inside a pass -- a worker, or a command a model asked for -- is a run of its own, and its
  * iterations are not the pass's iterations. Called from such a thread this says nothing, which is
  * what a run with no pass around it should say.</p>
+ *
+ * <p>Thread-safe: the pass being run is kept per thread, so loops on different threads each see
+ * their own.</p>
  */
 public final class LoopPass {
 
@@ -42,6 +45,11 @@ public final class LoopPass {
         }
     }
 
+    /**
+     * The pass the calling thread's loop is running, or {@code null} outside a loop.
+     *
+     * <p>Per-thread context, not shared state: a loop sets and clears it on its own thread.</p>
+     */
     private static final ThreadLocal<Place> CURRENT = new ThreadLocal<>();
 
     private LoopPass() {

@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import org.junit.After;
 import org.junit.Before;
@@ -52,7 +53,7 @@ public class AmistypedVerbIsNotAtaskTest {
     @Test
     public void asentenceIsAtaskHoweverItBegins() {
         assertThat(WorkersCommand.verbsResembling("stop the memory leak in the indexer")).isEmpty();
-        assertThat(WorkersCommand.verbsResembling("list every caller of ConfigManager")).isEmpty();
+        assertThat(WorkersCommand.verbsResembling("list every caller of ConfigStore")).isEmpty();
         assertThat(WorkersCommand.verbsResembling("review the retry logic")).isEmpty();
     }
 
@@ -67,7 +68,8 @@ public class AmistypedVerbIsNotAtaskTest {
     /** The refusal happens before anything is started, and says how to insist. */
     @Test
     public void nothingIsStartedAndTheWayRoundIsGiven() {
-        int exitCode = new WorkersCommand().execute(new String[] {"staus"});
+        int exitCode = TestServices.create().command(WorkersCommand.class)
+                                   .execute(new String[] {"staus"});
 
         assertThat(exitCode).isEqualTo(1);
         String output = outputCapture.getAllOutput();

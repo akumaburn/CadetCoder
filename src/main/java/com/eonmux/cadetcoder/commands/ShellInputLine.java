@@ -4,6 +4,7 @@ import com.eonmux.cadetcoder.ui.Glyphs;
 import com.eonmux.cadetcoder.ui.TuiTheme;
 
 import dev.tamboui.buffer.Buffer;
+import dev.tamboui.layout.Position;
 import dev.tamboui.layout.Rect;
 import dev.tamboui.style.Style;
 import dev.tamboui.terminal.Frame;
@@ -39,15 +40,18 @@ final class ShellInputLine {
     /**
      * What the input line is for this frame.
      *
+     * @param typed      what has been typed and where the caret is
      * @param prompting  whether a command is waiting for an answer
      * @param promptText what it asked, when it is
      * @param ghostText  the predicted rest of the command name, empty when there is no prediction
      * @param secret     whether what is typed is drawn as one mark per character, for a key
      */
-    record View(boolean prompting, String promptText, String ghostText, boolean secret) {
+    record View(TextInputState typed, boolean prompting, String promptText, String ghostText,
+                boolean secret) {
 
-        View(boolean prompting, String promptText, String ghostText) {
-            this(prompting, promptText, ghostText, false);
+        /** @return this view as it is drawn: a secret's characters replaced by marks */
+        View drawn() {
+            return secret ? new View(masked(typed), prompting, promptText, ghostText, true) : this;
         }
     }
 
@@ -57,60 +61,68 @@ final class ShellInputLine {
     /**
      * Draws the input region.
      *
+     * <p>A rule, a heading row and a borderless field, matching the console: a boxed input put a
+     * border character at both ends of the line being typed and two more full-width rules around
+     * it. The rule above the heading is the one edge worth drawing -- it separates what you are
+     * about to type from everything that has already happened, and it sits outside the transcript,
+     * so nothing copied out of the console carries it.</p>
+     *
      * @param frame the frame being built
      * @param rect  the region the input line occupies
      * @param theme the active theme
-     * @param state what has been typed and where the caret is
-     * @param view  what the line is for this frame
+     * @param view  what has been typed, and what the line is for this frame
      */
-    void render(Frame frame, Rect rect, TuiTheme theme, TextInputState typed, View view) {
-        TextInputState state = view.secret() ? masked(typed) : typed;
-        Style fieldStyle  = ShellWidgets.nonNull(theme == null ? null : theme.getFieldActive());
-        Style windowStyle = ShellWidgets.nonNull(theme == null ? null : theme.getWindowBackground());
-        Style accentStyle = ShellWidgets.nonNull(theme == null ? null : theme.getAccent1());
+    void render(Frame frame, Rect rect, TuiTheme theme, View view) {
+        View  shown       = view.drawn();
+        Style borderStyle = ShellWidgets.nonNull(
+                theme == null ? null : view.prompting() ? theme.getAccent1() : theme.getFieldActive());
 
-        boolean prompt = view.prompting();
-        String  where  = ShellWidgets.shortPath(System.getProperty("user.dir"),
-                                                System.getProperty("user.home"),
-                                                Math.max(0, rect.width() / 2));
-        Style borderStyle = prompt ? accentStyle : fieldStyle;
-
-        // A rule, a heading row and a borderless field, matching the console: a boxed input put a
-        // border character at both ends of the line being typed and two more full-width rules
-        // around it. The rule above the heading is the one edge worth drawing -- it separates what
-        // you are about to type from everything that has already happened, and it sits outside the
-        // transcript, so nothing copied out of the console carries it.
         List<Rect> region = ShellWidgets.dividedRegion(rect);
         ShellWidgets.sectionTitle(frame, region.get(0),
                                   glyphs.rule(region.get(0).width()), borderStyle);
         ShellWidgets.sectionTitle(frame, region.get(1),
-                                  heading(prompt, view.promptText(), where, glyphs,
-                                          region.get(1).width()),
-                                  borderStyle);
-        Rect fieldRect = region.get(2);
+                                  heading(view, rect.width(), region.get(1).width()), borderStyle);
 
+        Rect  fieldRect  = region.get(2);
         Block inputBlock = Block.builder()
                 .borders(Borders.NONE)
-                .style(windowStyle)
+                .style(ShellWidgets.nonNull(theme == null ? null : theme.getWindowBackground()))
                 .build();
-        TextInput input = TextInput.builder()
-                .block(inputBlock)
-                .style(fieldStyle)
-                .placeholder(prompt ? "" : "Type '/' for a command " + glyphs.dash()
-                                     + " Right accepts the suggestion, F1 for help")
-                .build();
-        frame.renderStatefulWidget(input, fieldRect, state);
+        frame.renderStatefulWidget(field(inputBlock, theme, view), fieldRect, shown.typed());
+        placeCaret(frame, inputBlock.inner(fieldRect), theme, shown);
+    }
 
-        // Place the terminal cursor inside the input field
-        Rect inputInner = inputBlock.inner(fieldRect);
-        if (!inputInner.isEmpty()) {
-            int cursorX = ShellWidgets.cursorColumn(state.text(), state.cursorPosition(),
-                                                    inputInner.left(), inputInner.width());
-            if (!view.secret()) {
-                renderCompletionHint(frame, inputInner, cursorX, theme, state, view.ghostText());
-            }
-            frame.setCursorPosition(cursorX, inputInner.top());
+    /** The field the line is typed into, with the typing hint while nothing is being asked. */
+    private TextInput field(Block block, TuiTheme theme, View view) {
+        return TextInput.builder()
+                .block(block)
+                .style(ShellWidgets.nonNull(theme == null ? null : theme.getFieldActive()))
+                .placeholder(view.prompting() ? "" : "Type '/' for a command " + glyphs.dash()
+                                                     + " Right accepts the suggestion, F1 for help")
+                .build();
+    }
+
+    /**
+     * Places the terminal cursor inside the field, and draws the suggestion after it.
+     *
+     * @param frame the frame being built
+     * @param inner the field's text area
+     * @param theme the active theme
+     * @param view  what is drawn in the field, a secret already masked
+     */
+    private static void placeCaret(Frame frame, Rect inner, TuiTheme theme, View view) {
+        if (inner.isEmpty()) {
+            return;
         }
+        TextInputState state   = view.typed();
+        int            cursorX = ShellColumns.cursorColumn(state.text(), state.cursorPosition(),
+                                                           inner.left(), inner.width());
+        if (!view.secret()) {
+            String hint = visibleHint(state, view.ghostText(),
+                                      inner.left() + inner.width() - cursorX);
+            drawHint(frame, new Position(cursorX, inner.top()), hint, theme);
+        }
+        frame.setCursorPosition(cursorX, inner.top());
     }
 
     /**
@@ -129,24 +141,41 @@ final class ShellInputLine {
         return marks;
     }
 
+    /** The heading for this frame: the command's question, or where commands will run. */
+    private String heading(View view, int regionWidth, int columns) {
+        if (view.prompting()) {
+            return questionHeading(view.promptText(), glyphs, columns);
+        }
+        return commandHeading(ShellLabels.shortPath(System.getProperty("user.dir"),
+                                                     System.getProperty("user.home"),
+                                                     Math.max(0, regionWidth / 2)),
+                              glyphs);
+    }
+
     /**
-     * What the heading above the input line says.
+     * The heading above the input line while a command waits for an answer.
      *
-     * @param prompting  whether a command is waiting for an answer
-     * @param promptText what it asked, when it is
-     * @param where      the working directory, already shortened, or empty when there is none
+     * <p>The whole bar, less the " ? " before the question and the space after it. A question often
+     * ends in what it wants typed, such as "(y/n)", so cutting it short to a title's budget cut off
+     * the part that says how to answer.</p>
+     *
+     * @param promptText what the command asked
      * @param glyphs     the marks this terminal can draw
      * @param columns    the width of the bar the heading is drawn on
      * @return the heading, already spaced for the bar it is drawn on
      */
-    static String heading(boolean prompting, String promptText, String where, Glyphs glyphs,
-                          int columns) {
-        if (prompting) {
-            // The whole bar, less the " ? " before the question and the space after it. A question
-            // often ends in what it wants typed, such as "(y/n)", so cutting it short to a title's
-            // budget cut off the part that says how to answer.
-            return " ? " + ShellWidgets.safeTitle(promptText, columns - 4, glyphs.ellipsis()) + " ";
-        }
+    static String questionHeading(String promptText, Glyphs glyphs, int columns) {
+        return " ? " + ShellLabels.safeTitle(promptText, columns - 4, glyphs.ellipsis()) + " ";
+    }
+
+    /**
+     * The heading above the input line while the shell waits for a command.
+     *
+     * @param where  the working directory, already shortened, or empty when there is none
+     * @param glyphs the marks this terminal can draw
+     * @return the heading, already spaced for the bar it is drawn on
+     */
+    static String commandHeading(String where, Glyphs glyphs) {
         if (where == null || where.isEmpty()) {
             return "  Command ";
         }
@@ -154,38 +183,37 @@ final class ShellInputLine {
     }
 
     /**
-     * Draws the predicted rest of the command name after what has been typed.
+     * The part of the predicted rest of the command name that fits after the caret.
+     *
+     * <p>Only ever shown at the end of the line: shown mid-line it would sit on top of the
+     * characters after the cursor. Cut by display width, not by character count: cutting by index
+     * can split a surrogate pair and leaves a wide character half-drawn over the text beside it.</p>
+     *
+     * @param state     what has been typed and where the caret is
+     * @param ghostText the predicted rest of the command name, or {@code null}
+     * @param available the columns between the caret and the end of the field
+     * @return the text to draw, empty when there is nothing to show
+     */
+    static String visibleHint(TextInputState state, String ghostText, int available) {
+        if (state.cursorPosition() < state.length() || available <= 0) {
+            return "";
+        }
+        return CharWidth.substringByWidth(ShellColumns.nz(ghostText), available);
+    }
+
+    /**
+     * Draws the suggestion after what has been typed.
      *
      * <p>Written into the frame buffer after the input widget has drawn, in the dim style, so it
      * reads as a suggestion rather than as text that is already there. {@code Right} at the end of
      * the line accepts it.</p>
      */
-    private static void renderCompletionHint(Frame frame, Rect inner, int cursorX, TuiTheme theme,
-                                             TextInputState state, String ghostText) {
-        // Only ever drawn at the end of the line: shown mid-line it would sit on top of the
-        // characters after the cursor.
-        if (state.cursorPosition() < state.length()) {
-            return;
-        }
-        String hint = ShellWidgets.nz(ghostText);
-        if (hint.isEmpty()) {
-            return;
-        }
+    private static void drawHint(Frame frame, Position at, String hint, TuiTheme theme) {
         Buffer buffer = frame.buffer();
-        if (buffer == null) {
+        if (hint.isEmpty() || buffer == null) {
             return;
         }
-        int available = inner.left() + inner.width() - cursorX;
-        if (available <= 0) {
-            return;
-        }
-        // By display width, not by character count: cutting by index can split a surrogate pair
-        // and leaves a wide character half-drawn over the text beside it.
-        hint = CharWidth.substringByWidth(hint, available);
-        if (hint.isEmpty()) {
-            return;
-        }
-        buffer.setString(cursorX, inner.top(), hint,
+        buffer.setString(at.x(), at.y(), hint,
                          ShellWidgets.nonNull(theme == null ? null : theme.getDim()));
     }
 }

@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.resume;
 
 import com.eonmux.cadetcoder.jobs.BackgroundJob;
+import com.eonmux.cadetcoder.jobs.BackgroundWork;
 import com.eonmux.cadetcoder.jobs.JobRegistry;
 import com.eonmux.cadetcoder.security.SecretRedactor;
 import com.eonmux.cadetcoder.session.ResumePoint;
@@ -11,7 +12,6 @@ import com.eonmux.cadetcoder.timers.TimerRegistry;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 
 /**
  * What a resumed run is told about what its interrupted run left in the background, and the
@@ -60,17 +60,18 @@ public final class ResumeBriefing {
      * Sets the point's timers again where this process does not hold them, and describes what
      * the interrupted run left in the background.
      *
-     * @param point where the run stopped
+     * @param point      where the run stopped
+     * @param background the jobs this process runs, and the timers it sets the point's timers in
      * @return the lines to tell the resumed run, or an empty string when there is nothing to tell
      */
-    public static String restore(ResumePoint point) {
+    public static String restore(ResumePoint point, BackgroundWork background) {
         List<String> lines = new ArrayList<>();
         if (!ResumePoint.WORKERS.equals(point.kind())) {
             lines.addAll(workers(point.workers()));
         }
-        lines.addAll(jobs(point.jobs()));
+        lines.addAll(jobs(point.jobs(), background.jobs()));
         if (!point.timersAreSet()) {
-            lines.addAll(timersSetAgain(point.timers()));
+            lines.addAll(timersSetAgain(point.timers(), background.timers()));
         }
         return String.join("\n", lines);
     }
@@ -90,41 +91,47 @@ public final class ResumeBriefing {
         return lines;
     }
 
-    private static List<String> jobs(List<ResumePoint.Job> jobs) {
+    private static List<String> jobs(List<ResumePoint.Job> jobs, JobRegistry running) {
         List<String> lines = new ArrayList<>();
         for (ResumePoint.Job job : jobs) {
             // The point keeps the command redacted, so the running job's command is compared the same.
-            Optional<BackgroundJob> here = JobRegistry.find(job.id())
+            BackgroundJob here = running.find(job.id())
                     .filter(found -> SecretRedactor.redactCommandLine(found.command())
-                                                   .equals(job.command()));
-            String state;
-            if (here.isEmpty()) {
-                state = "stopped when CadetCoder exited, so it does not run now. Start it again if "
-                        + "the work needs it.";
-            } else if (here.get().isDone()) {
-                state = "has ended since the interrupt.";
-            } else {
-                state = "is still running.";
-            }
+                                                   .equals(job.command()))
+                    .orElse(null);
             lines.add("Job " + job.id() + " (" + job.command()
                       + (job.description() == null || job.description().isBlank()
                          ? "" : ", " + job.description())
-                      + ") " + state);
+                      + ") " + stateOf(here));
         }
         return lines;
     }
 
-    private static List<String> timersSetAgain(List<ResumePoint.Timer> timers) {
+    /**
+     * Where a job the point names stands now, said as the end of a sentence about it.
+     *
+     * @param here the job as this process holds it, or {@code null} when it holds none by that
+     *             id and command
+     */
+    private static String stateOf(BackgroundJob here) {
+        if (here == null) {
+            return "stopped when CadetCoder exited, so it does not run now. Start it again if "
+                   + "the work needs it.";
+        }
+        return here.isDone() ? "has ended since the interrupt." : "is still running.";
+    }
+
+    private static List<String> timersSetAgain(List<ResumePoint.Timer> timers,
+                                               TimerRegistry registry) {
         List<String> lines = new ArrayList<>();
         for (ResumePoint.Timer timer : timers) {
             Duration every = Duration.ofSeconds(timer.intervalSeconds());
             String   about = "\"" + timer.instruction() + "\", every " + TimerInterval.render(every);
             try {
-                AgentTimer set = TimerRegistry.create(timer.instruction(), every,
-                                                      timer.firingsLeft());
+                AgentTimer set = registry.create(timer.instruction(), every, timer.firingsLeft());
                 lines.add("Timer " + about + " was set again as " + set.id()
                           + ", because this CadetCoder process did not hold it.");
-            } catch (RuntimeException refused) {
+            } catch (IllegalStateException | IllegalArgumentException refused) {
                 lines.add("Timer " + about + " could not be set again: " + refused.getMessage());
             }
         }

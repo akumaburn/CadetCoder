@@ -1,5 +1,9 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.agents.WorkerRegistry;
+import com.eonmux.cadetcoder.jobs.JobRegistry;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+
 import org.junit.Test;
 
 import java.util.List;
@@ -32,7 +36,8 @@ public class AClickLandsOnWhatWasDrawnTest {
     /** Two results: the first owns the first two lines, the second owns the rest. */
     private static final int[] TWO_RESULTS = {7, 7, 9, 9};
 
-    private final ShellConsoleView console = new ShellConsoleView();
+    private final ShellConsoleView console =
+            new ShellConsoleView(new BackgroundPanes(new WorkerRegistry(), new JobRegistry(ManualTicker.standing())));
 
     @Test
     public void beforeAnythingHasBeenDrawnThereIsNothingToClickOn() {
@@ -43,7 +48,7 @@ public class AClickLandsOnWhatWasDrawnTest {
 
     @Test
     public void aClickOnTheTopRowOfTheConsoleLandsOnTheTopLineDrawn() {
-        console.publish(FOUR_LINES, TWO_RESULTS, 3, 2, 40, 4, 0);
+        console.publish(new ShellHitMap(FOUR_LINES, TWO_RESULTS, 3, 2, 40, 4, 0));
 
         assertThat(console.documentRowAt(3)).isZero();
         assertThat(console.documentRowAt(4)).isEqualTo(1);
@@ -52,7 +57,7 @@ public class AClickLandsOnWhatWasDrawnTest {
 
     @Test
     public void aClickIsResolvedAgainstTheScrollOfTheFrameThatWasDrawn() {
-        console.publish(FOUR_LINES, TWO_RESULTS, 0, 0, 40, 2, 2);
+        console.publish(new ShellHitMap(FOUR_LINES, TWO_RESULTS, 0, 0, 40, 2, 2));
 
         assertThat(console.documentRowAt(0))
                 .as("the top row of a frame scrolled by two shows the third line")
@@ -62,7 +67,7 @@ public class AClickLandsOnWhatWasDrawnTest {
 
     @Test
     public void aClickAboveOrBelowTheConsoleLandsOnNothing() {
-        console.publish(FOUR_LINES, TWO_RESULTS, 3, 2, 40, 4, 0);
+        console.publish(new ShellHitMap(FOUR_LINES, TWO_RESULTS, 3, 2, 40, 4, 0));
 
         assertThat(console.documentRowAt(2)).isEqualTo(ShellConsoleView.NOTHING);
         assertThat(console.documentRowAt(7)).isEqualTo(ShellConsoleView.NOTHING);
@@ -71,7 +76,7 @@ public class AClickLandsOnWhatWasDrawnTest {
     @Test
     public void aClickPastTheEndOfAShortTranscriptLandsOnItsLastLine() {
         // A window taller than the transcript: the rows below the text are blank.
-        console.publish(FOUR_LINES, TWO_RESULTS, 0, 0, 40, 20, 0);
+        console.publish(new ShellHitMap(FOUR_LINES, TWO_RESULTS, 0, 0, 40, 20, 0));
 
         assertThat(console.documentRowAt(19))
                 .as("dragging into the blank space below should select to the end, not off it")
@@ -80,7 +85,7 @@ public class AClickLandsOnWhatWasDrawnTest {
 
     @Test
     public void aClickOnAnEmptyConsoleLandsOnNothing() {
-        console.publish(List.of(), new int[0], 0, 0, 40, 20, 0);
+        console.publish(new ShellHitMap(List.of(), new int[0], 0, 0, 40, 20, 0));
 
         assertThat(console.documentRowAt(0))
                 .as("row zero of an empty document is not a row")
@@ -90,7 +95,7 @@ public class AClickLandsOnWhatWasDrawnTest {
 
     @Test
     public void theColumnIsMeasuredFromTheLeftEdgeOfTheConsole() {
-        console.publish(FOUR_LINES, TWO_RESULTS, 0, 5, 40, 4, 0);
+        console.publish(new ShellHitMap(FOUR_LINES, TWO_RESULTS, 0, 5, 40, 4, 0));
 
         assertThat(console.documentColumnAt(5)).isZero();
         assertThat(console.documentColumnAt(9)).isEqualTo(4);
@@ -98,7 +103,7 @@ public class AClickLandsOnWhatWasDrawnTest {
 
     @Test
     public void aColumnLeftOfTheConsoleIsTheStartOfTheLine() {
-        console.publish(FOUR_LINES, TWO_RESULTS, 0, 5, 40, 4, 0);
+        console.publish(new ShellHitMap(FOUR_LINES, TWO_RESULTS, 0, 5, 40, 4, 0));
 
         assertThat(console.documentColumnAt(0))
                 .as("dragging out of the left gutter should select from the line's start")
@@ -107,7 +112,7 @@ public class AClickLandsOnWhatWasDrawnTest {
 
     @Test
     public void aFrameCannotHaveHiddenLessThanNoLines() {
-        console.publish(FOUR_LINES, TWO_RESULTS, 0, 0, 40, 4, -3);
+        console.publish(new ShellHitMap(FOUR_LINES, TWO_RESULTS, 0, 0, 40, 4, -3));
 
         assertThat(console.documentRowAt(0))
                 .as("a negative scroll is floored, not read as a row behind the first")
@@ -118,23 +123,23 @@ public class AClickLandsOnWhatWasDrawnTest {
 
     @Test
     public void theTextOfTheLastFrameIsWhatGetsCopied() {
-        console.publish(FOUR_LINES, TWO_RESULTS, 0, 0, 40, 4, 0);
+        console.publish(new ShellHitMap(FOUR_LINES, TWO_RESULTS, 0, 0, 40, 4, 0));
 
         assertThat(console.documentLines()).containsExactly("one", "two", "three", "four");
     }
 
     @Test
     public void aFrameWithNoLinesLeavesNothingToCopy() {
-        console.publish(FOUR_LINES, TWO_RESULTS, 0, 0, 40, 4, 0);
+        console.publish(new ShellHitMap(FOUR_LINES, TWO_RESULTS, 0, 0, 40, 4, 0));
 
-        console.publish(null, null, 0, 0, 40, 4, 0);
+        console.publish(new ShellHitMap(null, null, 0, 0, 40, 4, 0));
 
         assertThat(console.documentLines()).isEmpty();
     }
 
     @Test
     public void clickingALineOfAResultFocusesThatResult() {
-        console.publish(FOUR_LINES, TWO_RESULTS, 3, 2, 40, 4, 0);
+        console.publish(new ShellHitMap(FOUR_LINES, TWO_RESULTS, 3, 2, 40, 4, 0));
 
         assertThat(console.focusSegmentAt(2, 3)).isTrue();
         assertThat(console.focusedSegment()).isEqualTo(7);
@@ -145,7 +150,8 @@ public class AClickLandsOnWhatWasDrawnTest {
 
     @Test
     public void clickingALineThatBelongsToNoResultFocusesNothing() {
-        console.publish(FOUR_LINES, new int[] {7, ShellConsoleView.NOTHING, 9, 9}, 0, 0, 40, 4, 0);
+        console.publish(new ShellHitMap(FOUR_LINES, new int[] {7, ShellConsoleView.NOTHING, 9, 9},
+                                        0, 0, 40, 4, 0));
 
         assertThat(console.focusSegmentAt(0, 1)).isFalse();
         assertThat(console.isFocused()).isFalse();
@@ -153,7 +159,7 @@ public class AClickLandsOnWhatWasDrawnTest {
 
     @Test
     public void clickingOutsideTheConsoleFocusesNothing() {
-        console.publish(FOUR_LINES, TWO_RESULTS, 3, 2, 10, 4, 0);
+        console.publish(new ShellHitMap(FOUR_LINES, TWO_RESULTS, 3, 2, 10, 4, 0));
 
         assertThat(console.focusSegmentAt(1, 3)).as("left of the console").isFalse();
         assertThat(console.focusSegmentAt(12, 3)).as("right of the console").isFalse();
@@ -164,7 +170,7 @@ public class AClickLandsOnWhatWasDrawnTest {
 
     @Test
     public void clickingIsResolvedAgainstTheScrollOfTheFrameThatWasDrawn() {
-        console.publish(FOUR_LINES, TWO_RESULTS, 0, 0, 40, 2, 2);
+        console.publish(new ShellHitMap(FOUR_LINES, TWO_RESULTS, 0, 0, 40, 2, 2));
 
         assertThat(console.focusSegmentAt(0, 0)).isTrue();
         assertThat(console.focusedSegment())
@@ -174,7 +180,7 @@ public class AClickLandsOnWhatWasDrawnTest {
 
     @Test
     public void clickingBelowTheEndOfAShortTranscriptFocusesNothing() {
-        console.publish(FOUR_LINES, TWO_RESULTS, 0, 0, 40, 20, 0);
+        console.publish(new ShellHitMap(FOUR_LINES, TWO_RESULTS, 0, 0, 40, 20, 0));
 
         assertThat(console.focusSegmentAt(0, 8))
                 .as("the blank rows under a short transcript belong to no result")
@@ -184,7 +190,7 @@ public class AClickLandsOnWhatWasDrawnTest {
     @Test
     public void clickingAResultTakesFocusFromAWorker() {
         console.enterOrMoveFocus(1, List.of(BackgroundPane.worker(4), BackgroundPane.worker(5)));
-        console.publish(FOUR_LINES, TWO_RESULTS, 0, 0, 40, 4, 0);
+        console.publish(new ShellHitMap(FOUR_LINES, TWO_RESULTS, 0, 0, 40, 4, 0));
 
         assertThat(console.focusSegmentAt(0, 0)).isTrue();
 

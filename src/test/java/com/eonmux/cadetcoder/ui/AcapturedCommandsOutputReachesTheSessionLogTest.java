@@ -1,16 +1,23 @@
 package com.eonmux.cadetcoder.ui;
 
 import com.eonmux.cadetcoder.logging.SessionLogger;
+import com.eonmux.cadetcoder.testing.Await;
+import com.eonmux.cadetcoder.testing.TestServices;
 
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
-import org.mockito.MockedStatic;
+import org.junit.rules.TemporaryFolder;
+
+import java.io.IOException;
+import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.contains;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
 
 /**
  * The session log records what a command printed, on the plain command line as well as in the shell.
@@ -29,37 +36,82 @@ import static org.mockito.Mockito.verify;
  */
 public class AcapturedCommandsOutputReachesTheSessionLogTest {
 
+    @Rule
+    public TemporaryFolder folder = new TemporaryFolder();
+
+    /** Distinct per test, so a line is known to be this test's own. */
+    private final String marker = "captured-" + UUID.randomUUID();
+
+    /** A session log of this test's own, started over the shipped settings in a sandbox. */
+    @Before
+    public void startASessionLogOfOurOwn() throws Exception {
+        forgetTheSessionLogger();
+        TestServices.create(folder.getRoot().toPath());
+        assertThat(SessionLogger.getInstance().getSessionLogFile())
+                .as("session logging is on by default; with no log file this test proves nothing")
+                .isNotNull();
+    }
+
+    @After
+    public void stopIt() throws Exception {
+        try {
+            SessionLogger mine = currentLogger();
+            if (mine != null) {
+                mine.shutdown();
+            }
+        } finally {
+            forgetTheSessionLogger();
+        }
+    }
+
+    private static SessionLogger currentLogger() throws Exception {
+        Field instance = SessionLogger.class.getDeclaredField("instance");
+        instance.setAccessible(true);
+        return (SessionLogger) instance.get(null);
+    }
+
+    private static void forgetTheSessionLogger() throws Exception {
+        Field logger = SessionLogger.class.getDeclaredField("instance");
+        logger.setAccessible(true);
+        logger.set(null, null);
+    }
+
+    private static String sessionLog() {
+        Path file = SessionLogger.getInstance().getSessionLogFile();
+        try {
+            return Files.exists(file) ? Files.readString(file, StandardCharsets.UTF_8) : "";
+        } catch (IOException halfWritten) {
+            return "";
+        }
+    }
+
+    private static void awaitLogged(String text) {
+        Await.until("the session log to carry " + text, () -> sessionLog().contains(text));
+    }
+
     @Test
     public void alineTakenByAcollectorIsStillWrittenToTheSessionLog() {
         assertThat(OutputRouter.getInstance().isRouting())
                 .as("this case is about the path taken when the shell is NOT drawing the screen")
                 .isFalse();
 
-        try (MockedStatic<SessionLogger> loggers = mockStatic(SessionLogger.class)) {
-            SessionLogger logger = mock(SessionLogger.class);
-            loggers.when(SessionLogger::getInstance).thenReturn(logger);
+        OutputCapture.collect(() -> UnifiedOutput.println("a captured line " + marker));
 
-            OutputCapture.collect(() -> UnifiedOutput.println("a captured line"));
-
-            verify(logger).logCommandOutput(contains("a captured line"));
-        }
+        awaitLogged("a captured line " + marker);
+        assertThat(sessionLog()).contains("a captured line " + marker);
     }
 
     /** Errors, fragments and formatted output go through the same door and are recorded too. */
     @Test
     public void everyWayOfPrintingIsRecordedRatherThanOnlyPrintln() {
-        try (MockedStatic<SessionLogger> loggers = mockStatic(SessionLogger.class)) {
-            SessionLogger logger = mock(SessionLogger.class);
-            loggers.when(SessionLogger::getInstance).thenReturn(logger);
+        OutputCapture.collect(() -> {
+            UnifiedOutput.printlnErr("could not read pom.xml " + marker);
+            UnifiedOutput.printf("%d of %d %s%n", 2, 5, marker);
+        });
 
-            OutputCapture.collect(() -> {
-                UnifiedOutput.printlnErr("could not read pom.xml");
-                UnifiedOutput.printf("%d of %d%n", 2, 5);
-            });
-
-            verify(logger).logCommandOutput(contains("could not read pom.xml"));
-            verify(logger).logCommandOutput(contains("2 of 5"));
-        }
+        awaitLogged("2 of 5 " + marker);
+        assertThat(sessionLog()).contains("could not read pom.xml " + marker)
+                                .contains("2 of 5 " + marker);
     }
 
     /**
@@ -69,13 +121,12 @@ public class AcapturedCommandsOutputReachesTheSessionLogTest {
      */
     @Test
     public void alineNobodyIsCollectingIsLeftToWhoeverPrintsIt() {
-        try (MockedStatic<SessionLogger> loggers = mockStatic(SessionLogger.class)) {
-            SessionLogger logger = mock(SessionLogger.class);
-            loggers.when(SessionLogger::getInstance).thenReturn(logger);
+        UnifiedOutput.println("an uncollected line " + marker);
+        // One writer takes the entries in the order they were logged, so once this one is in the
+        // file the line above would be too, had it been recorded.
+        SessionLogger.getInstance().logSessionEvent("after the line", marker);
 
-            UnifiedOutput.println("");
-
-            verify(logger, never()).logCommandOutput(org.mockito.ArgumentMatchers.anyString());
-        }
+        awaitLogged("after the line: " + marker);
+        assertThat(sessionLog()).doesNotContain("an uncollected line " + marker);
     }
 }

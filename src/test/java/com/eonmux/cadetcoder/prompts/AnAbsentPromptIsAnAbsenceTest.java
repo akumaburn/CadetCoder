@@ -1,6 +1,9 @@
 package com.eonmux.cadetcoder.prompts;
 
+import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -20,6 +23,17 @@ import static org.assertj.core.api.Assertions.assertThat;
  * it.</p>
  */
 public class AnAbsentPromptIsAnAbsenceTest {
+
+    @Rule
+    public TemporaryFolder home = new TemporaryFolder();
+
+    /** The shipped prompts, with no override of the user's own. */
+    private PromptTemplateEngine engine;
+
+    @Before
+    public void readTheShippedPrompts() {
+        engine = new PromptTemplateEngine(home.getRoot().toPath());
+    }
 
     @Test
     public void everyWayTheEngineReportsAFailureIsRecognised() {
@@ -43,13 +57,13 @@ public class AnAbsentPromptIsAnAbsenceTest {
 
     @Test
     public void apromptNobodyShipsReadsAsNothingAtAll() {
-        assertThat(PromptResource.text("a-prompt-that-does-not-exist")).isEmpty();
-        assertThat(PromptResource.text(null)).isEmpty();
+        assertThat(PromptResource.text(engine, "a-prompt-that-does-not-exist")).isEmpty();
+        assertThat(PromptResource.text(engine, null)).isEmpty();
     }
 
     @Test
     public void apromptThatIsShippedComesBackAsItsText() {
-        assertThat(PromptResource.text("ubermode"))
+        assertThat(PromptResource.text(engine, "ubermode"))
                 .isNotEmpty()
                 .doesNotContain("No template found");
     }

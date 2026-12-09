@@ -1,12 +1,12 @@
 package com.eonmux.cadetcoder.config;
 
-import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import com.eonmux.cadetcoder.security.SecurityValidator;
+import com.eonmux.cadetcoder.ui.ConsoleNotices;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -39,29 +39,11 @@ public class TheConfigFileTheUserNamedIsTheOneUsedTest {
     @Rule
     public TemporaryFolder tempFolder = new TemporaryFolder();
 
-    private String originalBaseDir;
-
-    private static void resetSingleton() throws Exception {
-        java.lang.reflect.Field instance = ConfigManager.class.getDeclaredField("instance");
-        instance.setAccessible(true);
-        instance.set(null, null);
-        java.lang.reflect.Field chosen = ConfigManager.class.getDeclaredField("chosen");
-        chosen.setAccessible(true);
-        chosen.set(null, null);
-    }
+    private CadetHome home;
 
     @Before
-    public void setUp() throws Exception {
-        originalBaseDir = Configuration.defaultBaseDir;
-        Configuration.defaultBaseDir =
-                tempFolder.getRoot().toPath().resolve("default-home").toString();
-        resetSingleton();
-    }
-
-    @After
-    public void tearDown() throws Exception {
-        Configuration.defaultBaseDir = originalBaseDir;
-        resetSingleton();
+    public void setUp() {
+        home = new CadetHome(tempFolder.getRoot().toPath().resolve("default-home"));
     }
 
     /** A configuration file naming a model nothing else would produce. */
@@ -77,22 +59,21 @@ public class TheConfigFileTheUserNamedIsTheOneUsedTest {
     public void theFileNamedOnTheCommandLineIsWhereSettingsAreReadFrom() throws Exception {
         Path named = fileNaming("a-model-only-this-file-names");
 
-        ConfigManager.useConfigFile(named.toString());
+        ConfigStore store = ConfigStore.openNamed(named, home, new ConsoleNotices());
 
-        assertThat(ConfigManager.getInstance().getConfig().getAi().getModel())
-                .isEqualTo("a-model-only-this-file-names");
+        assertThat(store.getConfig().getAi().getModel()).isEqualTo("a-model-only-this-file-names");
     }
 
     @Test
     public void theFileNamedOnTheCommandLineIsWhereAChangeIsWrittenBack() throws Exception {
         Path named = fileNaming("a-model-only-this-file-names");
-        ConfigManager.useConfigFile(named.toString());
+        ConfigStore store = ConfigStore.openNamed(named, home, new ConsoleNotices());
 
-        ConfigManager.getInstance().getConfig().getAi().setModel("changed");
-        assertThat(ConfigManager.getInstance().saveConfig()).isTrue();
+        store.getConfig().getAi().setModel("changed");
+        assertThat(store.saveConfig()).isTrue();
 
         assertThat(Files.readString(named)).contains("changed");
-        assertThat(Files.exists(Path.of(Configuration.defaultBaseDir, "config.json")))
+        assertThat(Files.exists(home.configFile()))
                 .as("a change accepted here must not land where nothing will read it")
                 .isFalse();
     }
@@ -101,30 +82,21 @@ public class TheConfigFileTheUserNamedIsTheOneUsedTest {
     public void aConfigFileThatIsNotThereYetIsCreatedWhereItWasAskedFor() throws Exception {
         Path named = tempFolder.getRoot().toPath().resolve("new-profile").resolve("config.json");
 
-        ConfigManager.useConfigFile(named.toString());
+        ConfigStore.openNamed(named, home, new ConsoleNotices());
 
         assertThat(Files.exists(named)).isTrue();
     }
 
     @Test
-    public void namingAFileAfterSettingsHaveAlreadyBeenReadStillMovesThem() throws Exception {
-        ConfigManager.getInstance().getConfig().getAi().setModel("read-from-the-default-file");
-        Path named = fileNaming("a-model-only-this-file-names");
-
-        ConfigManager.useConfigFile(named.toString());
-
-        assertThat(ConfigManager.getInstance().getConfig().getAi().getModel())
-                .as("the option is applied before anything else, so what was read first is dropped")
-                .isEqualTo("a-model-only-this-file-names");
-    }
-
-    @Test
     public void theFileNamedOnTheCommandLineIsTreatedAsACredentialFile() throws Exception {
         Path named = fileNaming("a-model-only-this-file-names");
-        SecurityValidator validator = new SecurityValidator();
-        assertThat(validator.isSensitiveCredentialFile(named.toString())).isFalse();
+        SecurityConfig security = new Configuration(home).getSecurity();
+        assertThat(new SecurityValidator(security).isSensitiveCredentialFile(named.toString()))
+                .isFalse();
 
-        ConfigManager.useConfigFile(named.toString());
+        ConfigStore       store     = ConfigStore.openNamed(named, home, new ConsoleNotices());
+        SecurityValidator validator = new SecurityValidator(store.getConfig().getSecurity(),
+                                                            store.namedConfigFile().orElseThrow());
 
         assertThat(validator.isSensitiveCredentialFile(named.toString())).isTrue();
         assertThat(validator.isSensitiveCredentialFile(named.getParent().resolve("x/../config.json")))

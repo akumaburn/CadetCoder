@@ -1,12 +1,13 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
 import org.mockito.MockedConstruction;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.when;
 
@@ -19,28 +20,18 @@ public class ShellCommandTest {
     private TestOutputCapture outputCapture;
 
     /**
-     * Test double that forces the interactivity verdict so the guard branch under
-     * test is deterministic regardless of whether Surefire provides a real
-     * {@link System#console()}.
+     * A shell command told whether the process can host the shell, so the guard branch under test
+     * is deterministic regardless of whether Surefire provides a real {@link System#console()}.
      */
-    private static final class FixedInteractivityShellCommand extends ShellCommand {
-        private final boolean interactive;
-
-        FixedInteractivityShellCommand(boolean interactive) {
-            this.interactive = interactive;
-        }
-
-        @Override
-        boolean isInteractive() {
-            return interactive;
-        }
+    private static ShellCommand withInteractivity(boolean interactive) {
+        return new ShellCommand(TestServices.create().commands()::newShell, () -> interactive);
     }
 
     @Before
     public void setUp() {
         // Default to the interactive branch so the InteractiveShell construction tests
         // exercise the post-guard path. Guard-specific tests use their own instances.
-        shellCommand  = new FixedInteractivityShellCommand(true);
+        shellCommand  = withInteractivity(true);
         outputCapture = new TestOutputCapture();
         outputCapture.startCapture();
     }
@@ -76,13 +67,9 @@ public class ShellCommandTest {
                     throw new Exception("Jexer initialization error");
                 })) {
 
-            // Execute command
-            int exitCode = shellCommand.execute(new String[] {});
-
-            // Verify
-            assertThat(exitCode).isEqualTo(1);
-            String output = outputCapture.getAllOutput();
-            assertThat(output).contains("Error initializing interactive shell:");
+            // A shell that cannot be built is the registry's to report.
+            assertThatThrownBy(() -> shellCommand.execute(new String[] {}))
+                    .hasRootCauseMessage("Jexer initialization error");
         }
     }
 
@@ -94,20 +81,16 @@ public class ShellCommandTest {
                     when(mock.runShell()).thenThrow(new RuntimeException("Runtime error during execution"));
                 })) {
 
-            // Execute command
-            int exitCode = shellCommand.execute(new String[] {});
-
-            // Verify
-            assertThat(exitCode).isEqualTo(1);
-            String output = outputCapture.getAllOutput();
-            assertThat(output).contains("Error initializing interactive shell: Runtime error during execution");
+            // A failure the shell does not report itself is the registry's to report.
+            assertThatThrownBy(() -> shellCommand.execute(new String[] {}))
+                    .hasMessage("Runtime error during execution");
         }
     }
 
     @Test
     public void testShellCommand_NonInteractiveContext_RefusedWithoutConstructingShell() throws Exception {
         // Guard (shell-iface-1): a non-interactive context must never attach the raw-mode TUI.
-        ShellCommand nonInteractive = new FixedInteractivityShellCommand(false);
+        ShellCommand nonInteractive = withInteractivity(false);
 
         try (MockedConstruction<InteractiveShell> mockShell = mockConstruction(InteractiveShell.class)) {
             int exitCode = nonInteractive.execute(new String[] {});
@@ -124,7 +107,8 @@ public class ShellCommandTest {
     public void testShellCommand_InteractivePropertyFalse_OverridesAndRefuses() throws Exception {
         // An explicit -Dcadet.interactive=false must force-disable even where a console exists.
         System.setProperty(ShellCommand.INTERACTIVE_PROPERTY, "false");
-        ShellCommand realProbe = new ShellCommand();
+        ShellCommand realProbe = new ShellCommand(TestServices.create().commands()::newShell,
+                                                  ShellCommand::hasATerminal);
 
         try (MockedConstruction<InteractiveShell> mockShell = mockConstruction(InteractiveShell.class)) {
             int exitCode = realProbe.execute(new String[] {});
@@ -139,7 +123,8 @@ public class ShellCommandTest {
     public void testShellCommand_InteractivePropertyTrue_BypassesConsoleProbe() throws Exception {
         // An explicit -Dcadet.interactive=true must let the shell run even without a real console.
         System.setProperty(ShellCommand.INTERACTIVE_PROPERTY, "true");
-        ShellCommand realProbe = new ShellCommand();
+        ShellCommand realProbe = new ShellCommand(TestServices.create().commands()::newShell,
+                                                  ShellCommand::hasATerminal);
 
         try (MockedConstruction<InteractiveShell> mockShell = mockConstruction(InteractiveShell.class,
                 (mock, context) -> when(mock.runShell()).thenReturn(0))) {

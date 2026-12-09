@@ -1,14 +1,15 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.InterruptSignal;
-import com.eonmux.cadetcoder.OutputFormatter;
-import com.eonmux.cadetcoder.session.SessionManager;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
+import com.eonmux.cadetcoder.util.InterruptSignal;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.function.Consumer;
 
 /**
  * Lines the person sent from the shell while a command was still running.
@@ -36,6 +37,13 @@ import java.util.Map;
  * <p>The lines run in the order they were sent. A conversation takes messages from the front of
  * the queue up to the first line that has to wait for the command to end, so a message sent after
  * a {@code /command} is never answered before that command runs.</p>
+ *
+ * <p>One per run of the program, built by the composition root and shared by the shell that
+ * queues lines, the registries that hand commands to threads of their own, and the conversations
+ * that take them.</p>
+ *
+ * <p>Thread-safe. The shell's render thread queues lines while command threads take them, so the
+ * queue, the owner and the open conversation are read and written only under one lock.</p>
  */
 public final class QueuedMessages {
 
@@ -66,17 +74,25 @@ public final class QueuedMessages {
     static final String CONTEXT_KEY = "queuedMessages";
 
     /** Guards every field below. */
-    private static final Object LOCK = new Object();
+    private final Object lock = new Object();
 
-    private static final Deque<Line> LINES = new ArrayDeque<>();
+    private final Deque<Line> lines = new ArrayDeque<>();
+
+    /** Records what the person said in the session, as their own turn. */
+    private final Consumer<String> personsTurns;
 
     /** The thread running the shell's current command, or {@code null} when none is running. */
-    private static Thread owner;
+    private Thread owner;
 
     /** The conversation that takes messages, or {@code null} when none is open. */
-    private static Conversation open;
+    private Conversation open;
 
-    private QueuedMessages() {
+    /**
+     * @param personsTurns records a message a conversation took in the session, as the person's
+     *                     own turn, so a resumed session has it
+     */
+    public QueuedMessages(Consumer<String> personsTurns) {
+        this.personsTurns = Objects.requireNonNull(personsTurns, "personsTurns");
     }
 
     /**
@@ -85,33 +101,33 @@ public final class QueuedMessages {
      * @param line what was sent
      * @return how many lines are waiting now
      */
-    static int add(Line line) {
-        synchronized (LOCK) {
-            LINES.addLast(line);
-            return LINES.size();
+    int add(Line line) {
+        synchronized (lock) {
+            lines.addLast(line);
+            return lines.size();
         }
     }
 
     /** @return the oldest waiting line, removed from the queue, or {@code null} when none waits */
-    static Line next() {
-        synchronized (LOCK) {
-            return LINES.pollFirst();
+    Line next() {
+        synchronized (lock) {
+            return lines.pollFirst();
         }
     }
 
     /** @return every waiting line in the order sent, all removed from the queue */
-    static List<Line> takeAll() {
-        synchronized (LOCK) {
-            List<Line> all = new ArrayList<>(LINES);
-            LINES.clear();
+    List<Line> takeAll() {
+        synchronized (lock) {
+            List<Line> all = new ArrayList<>(lines);
+            lines.clear();
             return all;
         }
     }
 
     /** @return how many lines are waiting */
-    public static int size() {
-        synchronized (LOCK) {
-            return LINES.size();
+    public int size() {
+        synchronized (lock) {
+            return lines.size();
         }
     }
 
@@ -120,8 +136,8 @@ public final class QueuedMessages {
      *
      * @param thread the command thread, or {@code null} when the command has ended
      */
-    static void ownedBy(Thread thread) {
-        synchronized (LOCK) {
+    void ownedBy(Thread thread) {
+        synchronized (lock) {
             owner = thread;
             open  = null;
         }
@@ -139,20 +155,28 @@ public final class QueuedMessages {
      * @param body the work about to be handed to another thread
      * @return the same work, wrapped; {@code null} for {@code null}
      */
-    public static Runnable carrying(Runnable body) {
+    public Runnable carrying(Runnable body) {
         if (body == null) {
             return null;
         }
         Thread caller;
-        synchronized (LOCK) {
+        synchronized (lock) {
             caller = owner;
         }
-        if (caller != Thread.currentThread()) {
-            return body;
-        }
+        return caller == Thread.currentThread() ? handedOverBy(caller, body) : body;
+    }
+
+    /**
+     * Wraps work so the thread that runs it owns the queue while it does, and hands ownership back.
+     *
+     * @param caller the owner handing the work over
+     * @param body   the work
+     * @return the wrapped work
+     */
+    private Runnable handedOverBy(Thread caller, Runnable body) {
         return () -> {
             Thread self = Thread.currentThread();
-            synchronized (LOCK) {
+            synchronized (lock) {
                 if (owner == caller) {
                     owner = self;
                 }
@@ -160,7 +184,7 @@ public final class QueuedMessages {
             try {
                 body.run();
             } finally {
-                synchronized (LOCK) {
+                synchronized (lock) {
                     if (owner == self) {
                         owner = caller;
                     }
@@ -175,12 +199,12 @@ public final class QueuedMessages {
      * @return a handle that takes, for the first conversation on the shell's command thread;
      *         otherwise {@link Conversation#NONE}
      */
-    public static Conversation open() {
-        synchronized (LOCK) {
+    public Conversation open() {
+        synchronized (lock) {
             if (owner != Thread.currentThread() || open != null) {
                 return Conversation.NONE;
             }
-            open = new Conversation();
+            open = new Conversation(this);
             return open;
         }
     }
@@ -196,15 +220,6 @@ public final class QueuedMessages {
                ? handle : Conversation.NONE;
     }
 
-    /** Forgets every line and every owner. Intended for tests. */
-    static void clear() {
-        synchronized (LOCK) {
-            LINES.clear();
-            owner = null;
-            open  = null;
-        }
-    }
-
     /**
      * The handle one conversation takes the messages sent to it through.
      *
@@ -216,16 +231,27 @@ public final class QueuedMessages {
      * each message taken since. Such a message stays part of the run it joined: the run's
      * transcript, its resume point and the session hold it, so it is not run again on its own,
      * which would put it in front of the model twice.</p>
+     *
+     * <p>Thread-safe: its state is guarded by the lock of {@link QueuedMessages}.</p>
      */
     public static final class Conversation implements AutoCloseable {
 
         /** A handle that never takes anything. */
-        public static final Conversation NONE = new Conversation();
+        public static final Conversation NONE = new Conversation(null);
 
-        /** The lines taken since the model last answered, oldest first. Guarded by LOCK. */
+        /** The queue this handle takes from, or {@code null} for {@link #NONE}. */
+        private final QueuedMessages queue;
+
+        /** The lines taken since the model last answered, oldest first. Guarded by the lock. */
         private final List<Line> unconfirmed = new ArrayList<>();
 
-        private Conversation() {
+        private Conversation(QueuedMessages queue) {
+            this.queue = queue;
+        }
+
+        /** @return the lock of the queue, or this handle's own when it takes from none */
+        private Object lock() {
+            return queue == null ? this : queue.lock;
         }
 
         /**
@@ -240,19 +266,22 @@ public final class QueuedMessages {
          */
         public List<String> take() {
             List<Line> taken = new ArrayList<>();
-            synchronized (LOCK) {
-                if (this == NONE || this != open || InterruptSignal.isRequested()) {
+            if (queue == null) {
+                return List.of();
+            }
+            synchronized (queue.lock) {
+                if (this != queue.open || InterruptSignal.isRequested()) {
                     return List.of();
                 }
-                while (!LINES.isEmpty() && LINES.peekFirst().forTheConversation()) {
-                    taken.add(LINES.pollFirst());
+                while (!queue.lines.isEmpty() && queue.lines.peekFirst().forTheConversation()) {
+                    taken.add(queue.lines.pollFirst());
                 }
                 unconfirmed.addAll(taken);
             }
             List<String> texts = new ArrayList<>(taken.size());
             for (Line line : taken) {
                 OutputFormatter.printInfo("Added to the conversation: " + line.shown());
-                SessionManager.getInstance().addUserRequest(line.message());
+                queue.personsTurns.accept(line.message());
                 texts.add(line.message());
             }
             return texts;
@@ -260,7 +289,7 @@ public final class QueuedMessages {
 
         /** Says the model answered a request that carried every message taken so far. */
         public void delivered() {
-            synchronized (LOCK) {
+            synchronized (lock()) {
                 unconfirmed.clear();
             }
         }
@@ -268,9 +297,9 @@ public final class QueuedMessages {
         @Override
         public void close() {
             List<Line> unread;
-            synchronized (LOCK) {
-                if (open == this) {
-                    open = null;
+            synchronized (lock()) {
+                if (queue != null && queue.open == this) {
+                    queue.open = null;
                 }
                 unread = new ArrayList<>(unconfirmed);
                 unconfirmed.clear();

@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -26,7 +27,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class TwoNamesForTheSameFileTest {
 
-    private final FilenameSimilarity names = new FilenameSimilarity(new ChatCommand());
+    private final FilenameSimilarity names =
+            new FilenameSimilarity(TestServices.create().command(ChatCommand.class));
 
     // ------------------------------------------------------------------ finding the name
 

@@ -1,270 +1,183 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
-import com.eonmux.cadetcoder.OutputFormatter;
-import com.eonmux.cadetcoder.ui.ProgramOutput;
-import com.eonmux.cadetcoder.ui.UnifiedOutput;
-import com.eonmux.cadetcoder.util.FilePathResolver;
+import com.eonmux.cadetcoder.context.FilePathResolver;
+import com.eonmux.cadetcoder.logging.OperationOutcome;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
+import com.eonmux.cadetcoder.util.ProjectTreeWalk;
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import picocli.CommandLine.*;
 
 import java.io.IOException;
-import java.nio.file.*;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.Callable;
 
+/**
+ * Shows a Jupyter notebook: its kernel, and every cell or the one cell asked for.
+ *
+ * <p>Keeps no state of its own between invocations beyond the picocli bindings, which only
+ * {@link #call()} reads.</p>
+ */
 @Command (name = "notebookread", description = "Read Jupyter notebook contents")
-public class NotebookReadCommand extends LoggingCommandSupport implements CommandRegistry.Command, Callable<Integer> {
+public final class NotebookReadCommand extends LoggingCommandSupport
+        implements CommandRegistry.Command, Callable<Integer> {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private static final Set<String> CELL_FLAGS = Set.of("-c", "--cell");
+
     @Parameters (index = "0", description = "Path to the Jupyter notebook file")
     private String notebookPath;
     @Option (names = {"-c", "--cell"}, description = "Specific cell ID to read")
     private String cellId;
+
+    /** Finds the notebook a path means, offering near matches when there is none. */
+    private final FilePathResolver resolver;
+    /** The files the session has seen, which a notebook shown here joins. */
+    private final ReadBeforeEdit   reads;
+
+    /**
+     * @param treeWalk what a search for a notebook of a similar name skips
+     * @param reads    the files the session has seen, which a notebook shown here joins
+     */
+    public NotebookReadCommand(ProjectTreeWalk treeWalk, ReadBeforeEdit reads) {
+        this.resolver = new FilePathResolver(Objects.requireNonNull(treeWalk, "treeWalk"));
+        this.reads    = Objects.requireNonNull(reads, "reads");
+    }
 
     @Override
     public int execute(String[] args) {
         try {
             startCommandLogging("notebookread", args);
             logStep("Initializing notebook read command");
-            
-            // The command catalog advertises --cell=<id>; accept it as well as "--cell <id>".
-            args = CommandOptions.expandInlineValues(args, java.util.Set.of("-c", "--cell"));
 
-            if (args.length == 0) {
+            // The command catalog advertises --cell=<id>; accept it as well as "--cell <id>".
+            String[] expanded = CommandOptions.expandInlineValues(args, CELL_FLAGS);
+            if (expanded.length == 0 || expanded[0] == null) {
                 logErrorQuietly("execute", "No notebook path provided");
                 OutputFormatter.printError("No notebook path provided");
-                completeCommandLogging(1);
-                return 1;
+                return finish(1);
             }
 
-            String targetPath   = args[0];
-            String targetCellId = null;
-
-            // Parse options
-            for (int i = 1; i < args.length; i++) {
-                if ((args[i].equals("-c") || args[i].equals("--cell")) && i + 1 < args.length) {
-                    targetCellId = args[++i];
-                }
-            }
-            
-            logStep("Notebook read configuration", String.format("Path: %s, Cell ID: %s", 
+            String targetPath   = expanded[0];
+            String targetCellId = cellIdIn(expanded);
+            logStep("Notebook read configuration", String.format("Path: %s, Cell ID: %s",
                 targetPath, targetCellId != null ? targetCellId : "all"));
-
-            int result = readNotebook(targetPath, targetCellId);
-            completeCommandLogging(result);
-            return result;
-        } catch (Exception e) {
+            return finish(readNotebook(targetPath, targetCellId));
+        } catch (IOException | InvalidPathException e) {
             logErrorQuietly("execute", "Notebook read execution failed", e);
             OutputFormatter.printError("Error reading notebook: " + e.getMessage());
-            completeCommandLogging(1);
-            return 1;
+            return finish(1);
         }
+    }
+
+    /** The cell id named after the path, the last one when several are, or {@code null}. */
+    private static String cellIdIn(String[] args) {
+        String named = null;
+        int    at    = 1;
+        while (at < args.length - 1) {
+            if (args[at] != null && CELL_FLAGS.contains(args[at])) {
+                named = args[at + 1];
+                at += 2;
+            } else {
+                at++;
+            }
+        }
+        return named;
+    }
+
+    private int finish(int exitCode) {
+        completeCommandLogging(exitCode);
+        return exitCode;
     }
 
     private int readNotebook(String targetPath, String targetCellId) throws IOException {
         logStep("Starting notebook read", String.format("Target: %s", targetPath));
-        
-        // Use FilePathResolver to resolve the file path
-        logStep("Resolving file path", String.format("Path: %s", targetPath));
-        Path                          currentDir = Paths.get(System.getProperty("user.dir"));
-        FilePathResolver.ResolvedPath resolved   = FilePathResolver.resolve(targetPath, currentDir, false);
-
-        // Handle resolution result
-        Path path = resolved.getPath();
-
-        if (!resolved.exists()) {
-            logWarning("File not found", String.format("Notebook file not found: %s", targetPath));
-            // If alternatives are available, let user select
-            if (resolved.hasAlternatives()) {
-                OutputFormatter.printError(resolved.getErrorMessage());
-                Path selected = resolved.selectFromAlternatives();
-                if (selected != null) {
-                    path = selected;
-                    logStep("Alternative file selected", String.format("Selected: %s", path));
-                } else {
-                    logWarning("No file selected", "User cancelled file selection");
-                    return 1;
-                }
-            } else {
-                OutputFormatter.printError(resolved.getErrorMessage());
-                return 1;
-            }
+        Path path = located(targetPath);
+        if (path == null) {
+            return 1;
         }
-
         if (!path.toString().endsWith(".ipynb")) {
             logWarning("File format warning", "File does not appear to be a Jupyter notebook (.ipynb)");
             OutputFormatter.printWarning("File does not appear to be a Jupyter notebook (.ipynb)");
         }
-
-        // Read and parse notebook
-        logStep("Reading notebook file", String.format("File: %s", path.getFileName()));
-        long readStartTime = System.currentTimeMillis();
-        String content = Files.readString(path);
-        long readDuration = System.currentTimeMillis() - readStartTime;
-        
-        logFileOperation("read", path.toString(), true);
-        logPerformance("Notebook file read", readDuration);
-        
-        JsonNode notebook = mapper.readTree(content);
-
-        // What is about to be shown is what earns the right to edit it later; see ReadBeforeEdit.
-        ReadBeforeEdit.sawContents(path);
+        JsonNode notebook = read(path);
 
         OutputFormatter.printHeader("Notebook: " + path.getFileName());
+        printKernel(notebook.get("metadata"));
 
-        // Display notebook metadata
-        JsonNode metadata = notebook.get("metadata");
-        if (metadata != null && metadata.has("kernelspec")) {
-            JsonNode kernelspec  = metadata.get("kernelspec");
-            String   language    = kernelspec.has("language") ? kernelspec.get("language").asText() : "unknown";
-            String   displayName =
-                    kernelspec.has("display_name") ? kernelspec.get("display_name").asText() : "unknown";
-            logStep("Notebook metadata", String.format("Kernel: %s (%s)", displayName, language));
-            OutputFormatter.printInfo("Kernel: " + displayName + " (" + language + ")");
-        }
-
-        // Display cells
         JsonNode cells = notebook.get("cells");
         if (cells == null || !cells.isArray()) {
             logWarning("No cells found", "Notebook contains no cells");
             OutputFormatter.printWarning("No cells found in notebook");
             return 0;
         }
-        
         logDataProcessing("parse", "notebook cells", cells.size(), 0);
+        return targetCellId == null ? showAllCells(cells) : showOneCell(cells, targetCellId);
+    }
 
-        int cellCount = 0;
-        int displayedCells = 0;
+    /** The notebook file a path names, or {@code null} having said why there is none. */
+    private Path located(String targetPath) {
+        logStep("Resolving file path", String.format("Path: %s", targetPath));
+        Path path = NotebookFile.locate(targetPath, resolver);
+        if (path == null) {
+            logWarning("File not found", String.format("Notebook file not found: %s", targetPath));
+        }
+        return path;
+    }
+
+    private JsonNode read(Path path) throws IOException {
+        logStep("Reading notebook file", String.format("File: %s", path.getFileName()));
+        long     readStartTime = System.currentTimeMillis();
+        JsonNode notebook      = NotebookFile.read(path);
+        logFileOperation("read", path.toString(), OperationOutcome.SUCCEEDED);
+        logPerformance("Notebook file read", System.currentTimeMillis() - readStartTime);
+        // What is about to be shown is what earns the right to edit it later; see ReadBeforeEdit.
+        reads.sawContents(path);
+        return notebook;
+    }
+
+    private void printKernel(JsonNode metadata) {
+        if (metadata == null || !metadata.has("kernelspec")) {
+            return;
+        }
+        JsonNode kernelspec  = metadata.get("kernelspec");
+        String   language    = kernelspec.has("language") ? kernelspec.get("language").asText() : "unknown";
+        String   displayName =
+                kernelspec.has("display_name") ? kernelspec.get("display_name").asText() : "unknown";
+        logStep("Notebook metadata", String.format("Kernel: %s (%s)", displayName, language));
+        OutputFormatter.printInfo("Kernel: " + displayName + " (" + language + ")");
+    }
+
+    private int showAllCells(JsonNode cells) {
+        int position = 0;
         for (JsonNode cell : cells) {
-            cellCount++;
-            String id = cell.has("id") ? cell.get("id").asText() : "cell-" + cellCount;
-
-            // If specific cell requested, skip others
-            if (targetCellId != null && !id.equals(targetCellId)) {
-                continue;
-            }
-
-            displayCell(cell, id, cellCount);
-            displayedCells++;
-
-            if (id.equals(targetCellId)) {
-                logStep("Target cell found and displayed", String.format("Cell ID: %s", targetCellId));
-                break; // Found the requested cell
-            }
+            position++;
+            NotebookCellPrinter.print(cell, NotebookCells.idOf(cell, position), position);
         }
-
-        if (targetCellId != null && displayedCells == 0) {
-            logErrorQuietly("readNotebook", String.format("Cell not found: %s", targetCellId));
-            OutputFormatter.printError("Cell not found: " + targetCellId);
-            return 1;
-        }
-
-        if (targetCellId == null) {
-            logDataProcessing("display", "cells", displayedCells, 0);
-            OutputFormatter.printInfo("Total cells: " + cellCount);
-        } else {
-            logStep("Specific cell read completed", String.format("Cell ID: %s", targetCellId));
-        }
-
+        logDataProcessing("display", "cells", position, 0);
+        OutputFormatter.printInfo("Total cells: " + position);
         return 0;
     }
 
-    private void displayCell(JsonNode cell, String id, int index) {
-        JsonNode cellTypeNode = cell.get("cell_type");
-        String cellType = (cellTypeNode != null && !cellTypeNode.isNull()) ? cellTypeNode.asText() : "unknown";
-
-        OutputFormatter.printSubheader(String.format("Cell %d [%s] - %s", index, id, cellType));
-
-        // Display source
-        JsonNode source = cell.get("source");
-        if (source != null) {
-            String sourceText = extractText(source);
-            if (!sourceText.isEmpty()) {
-                if (cellType.equals("markdown")) {
-                    UnifiedOutput.println("Markdown:");
-                } else {
-                    UnifiedOutput.println("Code:");
-                }
-                ProgramOutput.println(sourceText);
+    private int showOneCell(JsonNode cells, String targetCellId) {
+        int position = 0;
+        for (JsonNode cell : cells) {
+            position++;
+            String id = NotebookCells.idOf(cell, position);
+            if (id.equals(targetCellId)) {
+                NotebookCellPrinter.print(cell, id, position);
+                logStep("Target cell found and displayed", String.format("Cell ID: %s", targetCellId));
+                logStep("Specific cell read completed", String.format("Cell ID: %s", targetCellId));
+                return 0;
             }
         }
-
-        // Display outputs for code cells
-        if (cellType.equals("code")) {
-            JsonNode outputs = cell.get("outputs");
-            if (outputs != null && outputs.isArray() && outputs.size() > 0) {
-                UnifiedOutput.println("\nOutputs:");
-                for (JsonNode output : outputs) {
-                    displayOutput(output);
-                }
-            }
-
-            // Display execution count
-            JsonNode execCount = cell.get("execution_count");
-            if (execCount != null && !execCount.isNull()) {
-                UnifiedOutput.println("Execution count: " + execCount.asInt());
-            }
-        }
-
-        UnifiedOutput.println(); // Empty line between cells
+        logErrorQuietly("readNotebook", String.format("Cell not found: %s", targetCellId));
+        OutputFormatter.printError("Cell not found: " + targetCellId);
+        return 1;
     }
-
-    private String extractText(JsonNode node) {
-        if (node.isTextual()) {
-            return node.asText();
-        } else if (node.isArray()) {
-            StringBuilder sb = new StringBuilder();
-            for (JsonNode item : node) {
-                sb.append(item.asText());
-            }
-            return sb.toString();
-        }
-        return "";
-    }
-
-    private void displayOutput(JsonNode output) {
-        JsonNode outputTypeNode = output.get("output_type");
-        if (outputTypeNode == null || outputTypeNode.isNull()) {
-            return;
-        }
-        String outputType = outputTypeNode.asText();
-
-        switch (outputType) {
-            case "stream":
-                JsonNode text = output.get("text");
-                if (text != null) {
-                    ProgramOutput.print(extractText(text));
-                }
-                break;
-
-            case "execute_result":
-            case "display_data":
-                JsonNode data = output.get("data");
-                if (data != null) {
-                    // Prefer plain text
-                    if (data.has("text/plain")) {
-                        ProgramOutput.println(extractText(data.get("text/plain")));
-                    } else if (data.has("text/html")) {
-                        UnifiedOutput.println("[HTML Output - content omitted]");
-                    } else if (data.has("image/png")) {
-                        UnifiedOutput.println("[Image Output - PNG]");
-                    }
-                }
-                break;
-
-            case "error":
-                UnifiedOutput.println("Error:");
-                if (output.has("ename")) {
-                    UnifiedOutput.println("  " + output.get("ename").asText());
-                }
-                if (output.has("evalue")) {
-                    UnifiedOutput.println("  " + output.get("evalue").asText());
-                }
-                break;
-        }
-    }
-
 
     @Override
     public String getUsage() {
@@ -272,11 +185,11 @@ public class NotebookReadCommand extends LoggingCommandSupport implements Comman
     }
 
     @Override
-    public Integer call() throws Exception {
-        // Route the picocli path through execute() with reconstructed args so
-        // both entry points share the command-logging lifecycle and argument
-        // validation (e.g. the missing-path check), rather than diverging.
-        java.util.List<String> argList = new java.util.ArrayList<>();
+    public Integer call() {
+        // Route the picocli path through execute() with reconstructed args so both entry points
+        // share the command-logging lifecycle and argument validation (e.g. the missing-path
+        // check), rather than diverging.
+        List<String> argList = new ArrayList<>();
         if (notebookPath != null) {
             argList.add(notebookPath);
         }

@@ -1,5 +1,10 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.ai.RecentRequests;
+import com.eonmux.cadetcoder.testing.TestServices;
+import com.eonmux.cadetcoder.security.PermissionModes;
+import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.ai.StandInAnswer;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 
 import org.junit.After;
@@ -40,9 +45,12 @@ public class ArefusalIsNeverReadAsConsentTest {
     @Rule
     public TemporaryFolder folder = new ProjectFolder();
 
+    private TestServices services;
+
     @Before
     public void withSomebodyAtTheTerminal() {
         System.setProperty("cadet.interactive", "true");
+        services = TestServices.create();
     }
 
     @After
@@ -94,7 +102,7 @@ public class ArefusalIsNeverReadAsConsentTest {
         }
 
         assertThat(asked.getNextPrompt()).contains("apply these edits");
-        assertThat(new UserAsk(true).requiresUserInput(asked))
+        assertThat(UserAsk.ofPerson(standIn()).requiresUserInput(asked))
                 .as("a confirmation for a rewrite is never answered by the model")
                 .isTrue();
     }
@@ -111,7 +119,7 @@ public class ArefusalIsNeverReadAsConsentTest {
         TestOutputCapture quiet = new TestOutputCapture();
         try {
             IterativeCommand.StepResult asked = preview(file);
-            return new MultiEditCommand().executeStep(argsFor(file), asked.getContext(), reply);
+            return multiEdit().executeStep(argsFor(file), asked.getContext(), reply);
         } finally {
             quiet.restore();
         }
@@ -123,7 +131,7 @@ public class ArefusalIsNeverReadAsConsentTest {
         context.put("step", "prepare_edits");
         context.put("args", argsFor(file));
         context.put("filePath", file.toString());
-        return new MultiEditCommand().executeStep(argsFor(file), context, null);
+        return multiEdit().executeStep(argsFor(file), context, null);
     }
 
     private static String[] argsFor(Path file) {
@@ -136,5 +144,17 @@ public class ArefusalIsNeverReadAsConsentTest {
         Path file = folder.newFile("Widget.txt").toPath();
         Files.writeString(file, text, StandardCharsets.UTF_8);
         return file;
+    }
+
+    /** A new {@code multiedit}, wired as the program wires it. */
+    private MultiEditCommand multiEdit() {
+        return new MultiEditCommand(services.tasks(), services.prompts(), services.autoCommit(),
+                                    services.reads());
+    }
+
+    /** Answers for the person as the shipped permission mode allows. */
+    private StandInAnswer standIn() {
+        return new StandInAnswer(new PermissionModes(new Configuration().getSecurity()),
+                                 RecentRequests.NONE, services.completions());
     }
 }

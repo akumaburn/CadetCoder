@@ -1,17 +1,19 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
-import java.util.Map;
-import java.util.HashMap;
-import java.util.List;
+
 import java.util.ArrayList;
-import java.util.Set;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 
 /**
  * Context information provided to parsing strategies to help them make better decisions.
  * This includes user request context, session history, and parsing preferences.
  */
-public class ParsingContext {
+public final class ParsingContext {
     
     private final String userRequest;
     private final String workingDirectory;
@@ -23,45 +25,79 @@ public class ParsingContext {
     private final int maxRetries;
     private final double confidenceThreshold;
     
-    private static final boolean DEFAULT_STRICT_MODE          = false;
     private static final int     DEFAULT_MAX_RETRIES          = 3;
     private static final double  DEFAULT_CONFIDENCE_THRESHOLD = 0.7;
 
+    /** What a request asks for, by the words that signal it, in order of precedence. */
+    private static final CueTable INTENTS = CueTable.of(List.of(
+        Map.entry("read", List.of("read", "show", "display", "view")),
+        Map.entry("write", List.of("write", "create", "save")),
+        Map.entry("edit", List.of("edit", "modify", "change", "update")),
+        Map.entry("search", List.of("search", "find", "grep")),
+        Map.entry("list", List.of("list", "ls", "dir")),
+        Map.entry("execute", List.of("run", "execute", "bash")),
+        Map.entry("analyze", List.of("analyze", "explain"))));
+
+    /** The command each intent is best served by. */
+    private static final Map<String, String> COMMAND_FOR_INTENT = Map.of(
+        "read", "read",
+        "write", "write",
+        "edit", "edit",
+        "search", "grep",
+        "list", "ls",
+        "execute", "bash",
+        "analyze", "analyze");
+
+    /** Words that join one step of a request to the next. */
+    private static final List<String> SEQUENCE_WORDS =
+        List.of(" and ", " then ", " after ", " first ", " next ", " finally ");
+
+    /**
+     * A context with the default preferences and nothing yet known about the session.
+     *
+     * @param userRequest      what the user asked
+     * @param workingDirectory the directory the session works in
+     */
     public ParsingContext(String userRequest, String workingDirectory) {
-        this(userRequest, workingDirectory,
-             DEFAULT_STRICT_MODE, DEFAULT_MAX_RETRIES, DEFAULT_CONFIDENCE_THRESHOLD);
+        this(new Builder(userRequest).workingDirectory(workingDirectory));
     }
 
-    private ParsingContext(String userRequest, String workingDirectory,
-                           boolean strictMode, int maxRetries, double confidenceThreshold) {
-        this.userRequest = userRequest;
-        this.workingDirectory = workingDirectory;
-        this.sessionState = new HashMap<>();
-        this.recentCommands = new ArrayList<>();
+    private ParsingContext(Builder builder) {
+        this.userRequest = builder.userRequest;
+        this.workingDirectory = builder.workingDirectory;
+        this.sessionState = new HashMap<>(builder.sessionState);
+        this.recentCommands = new ArrayList<>(builder.recentCommands);
         this.availableCommands = new HashSet<>();
-        this.environmentVariables = new HashMap<>();
-        this.strictMode = strictMode;
-        this.maxRetries = maxRetries;
-        this.confidenceThreshold = confidenceThreshold;
+        this.availableCommands.addAll(builder.availableCommands);
+        this.environmentVariables = new HashMap<>(builder.environmentVariables);
+        this.strictMode = builder.strictMode;
+        this.maxRetries = builder.maxRetries;
+        this.confidenceThreshold = builder.confidenceThreshold;
     }
-    
-    // Builder pattern for flexible construction
-    public static class Builder {
-        private String userRequest;
+
+    /**
+     * Collects a context's request, session and preferences step by step. Not thread-safe; each
+     * parse builds its own.
+     */
+    public static final class Builder {
+        private final String userRequest;
         private String workingDirectory;
-        private Map<String, Object> sessionState = new HashMap<>();
+        private final Map<String, Object> sessionState = new HashMap<>();
         private List<String> recentCommands = new ArrayList<>();
         private Set<String> availableCommands = new HashSet<>();
-        private Map<String, String> environmentVariables = new HashMap<>();
-        private boolean strictMode = DEFAULT_STRICT_MODE;
+        private final Map<String, String> environmentVariables = new HashMap<>();
+        private boolean strictMode;
         private int maxRetries = DEFAULT_MAX_RETRIES;
         private double confidenceThreshold = DEFAULT_CONFIDENCE_THRESHOLD;
-        
+
+        /**
+         * @param userRequest what the user asked; the working directory starts as the process's
+         */
         public Builder(String userRequest) {
             this.userRequest = userRequest;
             this.workingDirectory = System.getProperty("user.dir");
         }
-        
+
         public Builder workingDirectory(String workingDirectory) {
             this.workingDirectory = workingDirectory;
             return this;
@@ -97,8 +133,13 @@ public class ParsingContext {
             return this;
         }
         
-        public Builder strictMode(boolean strictMode) {
-            this.strictMode = strictMode;
+        /**
+         * Asks the strategies to read the reply strictly. Contexts are lenient unless asked.
+         *
+         * @return this builder
+         */
+        public Builder strictMode() {
+            this.strictMode = true;
             return this;
         }
         
@@ -112,14 +153,9 @@ public class ParsingContext {
             return this;
         }
         
+        /** @return the context, holding copies of everything given so far */
         public ParsingContext build() {
-            ParsingContext context = new ParsingContext(userRequest, workingDirectory,
-                                                        strictMode, maxRetries, confidenceThreshold);
-            context.sessionState.putAll(this.sessionState);
-            context.recentCommands.addAll(this.recentCommands);
-            context.availableCommands.addAll(this.availableCommands);
-            context.environmentVariables.putAll(this.environmentVariables);
-            return context;
+            return new ParsingContext(this);
         }
     }
     
@@ -184,7 +220,7 @@ public class ParsingContext {
      * <p>Asked of the verb the dispatcher will use, not the verb as typed. Every parser screens an
      * action with this before marking it INVALID_COMMAND, and the dispatcher resolves synonyms and
      * strips a leading slash through
-     * {@link com.eonmux.cadetcoder.commands.CommandAliases#canonicalize(String)}. Comparing the raw
+     * {@link com.eonmux.cadetcoder.ai.parsing.CommandAliases#canonicalize(String)}. Comparing the raw
      * spelling against the registry's keys asked a different question from the one that decides
      * what runs: {@code show}, {@code create}, {@code list}, {@code execute} and {@code /read} were
      * all refused here and would all have dispatched correctly, so a well-formed action was dropped
@@ -194,8 +230,7 @@ public class ParsingContext {
      * @return whether it resolves to a registered command
      */
     public boolean isCommandAvailable(String command) {
-        return availableCommands.contains(
-                com.eonmux.cadetcoder.commands.CommandAliases.canonicalize(command));
+        return availableCommands.contains(CommandAliases.canonicalize(command));
     }
     
     public boolean wasCommandRecentlyUsed(String command) {
@@ -214,76 +249,51 @@ public class ParsingContext {
     }
     
     /**
-     * Infers the likely intent from the user request
+     * Infers the likely intent from the user request.
+     *
+     * @return read, write, edit, search, list, execute or analyze; {@code unknown} when the request
+     *         signals none of them or there is no request
      */
     public String inferIntent() {
-        if (userRequest == null) return "unknown";
-        
-        String lower = userRequest.toLowerCase();
-        
-        if (lower.contains("read") || lower.contains("show") || lower.contains("display") || lower.contains("view")) {
-            return "read";
+        if (userRequest == null) {
+            return "unknown";
         }
-        if (lower.contains("write") || lower.contains("create") || lower.contains("save")) {
-            return "write";
-        }
-        if (lower.contains("edit") || lower.contains("modify") || lower.contains("change") || lower.contains("update")) {
-            return "edit";
-        }
-        if (lower.contains("search") || lower.contains("find") || lower.contains("grep")) {
-            return "search";
-        }
-        if (lower.contains("list") || lower.contains("ls") || lower.contains("dir")) {
-            return "list";
-        }
-        if (lower.contains("run") || lower.contains("execute") || lower.contains("bash")) {
-            return "execute";
-        }
-        if (lower.contains("analyze") || lower.contains("explain")) {
-            return "analyze";
-        }
-        
-        return "unknown";
+        return INTENTS.firstCuedIn(userRequest.toLowerCase()).orElse("unknown");
     }
-    
+
     /**
-     * Suggests the most likely command based on the user request and context
+     * Suggests the most likely command based on the user request and context.
+     *
+     * @return the command the request's intent is best served by, or else the most recent command;
+     *         {@code null} when there is neither
      */
     public String suggestCommand() {
-        String intent = inferIntent();
-        
-        // Map intents to preferred commands
-        switch (intent) {
-            case "read": return "read";
-            case "write": return "write"; 
-            case "edit": return "edit";
-            case "search": return "grep";
-            case "list": return "ls";
-            case "execute": return "bash";
-            case "analyze": return "analyze";
-            default:
-                // Fallback to most recent command if available
-                return getMostRecentCommand();
-        }
+        return commandForIntent(inferIntent()).orElseGet(this::getMostRecentCommand);
     }
-    
+
     /**
-     * Determines if the user request suggests multiple actions
+     * The command an intent is best served by.
+     *
+     * @param intent an intent as {@link #inferIntent} names it
+     * @return the command, empty for {@code unknown}
+     */
+    static Optional<String> commandForIntent(String intent) {
+        return Optional.ofNullable(COMMAND_FOR_INTENT.get(intent));
+    }
+
+    /**
+     * Determines if the user request suggests multiple actions.
+     *
+     * @return whether the request joins one step to another
      */
     public boolean isMultiStepRequest() {
-        if (userRequest == null) return false;
-        
+        if (userRequest == null) {
+            return false;
+        }
         String lower = userRequest.toLowerCase();
-        
-        // Look for conjunctions and sequence indicators
-        return lower.contains(" and ") || 
-               lower.contains(" then ") || 
-               lower.contains(" after ") ||
-               lower.contains(" first ") ||
-               lower.contains(" next ") ||
-               lower.contains(" finally ");
+        return SEQUENCE_WORDS.stream().anyMatch(lower::contains);
     }
-    
+
     /**
      * Extracts potential file paths from the user request.
      *

@@ -1,8 +1,11 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.OutputFormatter;
 import com.eonmux.cadetcoder.ai.UberMode;
+import com.eonmux.cadetcoder.config.AiConfig;
 import com.eonmux.cadetcoder.jobs.BackgroundJob;
+import com.eonmux.cadetcoder.jobs.JobRegistry;
+import com.eonmux.cadetcoder.ui.CommandUsage;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
 
 import java.util.List;
 
@@ -28,6 +31,9 @@ import java.util.List;
  * <p>The count is carried in the run's own context rather than in a field, because a fresh context
  * is rebuilt on every step and a streak held anywhere narrower would be broken by the step boundary
  * rather than by the run doing something.</p>
+ *
+ * <p>Thread-safe as far as this class goes: it holds no state; the context it changes belongs to
+ * the one thread that drives the run.</p>
  */
 final class CompletionChallenge {
 
@@ -42,42 +48,58 @@ final class CompletionChallenge {
      *
      * @param context the run's context, which carries how many questions it has answered already
      * @param claim   what the model said when it declared the work finished
+     * @param ai      the AI settings, which say whether a claim is questioned at all
+     * @param jobs    the session's jobs, of which the run's own still running are asked about
      * @return the step that continues the run, or {@code null} to accept the claim and finish
      */
-    static IterativeCommand.StepResult questioning(ChatContext context, String claim) {
+    static IterativeCommand.StepResult questioning(ChatContext context, String claim,
+                                                   AiConfig ai, JobRegistry jobs) {
         // Asked first and whether or not uber mode is on: a run that ends here is never told when
         // its jobs end, so their results could not reach the answer they were started for.
-        List<BackgroundJob> running = JobsLeftRunning.toAskAbout(context.getJobsAskedAbout());
+        List<BackgroundJob> running = JobsLeftRunning.toAskAbout(jobs, context.getJobsAskedAbout());
         if (!running.isEmpty()) {
-            context.setJobsAskedAbout(
-                    JobsLeftRunning.nowAskedAbout(context.getJobsAskedAbout(), running));
-            context.setStep(ANSWERED);
-            OutputFormatter.printInfo("Jobs this run started are still running; asking whether the"
-                                      + " answer needs them.");
-            return new IterativeCommand.StepResult(false, "Completion claimed with jobs running.",
-                                                   context.toMap(),
-                                                   JobsLeftRunning.question(running, HOW_TO_FINISH))
-                    .addressedToModel();
+            return aboutJobsLeftRunning(context, running);
         }
-        if (!UberMode.shouldQuestion(context.getUberChecksPassed())) {
+        if (!UberMode.shouldQuestion(context.getUberChecksPassed(), ai)) {
             return null;
         }
+        return aboutTheRequest(context, claim);
+    }
+
+    /** Sends the run back to say whether its answer needs the jobs it left running. */
+    private static IterativeCommand.StepResult aboutJobsLeftRunning(ChatContext context,
+                                                                    List<BackgroundJob> running) {
+        context.setJobsAskedAbout(JobsLeftRunning.nowAskedAbout(context.getJobsAskedAbout(), running));
+        context.setStep(ANSWERED);
+        OutputFormatter.printInfo("Jobs this run started are still running; asking whether the"
+                                  + " answer needs them.");
+        return IterativeCommand.StepResult.continuing("Completion claimed with jobs running.",
+                                               context.toMap(),
+                                               JobsLeftRunning.question(running, HOW_TO_FINISH))
+                .addressedToModel();
+    }
+
+    /**
+     * Sends the run back with the next of uber mode's closing questions.
+     *
+     * <p>Where the run is left is what decides who reads the reply, and a question whose answer
+     * nobody reads is not a question. This is asked from four steps, and one of them --
+     * analyze_request -- puts the ORIGINAL request to the model and takes no reply of its own, so a
+     * run left there would have the answer dropped where it arrived and the whole request asked
+     * again from the beginning. next_step is the step that means "the model has spoken, work out
+     * whether that was an action, a botched one, or the answer", which is exactly what a reply to
+     * this is.</p>
+     */
+    private static IterativeCommand.StepResult aboutTheRequest(ChatContext context, String claim) {
         int round = context.getUberChecksPassed() + 1;
         context.setUberChecksPassed(round);
-        // Where the run is left is what decides who reads the reply, and a question whose answer
-        // nobody reads is not a question. This is asked from four steps, and one of them --
-        // analyze_request -- puts the ORIGINAL request to the model and takes no reply of its own,
-        // so a run left there would have the answer dropped where it arrived and the whole request
-        // asked again from the beginning. next_step is the step that means "the model has spoken,
-        // work out whether that was an action, a botched one, or the answer", which is exactly what
-        // a reply to this is.
         context.setStep(ANSWERED);
 
         OutputFormatter.printInfo("Checking the claim that this is finished (" + round + " of "
                                   + UberMode.questionCount() + "). "
                                   + CommandUsage.prefix() + "ubermode off stops this.");
 
-        return new IterativeCommand.StepResult(false, "Completion claimed; checking it.",
+        return IterativeCommand.StepResult.continuing("Completion claimed; checking it.",
                                                context.toMap(),
                                                promptFor(context, claim, round))
                 .addressedToModel();
@@ -98,9 +120,10 @@ final class CompletionChallenge {
      *
      * @param context the run's context
      * @param reply   the raw model reply
+     * @param ai      the AI settings, which say whether a plan is filed at all
      */
-    static void capturePlan(ChatContext context, String reply) {
-        if (!UberMode.isOn() || ChatActions.carriesSuccessMarker(reply)) {
+    static void capturePlan(ChatContext context, String reply, AiConfig ai) {
+        if (!UberMode.isOn(ai) || ChatActions.carriesSuccessMarker(reply)) {
             return;
         }
         context.setPlan(ChatActions.planProse(reply));
@@ -115,8 +138,9 @@ final class CompletionChallenge {
      * @return the prompt
      */
     private static String promptFor(ChatContext context, String claim, int round) {
-        return UberMode.challenge(round, context.getUserRequest(), claim, HOW_TO_FINISH,
-                                  context.getPlan());
+        return UberMode.challenge(round,
+                                  new UberMode.Claim(context.getUserRequest(), context.getPlan(), claim),
+                                  HOW_TO_FINISH);
     }
 
     /**

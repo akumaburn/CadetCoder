@@ -1,12 +1,17 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.ai.CompletionService;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.context.ContextEngine;
 import com.eonmux.cadetcoder.harness.budget.BudgetLimits;
-import com.eonmux.cadetcoder.harness.cadet.RunOutcome;
-import com.eonmux.cadetcoder.harness.cadet.RunRecord;
-import com.eonmux.cadetcoder.harness.cadet.RunRequest;
 import com.eonmux.cadetcoder.harness.loop.RunResult;
 import com.eonmux.cadetcoder.harness.loop.RunStatus;
+import com.eonmux.cadetcoder.harness.run.RunOutcome;
+import com.eonmux.cadetcoder.harness.run.RunRecord;
+import com.eonmux.cadetcoder.harness.run.RunRequest;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.AgentStandIns;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -15,10 +20,14 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * An {@code agent} run is driven by the agent harness, and the caller says when it is not.
@@ -52,12 +61,14 @@ class WhichHarnessARunGetsIsTheCallersChoiceTest {
 
     private static final long MILLIS_PER_SECOND = 1000L;
 
-    private final Map<String, Object> runContext = new HashMap<>();
+    /** The model the old loop asks; it says the task is done whenever it is asked. */
+    private final CompletionService model = mock(CompletionService.class);
 
     private TestOutputCapture outputCapture;
 
     @BeforeEach
     void setUp() {
+        when(model.complete(any(PromptData.class), anyMap())).thenReturn("TASK COMPLETE: tidied");
         outputCapture = new TestOutputCapture();
         outputCapture.startCapture();
     }
@@ -81,18 +92,22 @@ class WhichHarnessARunGetsIsTheCallersChoiceTest {
     void theOldLoopIsStillThereForWhoeverAsksForIt(@TempDir Path record) {
         AtomicReference<RunRequest> asked = new AtomicReference<>();
 
-        agentRecording(asked, finished(record)).execute(new String[] {"-y", "--classic", TASK});
+        Map<String, Object> run = classicAgentRecording(asked, finished(record))
+                .executeStep(new String[] {"-y", "--classic", TASK}, new HashMap<>(), null)
+                .getContext();
 
         assertThat(asked.get()).as("--classic is the loop that keeps no ledger").isNull();
-        assertThat(runContext.get("step")).isEqualTo("execute_agent_step");
+        assertThat(run.get("step")).isEqualTo("execute_agent_step");
+        verify(model).complete(any(PromptData.class), anyMap());
     }
 
     @Test
     void askingForTheOldLoopIsNotPartOfTheTask(@TempDir Path record) {
-        agentRecording(new AtomicReference<>(), finished(record))
-                .execute(new String[] {"-y", "--classic", TASK});
+        Map<String, Object> run = classicAgentRecording(new AtomicReference<>(), finished(record))
+                .executeStep(new String[] {"-y", "--classic", TASK}, new HashMap<>(), null)
+                .getContext();
 
-        assertThat(runContext.get("task")).isEqualTo(TASK);
+        assertThat(run.get("task")).isEqualTo(TASK);
     }
 
     @Test
@@ -186,51 +201,52 @@ class WhichHarnessARunGetsIsTheCallersChoiceTest {
     /**
      * An agent whose harness is a double.
      *
-     * <p>Both paths are stopped where the question under test is already settled: the harness at the
-     * point it would be handed a request, and the old loop at its first step. Neither needs a model
-     * behind it, which is the point -- the choice of harness is made before either could call
-     * one.</p>
+     * <p>The run ends where the question under test is already settled: the double is handed the
+     * request and answers with {@code answer}. No model is behind it, which is the point -- the
+     * choice of harness is made before the run could call one.</p>
      */
     private AgentCommand agentRecording(AtomicReference<RunRequest> asked, RunOutcome answer) {
-        return new AgentCommand() {
-            @Override
-            protected RunOutcome underTheHarness(RunRequest request, boolean verbose,
-                                                 QueuedMessages.Conversation conversation) {
-                asked.set(request);
-                return answer;
-            }
+        TestServices services = TestServices.create();
+        return agentRecording(services.registry(), services.harness(), asked, answer);
+    }
 
-            @Override
-            public IterativeCommand.StepResult executeStep(String[] args, Map<String, Object> ctx,
-                                                           String llmResponse) {
-                if ("execute_agent_step".equals(ctx.get("step"))) {
-                    runContext.clear();
-                    runContext.putAll(ctx);
-                    return IterativeCommand.StepResult.success("intercepted", ctx);
-                }
-                IterativeCommand.StepResult stepped = super.executeStep(args, ctx, llmResponse);
-                runContext.clear();
-                runContext.putAll(stepped.getContext());
-                return stepped;
-            }
-        };
+    /**
+     * An agent whose harness, model and project index are doubles, for a run under the old loop.
+     *
+     * <p>The model double says the task is done the first time the old loop asks it, so that loop
+     * ends at its first step without a real model or index behind it.</p>
+     */
+    private AgentCommand classicAgentRecording(AtomicReference<RunRequest> asked,
+                                               RunOutcome answer) {
+        TestServices    services = TestServices.create();
+        HarnessSettings settings = AgentStandIns.searching(
+                AgentStandIns.answeredBy(services.harness(), model), mock(ContextEngine.class));
+        return agentRecording(services.registry(), settings, asked, answer);
+    }
+
+    /** An agent held to {@code settings} whose harness records the request and answers {@code answer}. */
+    private static AgentCommand agentRecording(CommandRegistry registry, HarnessSettings settings,
+                                               AtomicReference<RunRequest> asked,
+                                               RunOutcome answer) {
+        return new AgentCommand(registry, settings, (request, binding) -> {
+            asked.set(request);
+            return answer;
+        });
     }
 
     /** Kept honest: a verbose run and a quiet one differ only in what the watch prints. */
     @Test
     void whetherTheRunIsVerboseIsPassedOnRatherThanDecidedHere(@TempDir Path record) {
-        AtomicBoolean loud = new AtomicBoolean();
-        AgentCommand agent = new AgentCommand() {
-            @Override
-            protected RunOutcome underTheHarness(RunRequest request, boolean verbose,
-                                                 QueuedMessages.Conversation conversation) {
-                loud.set(verbose);
-                return finished(record);
-            }
-        };
+        AtomicReference<AgentHarness.Verbosity> shown = new AtomicReference<>();
+        TestServices  services = TestServices.create();
+        AgentCommand  agent    = new AgentCommand(services.registry(), services.harness(),
+                                                  (request, binding) -> {
+                                                      shown.set(binding.verbosity());
+                                                      return finished(record);
+                                                  });
 
         agent.execute(new String[] {"-y", "-v", TASK});
 
-        assertThat(loud).isTrue();
+        assertThat(shown).hasValue(AgentHarness.Verbosity.VERBOSE);
     }
 }

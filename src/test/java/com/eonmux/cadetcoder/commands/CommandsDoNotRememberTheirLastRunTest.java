@@ -1,7 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import org.junit.After;
 import org.junit.Before;
@@ -9,7 +8,6 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import com.eonmux.cadetcoder.test.ProjectFolder;
-import org.mockito.MockedStatic;
 
 import java.io.File;
 import java.io.IOException;
@@ -33,9 +31,6 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * The registry builds one instance of each command and hands it every invocation for the life of
@@ -56,17 +51,13 @@ public class CommandsDoNotRememberTheirLastRunTest {
     @Rule
     public TemporaryFolder tempFolder = new ProjectFolder();
 
-    private TestOutputCapture     outputCapture;
-    private MockedStatic<ConfigManager> configMock;
+    private TestServices      services;
+    private TestOutputCapture outputCapture;
 
     @Before
     public void setUp() {
-        Configuration config = new Configuration();
-        config.getUi().setColorEnabled(false);
-        ConfigManager manager = mock(ConfigManager.class);
-        when(manager.getConfig()).thenReturn(config);
-        configMock = mockStatic(ConfigManager.class);
-        configMock.when(ConfigManager::getInstance).thenReturn(manager);
+        services = TestServices.create();
+        services.settings().getUi().setColorEnabled(false);
 
         outputCapture = new TestOutputCapture();
         outputCapture.startCapture();
@@ -75,7 +66,6 @@ public class CommandsDoNotRememberTheirLastRunTest {
     @After
     public void tearDown() {
         outputCapture.stopCapture();
-        configMock.close();
     }
 
     /** A directory holding a credential file the denylist refuses, and a match beside it. */
@@ -99,7 +89,7 @@ public class CommandsDoNotRememberTheirLastRunTest {
 
     @Test
     public void grepDoesNotAnnounceCredentialFilesFromAnEarlierSearch() throws IOException {
-        GrepCommand grep = new GrepCommand();
+        GrepCommand grep = services.command(GrepCommand.class);
 
         grep.execute(search(directoryWithASecret()));
         assertThat(outputCapture.getAllOutput())
@@ -126,14 +116,14 @@ public class CommandsDoNotRememberTheirLastRunTest {
         File first  = directoryWithASecret();
         File second = directoryWithoutOne();
 
-        GrepCommand reused = new GrepCommand();
+        GrepCommand reused = services.command(GrepCommand.class);
         reused.execute(search(first));
         outputCapture.reset();
         reused.execute(search(second));
         String afterAnEarlierRun = outputCapture.getAllOutput();
 
         outputCapture.reset();
-        new GrepCommand().execute(search(second));
+        services.command(GrepCommand.class).execute(search(second));
         String onItsOwn = outputCapture.getAllOutput();
 
         assertThat(afterAnEarlierRun)
@@ -145,26 +135,26 @@ public class CommandsDoNotRememberTheirLastRunTest {
     public void lsAndGlobAreFreshTheSameWay() throws IOException {
         File dir = directoryWithoutOne();
 
-        LSCommand ls = new LSCommand();
+        LSCommand ls = services.command(LSCommand.class);
         ls.execute(new String[] {"--all", dir.getAbsolutePath()});
         outputCapture.reset();
         ls.execute(new String[] {dir.getAbsolutePath()});
         String lsReused = outputCapture.getAllOutput();
 
         outputCapture.reset();
-        new LSCommand().execute(new String[] {dir.getAbsolutePath()});
+        services.command(LSCommand.class).execute(new String[] {dir.getAbsolutePath()});
         assertThat(lsReused)
                 .as("the --all of the earlier listing must not survive into this one")
                 .isEqualTo(outputCapture.getAllOutput());
 
-        GlobCommand glob = new GlobCommand();
+        GlobCommand glob = services.command(GlobCommand.class);
         glob.execute(new String[] {"--path", dir.getAbsolutePath(), "--limit", "1", "*.txt"});
         outputCapture.reset();
         glob.execute(new String[] {"--path", dir.getAbsolutePath(), "*.txt"});
         String globReused = outputCapture.getAllOutput();
 
         outputCapture.reset();
-        new GlobCommand().execute(new String[] {"--path", dir.getAbsolutePath(), "*.txt"});
+        services.command(GlobCommand.class).execute(new String[] {"--path", dir.getAbsolutePath(), "*.txt"});
         assertThat(globReused)
                 .as("the --limit of the earlier glob must not survive into this one")
                 .isEqualTo(outputCapture.getAllOutput());
@@ -176,14 +166,14 @@ public class CommandsDoNotRememberTheirLastRunTest {
         Files.writeString(file.toPath(), String.join(System.lineSeparator(),
                 "one", "two", "three", "four") + System.lineSeparator());
 
-        ReadCommand read = new ReadCommand();
+        ReadCommand read = services.command(ReadCommand.class);
         read.execute(new String[] {file.getAbsolutePath(), "--limit", "1"});
         outputCapture.reset();
         read.execute(new String[] {file.getAbsolutePath()});
         String reused = outputCapture.getAllOutput();
 
         outputCapture.reset();
-        new ReadCommand().execute(new String[] {file.getAbsolutePath()});
+        services.command(ReadCommand.class).execute(new String[] {file.getAbsolutePath()});
 
         assertThat(reused)
                 .as("the --limit of the earlier read must not survive into this one")
@@ -192,14 +182,14 @@ public class CommandsDoNotRememberTheirLastRunTest {
 
     @Test
     public void themeIsFreshTheSameWay() {
-        ThemeCommand theme = new ThemeCommand();
+        ThemeCommand theme = services.command(ThemeCommand.class);
         theme.execute(new String[] {"list", "--verbose"});
         outputCapture.reset();
         theme.execute(new String[] {"list"});
         String reused = outputCapture.getAllOutput();
 
         outputCapture.reset();
-        new ThemeCommand().execute(new String[] {"list"});
+        services.command(ThemeCommand.class).execute(new String[] {"list"});
 
         assertThat(reused)
                 .as("the --verbose of the earlier listing must not survive into this one")

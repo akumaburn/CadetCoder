@@ -22,6 +22,11 @@ public record SimulatedStep(int index, Object action, Object state, Object predi
         arms = List.copyOf(arms);
     }
 
+    /** The same step, naming the rules it was the first to reach. */
+    SimulatedStep reaching(List<String> firstReached) {
+        return new SimulatedStep(index, action, state, prediction, firstReached, goal);
+    }
+
     /** How it reads in a plan a person is shown before it runs. */
     public String render() {
         return index + ": " + Json.readable(action)

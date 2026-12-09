@@ -1,17 +1,15 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.config.SecurityConfig;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.ai.CommandApproval;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import com.eonmux.cadetcoder.ui.OutputRouter;
 
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
-import org.mockito.Mock;
 import org.mockito.MockedStatic;
-import org.mockito.MockitoAnnotations;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -37,53 +35,38 @@ public class AmodelsForceIsNotThePersonsConsentTest {
     /** Harmless, and not on any list, so what is under test is the confirmation and nothing else. */
     private static final String[] FORCED = {"-f", "echo", "hello"};
 
-    @Mock
-    private ConfigManager mockConfigManager;
-
-    @Mock
-    private Configuration mockConfig;
-
-    @Mock
-    private Configuration.SecurityConfig mockSecurity;
-
     private BashCommand       bash;
     private TestOutputCapture output;
-    private AutoCloseable     mocks;
     private String            previousMode;
 
     @Before
     public void setUp() {
-        mocks  = MockitoAnnotations.openMocks(this);
-        bash   = new BashCommand();
+        TestServices services = TestServices.create();
+        SecurityConfig security = services.settings().getSecurity();
+        security.setReadOnlyMode(false);
+        security.setAllowRemoteExecution(true);
+        security.setRequireConfirmation(true);
+        security.setSandboxMode(false);
+        bash   = services.command(BashCommand.class);
         output = new TestOutputCapture();
         output.startCapture();
         previousMode = System.getProperty(CommandApproval.PROPERTY);
         System.setProperty(CommandApproval.PROPERTY, "manual");
-
-        when(mockConfig.getSecurity()).thenReturn(mockSecurity);
-        when(mockSecurity.isReadOnlyMode()).thenReturn(false);
-        when(mockSecurity.isAllowRemoteExecution()).thenReturn(true);
-        when(mockSecurity.isRequireConfirmation()).thenReturn(true);
-        when(mockSecurity.isSandboxMode()).thenReturn(false);
     }
 
     @After
-    public void tearDown() throws Exception {
+    public void tearDown() {
         output.stopCapture();
         if (previousMode == null) {
             System.clearProperty(CommandApproval.PROPERTY);
         } else {
             System.setProperty(CommandApproval.PROPERTY, previousMode);
         }
-        mocks.close();
     }
 
     /** Runs one command with the terminal answering yes to whatever it is asked. */
     private void runWith(OutputRouter router, boolean asTheModel) {
-        try (MockedStatic<ConfigManager> configs = mockStatic(ConfigManager.class);
-             MockedStatic<OutputRouter> routers = mockStatic(OutputRouter.class)) {
-            configs.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
+        try (MockedStatic<OutputRouter> routers = mockStatic(OutputRouter.class)) {
             routers.when(OutputRouter::getInstance).thenReturn(router);
             if (asTheModel) {
                 ModelDispatch.run("bash", () -> bash.execute(FORCED));

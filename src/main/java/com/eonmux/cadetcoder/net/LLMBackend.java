@@ -1,6 +1,6 @@
 package com.eonmux.cadetcoder.net;
 
-import com.eonmux.cadetcoder.ai.PromptData;
+import com.eonmux.cadetcoder.ai.request.PromptData;
 
 import java.util.Map;
 import java.util.Set;
@@ -15,9 +15,10 @@ public interface LLMBackend {
      * @param promptData An object containing both the system and user prompts.
      * @param parameters Additional parameters.
      * @return The completion text.
-     * @throws Exception if the operation fails.
+     * @throws LLMException when the provider does not yield a completion, typed by why, and of kind
+     *                      {@link LLMException.Kind#STOPPED} when the calling thread is interrupted
      */
-    String complete(PromptData promptData, Map<String, Object> parameters) throws Exception;
+    String complete(PromptData promptData, Map<String, Object> parameters);
 
     /**
      * Checks whether the backend is available.

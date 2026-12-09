@@ -86,7 +86,7 @@ ACTION_END
 ### Writing the ARGS line
 
 - `ARGS:` holds the command's arguments exactly as you would type them on a command line.
-- Quote any single argument that contains spaces: `ARGS: "class SessionManager" --include=*.java`
+- Quote any single argument that contains spaces: `ARGS: "class SessionStore" --include=*.java`
 - Options may be written as `--flag=value` or `--flag value`. Both are accepted.
 - Never put a pipe, redirect, `;`, `&&` or `$(...)` in ARGS - they are not shells.
 

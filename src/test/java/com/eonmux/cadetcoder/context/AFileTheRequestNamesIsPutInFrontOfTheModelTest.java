@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.context;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
+import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.security.SecurityValidator;
 import org.junit.Assume;
 import org.junit.Rule;
 import org.junit.Test;
@@ -28,6 +29,10 @@ public class AFileTheRequestNamesIsPutInFrontOfTheModelTest {
 
     @Rule
     public TemporaryFolder project = new TemporaryFolder();
+
+    private final Configuration config = new Configuration();
+    private final NamedFiles    files  = new NamedFiles(config.getContext(),
+                                                        new SecurityValidator(config.getSecurity()));
 
     @Test
     public void aFileTheRequestNamesIsFound() throws IOException {
@@ -133,17 +138,17 @@ public class AFileTheRequestNamesIsPutInFrontOfTheModelTest {
         }
 
         assertThat(named(request.toString()))
-                .hasSize(ConfigManager.getInstance().getConfig().getContext().getMaxFiles());
+                .hasSize(config.getContext().getMaxFiles());
     }
 
     @Test
     public void nothingIsNamedByNothing() {
-        assertThat(NamedFiles.in(null, project.getRoot().toPath())).isEmpty();
-        assertThat(NamedFiles.in("README.md", null)).isEmpty();
+        assertThat(files.in(null, project.getRoot().toPath())).isEmpty();
+        assertThat(files.in("README.md", null)).isEmpty();
     }
 
     private List<Path> named(String request) {
-        return NamedFiles.in(request, project.getRoot().toPath());
+        return files.in(request, project.getRoot().toPath());
     }
 
     private Path file(String name, String content) throws IOException {

@@ -12,10 +12,17 @@ public class ModelException extends RuntimeException {
 
     private static final long serialVersionUID = 1L;
 
+    /**
+     * @param message what went wrong
+     */
     public ModelException(String message) {
         super(message);
     }
 
+    /**
+     * @param message what went wrong
+     * @param cause   what it went wrong because of
+     */
     public ModelException(String message, Throwable cause) {
         super(message, cause);
     }

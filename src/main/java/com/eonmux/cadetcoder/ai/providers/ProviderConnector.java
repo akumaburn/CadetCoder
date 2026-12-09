@@ -1,24 +1,32 @@
 package com.eonmux.cadetcoder.ai.providers;
 
-import com.eonmux.cadetcoder.auth.AwsSigV4Signer;
 import com.eonmux.cadetcoder.build.BuildInfo;
 import com.eonmux.cadetcoder.net.AmazonBedrockBackend;
 import com.eonmux.cadetcoder.net.AnthropicBackend;
+import com.eonmux.cadetcoder.net.AuthScheme;
+import com.eonmux.cadetcoder.net.AwsSigV4Signer;
+import com.eonmux.cadetcoder.net.BackendSettings;
 import com.eonmux.cadetcoder.net.GoogleGenerativeAIBackend;
 import com.eonmux.cadetcoder.net.LLMBackend;
 import com.eonmux.cadetcoder.net.OpenAICompatibleBackend;
-import com.eonmux.cadetcoder.session.SessionManager;
+import com.eonmux.cadetcoder.net.WireKnowledge;
 
+import java.time.Clock;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
  * A connector definition: provider identity, credential sources, default endpoint, auth
  * scheme, wire protocol, and the logic to construct a runtime {@link LLMBackend}. This is
  * the Java equivalent of an opencode provider module in {@code packages/llm/src/providers}.
+ *
+ * <p>Immutable: every {@code with...} method returns a copy.</p>
  */
 public final class ProviderConnector {
 
@@ -33,80 +41,198 @@ public final class ProviderConnector {
     private final DataRetentionControl retention;
     private final boolean             modelsListedLive;
     private final List<String>        relatedCatalogIds;
-    private final List<String>        sessionHeaderNames;
+    private final SessionHeaders      sessionHeaders;
     private final Map<ConnectorProtocol, String> protocolBaseUrls;
+    private final WireKnowledge       wireKnowledge;
+    /**
+     * The time every backend this connector builds reads; see {@link #onClock(Clock)}. Absent
+     * until one is given, and a backend is not built without it.
+     */
+    private final Clock               clock;
 
-    public ProviderConnector(String id,
-                             String displayName,
-                             List<String> env,
-                             String defaultBaseUrl,
-                             AuthScheme authScheme,
-                             ConnectorProtocol protocol,
-                             Map<String, String> staticHeaders) {
-        this(id, displayName, env, defaultBaseUrl, authScheme, protocol, staticHeaders, null);
+    private ProviderConnector(Builder spec) {
+        this.id                 = spec.id;
+        this.displayName        = spec.displayName;
+        this.env                = spec.env != null ? List.copyOf(spec.env) : List.of();
+        this.defaultBaseUrl     = spec.defaultBaseUrl;
+        this.authScheme         = spec.authScheme;
+        this.protocol           = spec.protocol;
+        this.wire               = spec.wire != null ? spec.wire : ModelWire.always(spec.protocol);
+        this.staticHeaders      = spec.staticHeaders != null
+                                  ? Collections.unmodifiableMap(new LinkedHashMap<>(spec.staticHeaders))
+                                  : Map.of();
+        this.retention          = spec.retention != null ? spec.retention : DataRetentionControl.none();
+        this.modelsListedLive   = spec.modelsListedLive;
+        this.relatedCatalogIds  = spec.relatedCatalogIds != null ? List.copyOf(spec.relatedCatalogIds) : List.of();
+        this.sessionHeaders     = spec.sessionHeaders;
+        this.protocolBaseUrls   = spec.protocolBaseUrls != null ? Map.copyOf(spec.protocolBaseUrls) : Map.of();
+        this.wireKnowledge      = spec.wireKnowledge;
+        this.clock              = spec.clock;
     }
 
     /**
-     * @param protocol the protocol this connector speaks by default, and the one reported to
-     *                 anything asking what it is
-     * @param wire     which protocol a particular model needs, for a gateway whose models do not
-     *                 all answer on one; {@code null} for the usual case of a provider that speaks
-     *                 {@code protocol} for everything it offers
+     * Starts describing a connector.
+     *
+     * @param id          the connector id, as configuration and failure messages name it
+     * @param displayName the name a listing shows
+     * @return a builder whose remaining properties default to none
      */
-    public ProviderConnector(String id,
-                             String displayName,
-                             List<String> env,
-                             String defaultBaseUrl,
-                             AuthScheme authScheme,
-                             ConnectorProtocol protocol,
-                             Map<String, String> staticHeaders,
-                             ModelWire wire) {
-        this(id, displayName, env, defaultBaseUrl, authScheme, protocol, staticHeaders, wire, null);
+    public static Builder builder(String id, String displayName) {
+        return new Builder(id, displayName);
     }
 
     /**
-     * @param retention what this provider can be asked about keeping the request, and how to ask;
-     *                  {@code null} for a provider that offers no such control
+     * The properties of a connector, set one at a time.
+     *
+     * <p>Every property but the id and name is optional: a connector with no credential variables,
+     * no default endpoint, no fixed headers and no retention control is a supported configuration,
+     * and each defaults to none.</p>
+     *
+     * <p>Not thread-safe; a builder is meant to be used by the thread that created it.</p>
      */
-    public ProviderConnector(String id,
-                             String displayName,
-                             List<String> env,
-                             String defaultBaseUrl,
-                             AuthScheme authScheme,
-                             ConnectorProtocol protocol,
-                             Map<String, String> staticHeaders,
-                             ModelWire wire,
-                             DataRetentionControl retention) {
-        this(id, displayName, env, defaultBaseUrl, authScheme, protocol, staticHeaders, wire,
-             retention, false, List.of(), null, null);
-    }
+    public static final class Builder {
 
-    private ProviderConnector(String id,
-                              String displayName,
-                              List<String> env,
-                              String defaultBaseUrl,
-                              AuthScheme authScheme,
-                              ConnectorProtocol protocol,
-                              Map<String, String> staticHeaders,
-                              ModelWire wire,
-                              DataRetentionControl retention,
-                              boolean modelsListedLive,
-                              List<String> relatedCatalogIds,
-                              List<String> sessionHeaderNames,
-                              Map<ConnectorProtocol, String> protocolBaseUrls) {
-        this.id             = id;
-        this.displayName    = displayName;
-        this.env            = env != null ? env : List.of();
-        this.defaultBaseUrl = defaultBaseUrl;
-        this.authScheme     = authScheme;
-        this.protocol       = protocol;
-        this.wire           = wire != null ? wire : ModelWire.always(protocol);
-        this.staticHeaders  = staticHeaders != null ? staticHeaders : Map.of();
-        this.retention      = retention != null ? retention : DataRetentionControl.none();
-        this.modelsListedLive  = modelsListedLive;
-        this.relatedCatalogIds = relatedCatalogIds != null ? List.copyOf(relatedCatalogIds) : List.of();
-        this.sessionHeaderNames = sessionHeaderNames != null ? List.copyOf(sessionHeaderNames) : List.of();
-        this.protocolBaseUrls  = protocolBaseUrls != null ? Map.copyOf(protocolBaseUrls) : Map.of();
+        private final String               id;
+        private final String               displayName;
+        private List<String>               env;
+        private String                     defaultBaseUrl;
+        private AuthScheme                 authScheme;
+        private ConnectorProtocol          protocol;
+        private Map<String, String>        staticHeaders;
+        private ModelWire                  wire;
+        private DataRetentionControl       retention;
+        private boolean                    modelsListedLive;
+        private List<String>               relatedCatalogIds;
+        private SessionHeaders             sessionHeaders = SessionHeaders.NONE;
+        private Map<ConnectorProtocol, String> protocolBaseUrls;
+        private WireKnowledge              wireKnowledge = WireKnowledge.none();
+        private Clock                      clock;
+
+        private Builder(String id, String displayName) {
+            this.id          = id;
+            this.displayName = displayName;
+        }
+
+        private Builder(ProviderConnector source) {
+            this(source.id, source.displayName);
+            this.env                = source.env;
+            this.defaultBaseUrl     = source.defaultBaseUrl;
+            this.authScheme         = source.authScheme;
+            this.protocol           = source.protocol;
+            this.staticHeaders      = source.staticHeaders;
+            this.wire               = source.wire;
+            this.retention          = source.retention;
+            this.modelsListedLive   = source.modelsListedLive;
+            this.relatedCatalogIds  = source.relatedCatalogIds;
+            this.sessionHeaders     = source.sessionHeaders;
+            this.protocolBaseUrls   = source.protocolBaseUrls;
+            this.wireKnowledge      = source.wireKnowledge;
+            this.clock              = source.clock;
+        }
+
+        /**
+         * @param names the environment variables a credential is read from, in the order to try them
+         * @return this builder
+         */
+        public Builder env(List<String> names) {
+            this.env = names;
+            return this;
+        }
+
+        /**
+         * @param baseUrl the endpoint to call unless an option or the protocol names another;
+         *                {@code null} when it is built from the provider's options
+         * @return this builder
+         */
+        public Builder baseUrl(String baseUrl) {
+            this.defaultBaseUrl = baseUrl;
+            return this;
+        }
+
+        /**
+         * @param scheme how the credential is put on a request
+         * @return this builder
+         */
+        public Builder auth(AuthScheme scheme) {
+            this.authScheme = scheme;
+            return this;
+        }
+
+        /**
+         * @param spoken the protocol this connector speaks by default, and the one reported to
+         *               anything asking what it is
+         * @return this builder
+         */
+        public Builder protocol(ConnectorProtocol spoken) {
+            this.protocol = spoken;
+            return this;
+        }
+
+        /**
+         * @param headers headers every completion from this connector carries
+         * @return this builder
+         */
+        public Builder headers(Map<String, String> headers) {
+            this.staticHeaders = headers;
+            return this;
+        }
+
+        /**
+         * @param perModel which protocol a particular model needs, for a gateway whose models do not
+         *                 all answer on one; unset for the usual case of a provider that speaks the
+         *                 {@link #protocol} for everything it offers
+         * @return this builder
+         */
+        public Builder wire(ModelWire perModel) {
+            this.wire = perModel;
+            return this;
+        }
+
+        /**
+         * @param control what this provider can be asked about keeping the request, and how to ask;
+         *                unset for a provider that offers no such control
+         * @return this builder
+         */
+        public Builder retention(DataRetentionControl control) {
+            this.retention = control;
+            return this;
+        }
+
+        private Builder listedLive(List<String> related) {
+            this.modelsListedLive  = true;
+            this.relatedCatalogIds = related;
+            return this;
+        }
+
+        private Builder sessionHeaders(List<String> headerNames) {
+            this.sessionHeaders = sessionHeaders.named(headerNames);
+            return this;
+        }
+
+        private Builder protocolBaseUrls(Map<ConnectorProtocol, String> baseUrls) {
+            this.protocolBaseUrls = baseUrls;
+            return this;
+        }
+
+        private Builder sessionId(Supplier<String> id) {
+            this.sessionHeaders = sessionHeaders.in(id);
+            return this;
+        }
+
+        private Builder clock(Clock time) {
+            this.clock = time;
+            return this;
+        }
+
+        private Builder wireKnowledge(WireKnowledge knowledge) {
+            this.wireKnowledge = knowledge;
+            return this;
+        }
+
+        /** @return the connector described */
+        public ProviderConnector build() {
+            return new ProviderConnector(this);
+        }
     }
 
     /**
@@ -128,9 +254,7 @@ public final class ProviderConnector {
      * @return a copy of this connector that lists its models live
      */
     public ProviderConnector listingModelsLive(List<String> related) {
-        return new ProviderConnector(id, displayName, env, defaultBaseUrl, authScheme, protocol,
-                                     staticHeaders, wire, retention, true, related,
-                                     sessionHeaderNames, protocolBaseUrls);
+        return new Builder(this).listedLive(related).build();
     }
 
     /**
@@ -145,9 +269,7 @@ public final class ProviderConnector {
      * @return a copy of this connector speaking through the wire
      */
     public ProviderConnector withModelWire(ModelWire wire) {
-        return new ProviderConnector(id, displayName, env, defaultBaseUrl, authScheme, protocol,
-                                     staticHeaders, wire, retention, modelsListedLive,
-                                     relatedCatalogIds, sessionHeaderNames, protocolBaseUrls);
+        return new Builder(this).wire(wire).build();
     }
 
     /**
@@ -175,9 +297,60 @@ public final class ProviderConnector {
      * @return a copy of this connector that sends the headers
      */
     public ProviderConnector withSessionHeaders(List<String> headerNames) {
-        return new ProviderConnector(id, displayName, env, defaultBaseUrl, authScheme, protocol,
-                                     staticHeaders, wire, retention, modelsListedLive,
-                                     relatedCatalogIds, headerNames, protocolBaseUrls);
+        return new Builder(this).sessionHeaders(headerNames).build();
+    }
+
+    /**
+     * This connector, sending the id of the conversation its requests belong to under each of its
+     * session headers; see {@link #withSessionHeaders(List)}.
+     *
+     * <p>The id is read each time a backend is built or a listing is asked for, so a request made
+     * after the person started a new session names the new one.</p>
+     *
+     * @param id the id of the run's session
+     * @return a copy of this connector in that session
+     */
+    public ProviderConnector inSession(Supplier<String> id) {
+        return new Builder(this).sessionId(Objects.requireNonNull(id, "id")).build();
+    }
+
+    /**
+     * This connector, telling every backend it builds what the layer above knows about the prompts
+     * it sends and the models it asks.
+     *
+     * <p>A wire places a cache marker where the system prompt's shared opening ends, and one that
+     * cannot be told "no limit" sends the model's published output ceiling; neither is something
+     * the connector or the wire can work out alone. A connector without it builds wires that know
+     * nothing: {@link WireKnowledge#none()}.</p>
+     *
+     * @param wire what the backends are told
+     * @return a copy of this connector that tells them
+     */
+    public ProviderConnector withWire(WireKnowledge wire) {
+        return new Builder(this).wireKnowledge(Objects.requireNonNull(wire, "wire")).build();
+    }
+
+    /**
+     * This connector, building backends that read the time from the given clock: the moment a
+     * Bedrock request is signed at, and the moment a provider's request to wait until a stated
+     * date is measured from. A connector without one builds no backend.
+     *
+     * @param clock the time the backends read
+     * @return a copy of this connector whose backends read it
+     */
+    public ProviderConnector onClock(Clock clock) {
+        return new Builder(this).clock(Objects.requireNonNull(clock, "clock")).build();
+    }
+
+    /**
+     * The session headers with their value.
+     *
+     * @return each name {@link #getSessionHeaderNames()} lists, carrying the session's id; empty
+     *         when this connector asks for none
+     * @throws IllegalStateException when it asks for some and was put in no session
+     */
+    public Map<String, String> sessionHeaders() {
+        return sessionHeaders.values(id);
     }
 
     /** As {@link #withSessionHeaders(List)}, for a connector that asks for one. */
@@ -201,9 +374,7 @@ public final class ProviderConnector {
      * @return a copy of this connector with the per-protocol endpoints
      */
     public ProviderConnector withProtocolBaseUrls(Map<ConnectorProtocol, String> baseUrls) {
-        return new ProviderConnector(id, displayName, env, defaultBaseUrl, authScheme, protocol,
-                                     staticHeaders, wire, retention, modelsListedLive,
-                                     relatedCatalogIds, sessionHeaderNames, baseUrls);
+        return new Builder(this).protocolBaseUrls(baseUrls).build();
     }
 
     /**
@@ -222,7 +393,7 @@ public final class ProviderConnector {
      *         when this connector asks for none
      */
     public List<String> getSessionHeaderNames() {
-        return sessionHeaderNames;
+        return sessionHeaders.names();
     }
 
     /**
@@ -293,14 +464,18 @@ public final class ProviderConnector {
     public Map<String, String> getStaticHeaders() { return staticHeaders; }
 
     /**
-     * Builds a backend for a model of this provider.
+     * Builds a backend for a model of this provider with a fixed credential, asking it not to retain
+     * the request.
      *
      * @param model   the model id
      * @param apiKey  the resolved credential (bearer/api-key/copilot token), may be null for NONE/SigV4
      * @param options per-provider options (baseURL, region, resourceName, apiVersion, accountId, gatewayId)
+     * @return the backend
+     * @throws NullPointerException when this connector was given no clock
      */
     public LLMBackend createBackend(String model, String apiKey, Map<String, String> options) {
-        return createBackend(model, apiKey, options, true);
+        return createBackend(model, ProviderCredential.fixed(apiKey), options,
+                             RetentionPreference.ASK_NOT_TO_RETAIN);
     }
 
     /**
@@ -308,82 +483,78 @@ public final class ProviderConnector {
      *
      * <p>The preference is passed in rather than read here: it is a setting of the user's, and the
      * caller assembling the request is where the rest of that configuration is already resolved.
-     * The argument-less form asks for retention to be refused, because that is the answer that
+     * The preference-less form asks for retention to be refused, because that is the answer that
      * cannot quietly cost a user something they did not choose.</p>
      *
-     * @param model             the model id
-     * @param apiKey            the resolved credential, may be null for NONE/SigV4
-     * @param options           per-provider options
-     * @param zeroDataRetention whether to ask this provider not to retain the request; ignored by a
-     *                          provider that offers no such promise
+     * <p>The protocol decides the endpoint, not the other way round: a gateway whose models are
+     * partitioned by protocol calls each family on its own path, so the base is resolved after the
+     * wire has spoken. An option the user set wins over everything.</p>
+     *
+     * <p>Every wire is given the connector's id, so a failure names the provider the user
+     * configured rather than the host it lives on. The Anthropic and Google wires are given the
+     * auth scheme and the headers too: they serve gateways as well as the vendors themselves, and
+     * a gateway reselling {@code claude-*} or Gemini reads the credential the way the rest of its
+     * API does, with the same session identification riding along. The vendors' own connectors
+     * send no extra headers, and the map is empty for them.</p>
+     *
+     * @param model      the model id
+     * @param credential the resolved credential, whose key may be null for NONE/SigV4, and where to
+     *                   re-read it per request when it expires during a run
+     * @param options    per-provider options
+     * @param preference whether to ask this provider not to retain the request; ignored by a
+     *                   provider that offers no such promise
+     * @return the backend
+     * @throws NullPointerException when this connector was given no clock; see {@link #onClock}
      */
-    public LLMBackend createBackend(String model, String apiKey, Map<String, String> options,
-                                    boolean zeroDataRetention) {
-        Map<String, String> opts = options != null ? options : Map.of();
-        // The protocol decides the endpoint, not the other way round: a gateway whose models are
-        // partitioned by protocol calls each family on its own path, so the base is resolved after
-        // the wire has spoken. An option the user set wins over everything.
-        ConnectorProtocol spoke = protocolFor(model);
-        String base = firstNonBlank(opts.get("baseURL"), baseUrlFor(spoke), defaultBaseUrl);
-        Map<String, String> headers = headersFor(zeroDataRetention);
-        Map<String, Object> extraBody = bodyFor(zeroDataRetention);
+    public LLMBackend createBackend(String model, ProviderCredential credential,
+                                    Map<String, String> options, RetentionPreference preference) {
+        ConnectorOptions        opts     = ConnectorOptions.of(options);
+        ConnectorProtocol       spoke    = protocolFor(model);
+        String                  base     = opts.baseUrlOr(baseUrlFor(spoke), defaultBaseUrl);
+        BackendSettings.Builder settings = settingsFor(model, credential, preference);
 
         switch (spoke) {
             case ANTHROPIC_MESSAGES:
-                // authScheme too: this wire serves gateways as well as Anthropic itself, and a
-                // gateway reselling claude-* may authenticate the way the rest of its API does.
-                return new AnthropicBackend(model, base, apiKey, id, headers, extraBody, authScheme);
-
+                return new AnthropicBackend(settings.baseUrl(base).build());
             case GOOGLE_GENERATIVE_AI:
-                // headers and authScheme as on the Anthropic wire: a gateway serving Gemini reads
-                // the credential the way it reads it everywhere else, and the same session
-                // identification rides along. Anthropic's own connector sends neither, and the
-                // headers map is empty for it.
-                return new GoogleGenerativeAIBackend(model, base, apiKey, authScheme, headers);
-
-            case BEDROCK_CONVERSE: {
-                String region = firstNonBlank(opts.get("region"), System.getenv("AWS_REGION"), "us-east-1");
-                AwsSigV4Signer.Credentials creds = AwsSigV4Signer.Credentials.fromEnvironment();
-                return new AmazonBedrockBackend(model, base, region, apiKey, creds);
-            }
-
+                return new GoogleGenerativeAIBackend(settings.baseUrl(base).build());
+            case BEDROCK_CONVERSE:
+                return new AmazonBedrockBackend(
+                        settings.baseUrl(base)
+                                .region(opts.bedrockRegion())
+                                .awsCredentials(AwsSigV4Signer.Credentials.fromEnvironment())
+                                .build());
             case OPENAI_CHAT:
-            default: {
-                String resolvedBase = base;
-                Map<String, String> query = new LinkedHashMap<>();
-                if ("azure".equals(id)) {
-                    String resourceName = opts.get("resourceName");
-                    if (isBlank(resolvedBase) && resourceName != null && !resourceName.isBlank()) {
-                        resolvedBase = "https://" + resourceName + ".openai.azure.com/openai/v1";
-                    }
-                    // "v1" is the api-version OpenAI's current client generation sends and the one
-                    // opencode's Azure connector defaults to; the older calendar versions answer on
-                    // the previous deployment-shaped paths.
-                    query.put("api-version", firstNonBlank(opts.get("apiVersion"), "v1"));
-                } else if ("cloudflare-ai-gateway".equals(id) && isBlank(resolvedBase)) {
-                    // Both parts required, exactly as azure requires its resourceName above. With
-                    // the ids defaulted to "" this produced
-                    // "https://gateway.ai.cloudflare.com/v1///compat", which is not blank -- so the
-                    // backend called itself available, the run announced "Using connector:
-                    // cloudflare-ai-gateway", and every request 404'd. A provider that has not been
-                    // told where it lives is not configured, and has to say so.
-                    String account = cloudflareAccount(opts);
-                    String gateway = firstNonBlank(opts.get("gatewayId"), System.getenv("CLOUDFLARE_GATEWAY_ID"));
-                    if (!isBlank(account) && !isBlank(gateway)) {
-                        resolvedBase = "https://gateway.ai.cloudflare.com/v1/"
-                                + account + "/" + gateway + "/compat";
-                    }
-                } else if ("cloudflare-workers-ai".equals(id) && isBlank(resolvedBase)) {
-                    String account = cloudflareAccount(opts);
-                    if (!isBlank(account)) {
-                        resolvedBase = "https://api.cloudflare.com/client/v4/accounts/"
-                                + account + "/ai/v1";
-                    }
-                }
-                return new OpenAICompatibleBackend(model, resolvedBase, apiKey, authScheme, headers,
-                                                   query, extraBody);
-            }
+            default:
+                return new OpenAICompatibleBackend(
+                        settings.baseUrl(opts.openAiChatBase(id, base))
+                                .queryParams(opts.openAiChatQuery(id))
+                                .build());
         }
+    }
+
+    /**
+     * What every wire this connector builds is told, whichever protocol the model needs; each
+     * wire reads the part that applies to it.
+     *
+     * @param model      the model id
+     * @param credential the resolved credential
+     * @param preference whether to ask this provider not to retain the request
+     * @return the settings, still to be given the endpoint and anything only one wire takes
+     */
+    private BackendSettings.Builder settingsFor(String model, ProviderCredential credential,
+                                                RetentionPreference preference) {
+        Objects.requireNonNull(credential, "credential");
+        return BackendSettings.builder(model)
+                              .providerId(id)
+                              .apiKey(credential.apiKey())
+                              .apiKeySource(credential.source())
+                              .authScheme(authScheme)
+                              .headers(headersFor(preference))
+                              .body(bodyFor(preference))
+                              .wire(wireKnowledge)
+                              .clock(Objects.requireNonNull(clock, () -> "The " + id + " connector"
+                                      + " was given no clock; build its backends from onClock(clock)"));
     }
 
     /**
@@ -396,22 +567,20 @@ public final class ProviderConnector {
      * between two backends built from the same connector -- a run may deliberately turn it off for
      * one model whose upstream will not agree to it.</p>
      *
-     * @param zeroDataRetention whether to add the retention refusal
+     * @param preference whether to add the retention refusal
      * @return the headers to send, never null
      */
-    Map<String, String> headersFor(boolean zeroDataRetention) {
+    Map<String, String> headersFor(RetentionPreference preference) {
         Map<String, String> merged = new LinkedHashMap<>(staticHeaders);
         // The one identification the wire asks of a client: its own name, rather than the HTTP
         // library's default. A connector that names a user agent of its own keeps theirs.
         merged.putIfAbsent("User-Agent", "CadetCoder/" + BuildInfo.current().version());
-        if (zeroDataRetention && !retention.headers().isEmpty()) {
+        if (preference == RetentionPreference.ASK_NOT_TO_RETAIN && !retention.headers().isEmpty()) {
             merged.putAll(retention.headers());
         }
-        // Every name the connector asked for carries the same value: this process's one
-        // conversation id, which is what routing and prompt caching key on.
-        for (String headerName : sessionHeaderNames) {
-            merged.put(headerName, SessionManager.getInstance().getCurrentSessionId());
-        }
+        // Every name the connector asked for carries the same value: the run's conversation id,
+        // which is what routing and prompt caching key on.
+        merged.putAll(sessionHeaders());
         return merged;
     }
 
@@ -422,38 +591,10 @@ public final class ProviderConnector {
      * OpenRouter restricts routing through {@code provider.zdr}, OpenAI suppresses stored history
      * through {@code store}. Nothing else is carried here, so an empty map is the ordinary case.</p>
      *
-     * @param zeroDataRetention whether to ask for it
+     * @param preference whether to ask for it
      * @return the fields to merge into the request body, never null
      */
-    private Map<String, Object> bodyFor(boolean zeroDataRetention) {
-        return zeroDataRetention ? retention.body() : Map.of();
-    }
-
-    private static String firstNonBlank(String... values) {
-        for (String v : values) {
-            if (v != null && !v.isBlank()) {
-                return v;
-            }
-        }
-        return null;
-    }
-
-    /**
-     * The Cloudflare account id, from the configured option or the variable Cloudflare's own tools
-     * export.
-     *
-     * <p>The connector is described as backed by the models.dev catalog, which names
-     * {@code CLOUDFLARE_ACCOUNT_ID}; reading only the option meant a machine already set up for
-     * Cloudflare still had to be told its own account id by hand.</p>
-     *
-     * @param opts the provider options as configured
-     * @return the account id, or {@code null} when neither source has one
-     */
-    private static String cloudflareAccount(Map<String, String> opts) {
-        return firstNonBlank(opts.get("accountId"), System.getenv("CLOUDFLARE_ACCOUNT_ID"));
-    }
-
-    private static boolean isBlank(String s) {
-        return s == null || s.isBlank();
+    private Map<String, Object> bodyFor(RetentionPreference preference) {
+        return preference == RetentionPreference.ASK_NOT_TO_RETAIN ? retention.body() : Map.of();
     }
 }

@@ -1,24 +1,18 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.ai.AIManager;
-import com.eonmux.cadetcoder.ai.PromptData;
+import com.eonmux.cadetcoder.testing.TestServices;
+import com.eonmux.cadetcoder.test.StubbedProvider;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
 import com.eonmux.cadetcoder.test.ProjectFolder;
-import org.mockito.ArgumentCaptor;
-import org.mockito.MockedStatic;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.*;
 
 public class AnalyzeCommandTest {
 
@@ -30,7 +24,7 @@ public class AnalyzeCommandTest {
 
     @Before
     public void setUp() {
-        analyzeCommand = new AnalyzeCommand();
+        analyzeCommand = analyzeCommandAnsweredBy(StubbedProvider.answering("No findings."));
         outputCapture  = new TestOutputCapture();
         outputCapture.startCapture();
     }
@@ -38,6 +32,11 @@ public class AnalyzeCommandTest {
     @After
     public void tearDown() {
         outputCapture.stopCapture();
+    }
+
+    /** An analyze command over services of its own, whose every request {@code model} answers. */
+    private static AnalyzeCommand analyzeCommandAnsweredBy(StubbedProvider model) {
+        return new AnalyzeCommand(TestServices.answeredBy(model).tasks());
     }
 
     @Test
@@ -51,32 +50,26 @@ public class AnalyzeCommandTest {
                       "}";
         Files.writeString(testFile, code);
 
-        // Mock AIManager
-        try (MockedStatic<AIManager> aiManagerMock = mockStatic(AIManager.class)) {
-            AIManager mockManager = mock(AIManager.class);
-            aiManagerMock.when(AIManager::getInstance).thenReturn(mockManager);
+        // The model's reply for iterative execution
+        String mockAnalysis = "Code Analysis:\n" +
+                              "- Well-structured class\n" +
+                              "- Consider adding documentation\n" +
+                              "- Method could be static";
+        StubbedProvider model = StubbedProvider.answering(mockAnalysis);
+        analyzeCommand = analyzeCommandAnsweredBy(model);
 
-            // Setup mock response for iterative execution
-            String mockAnalysis = "Code Analysis:\n" +
-                                  "- Well-structured class\n" +
-                                  "- Consider adding documentation\n" +
-                                  "- Method could be static";
-            when(mockManager.complete(any(PromptData.class), any(Map.class)))
-                    .thenReturn(mockAnalysis);
+        // Execute command - it will use IterativeExecutor internally
+        int exitCode = analyzeCommand.execute(new String[] {testFile.toString()});
 
-            // Execute command - it will use IterativeExecutor internally
-            int exitCode = analyzeCommand.execute(new String[] {testFile.toString()});
+        // Verify
+        assertThat(exitCode).isEqualTo(0);
+        String output = outputCapture.getAllOutput();
+        assertThat(output).contains("AI Analysis:");
+        assertThat(output).contains("Code Analysis:");
+        assertThat(output).contains("Well-structured class");
 
-            // Verify
-            assertThat(exitCode).isEqualTo(0);
-            String output = outputCapture.getAllOutput();
-            assertThat(output).contains("AI Analysis:");
-            assertThat(output).contains("Code Analysis:");
-            assertThat(output).contains("Well-structured class");
-
-            // Verify AI was called at least once
-            verify(mockManager, atLeastOnce()).complete(any(PromptData.class), any(Map.class));
-        }
+        // Verify AI was called at least once
+        assertThat(model.asked()).isNotEmpty();
     }
 
     /**
@@ -91,24 +84,17 @@ public class AnalyzeCommandTest {
      */
     @Test
     public void testAnalyzeCommand_FileNotFound() {
-        // Mock AIManager for iterative execution
-        try (MockedStatic<AIManager> aiManagerMock = mockStatic(AIManager.class)) {
-            AIManager mockManager = mock(AIManager.class);
-            aiManagerMock.when(AIManager::getInstance).thenReturn(mockManager);
+        // The answer to the search prompt
+        analyzeCommand = analyzeCommandAnsweredBy(StubbedProvider.answering("No, don't search"));
 
-            // Setup mock to handle the search prompt
-            when(mockManager.complete(any(PromptData.class), any(Map.class)))
-                    .thenReturn("No, don't search");
+        // Execute command with non-existent file
+        int exitCode = analyzeCommand.execute(
+                new String[] {"/non/existent/zzqqxx-nothing-resembles-this.java"});
 
-            // Execute command with non-existent file
-            int exitCode = analyzeCommand.execute(
-                    new String[] {"/non/existent/zzqqxx-nothing-resembles-this.java"});
-
-            // Verify - the iterative executor will handle the missing file
-            assertThat(exitCode).isEqualTo(1);
-            String output = outputCapture.getAllOutput();
-            assertThat(output).contains("File not found");
-        }
+        // Verify - the iterative executor will handle the missing file
+        assertThat(exitCode).isEqualTo(1);
+        String output = outputCapture.getAllOutput();
+        assertThat(output).contains("File not found");
     }
 
     /**
@@ -121,43 +107,33 @@ public class AnalyzeCommandTest {
      */
     @Test
     public void apathThatResemblesSeveralRealFilesIsOfferedAsAChoice() {
-        try (MockedStatic<AIManager> aiManagerMock = mockStatic(AIManager.class)) {
-            AIManager mockManager = mock(AIManager.class);
-            aiManagerMock.when(AIManager::getInstance).thenReturn(mockManager);
-            when(mockManager.complete(any(PromptData.class), any(Map.class)))
-                    .thenReturn("an analysis of whatever it settled on");
+        analyzeCommand = analyzeCommandAnsweredBy(
+                StubbedProvider.answering("an analysis of whatever it settled on"));
 
-            int exitCode = analyzeCommand.execute(new String[] {"/non/existent/file.java"});
+        int exitCode = analyzeCommand.execute(new String[] {"/non/existent/file.java"});
 
-            String output = outputCapture.getAllOutput();
-            assertThat(output).contains("File not found");
-            assertThat(output).contains("Did you mean one of these?");
-            assertThat(exitCode).isZero();
-        }
+        String output = outputCapture.getAllOutput();
+        assertThat(output).contains("File not found");
+        assertThat(output).contains("Did you mean one of these?");
+        assertThat(exitCode).isZero();
     }
 
     @Test
     public void testAnalyzeCommand_NoArguments() {
-        // Mock AIManager for iterative execution
-        try (MockedStatic<AIManager> aiManagerMock = mockStatic(AIManager.class)) {
-            AIManager mockManager = mock(AIManager.class);
-            aiManagerMock.when(AIManager::getInstance).thenReturn(mockManager);
+        // The model's answers to the file request
+        // First call: ask for file name, return a non-existent file
+        // Every later call: when asked if we should search, say no
+        analyzeCommand = analyzeCommandAnsweredBy(StubbedProvider.answering(
+                "NonExistentFile.java",  // Provide a file name that doesn't exist
+                "no"));                  // Don't search when file not found
 
-            // Setup mock to handle the file request
-            // First call: ask for file name, return a non-existent file
-            // Second call: when asked if we should search, say no
-            when(mockManager.complete(any(PromptData.class), any(Map.class)))
-                    .thenReturn("NonExistentFile.java")  // Provide a file name that doesn't exist
-                    .thenReturn("no");  // Don't search when file not found
+        // Execute command without arguments
+        int exitCode = analyzeCommand.execute(new String[] {});
 
-            // Execute command without arguments
-            int exitCode = analyzeCommand.execute(new String[] {});
-
-            // Verify - will complete with cancellation (exit code 1)
-            assertThat(exitCode).isEqualTo(1);
-            String output = outputCapture.getAllOutput();
-            assertThat(output).contains("Analysis cancelled");
-        }
+        // Verify - will complete with cancellation (exit code 1)
+        assertThat(exitCode).isEqualTo(1);
+        String output = outputCapture.getAllOutput();
+        assertThat(output).contains("Analysis cancelled");
     }
 
     @Test
@@ -166,25 +142,18 @@ public class AnalyzeCommandTest {
         Path testFile = tempFolder.newFile("Empty.java").toPath();
         Files.writeString(testFile, "");
 
-        // Mock AIManager
-        try (MockedStatic<AIManager> aiManagerMock = mockStatic(AIManager.class)) {
-            AIManager mockManager = mock(AIManager.class);
-            aiManagerMock.when(AIManager::getInstance).thenReturn(mockManager);
+        // The model's reply
+        String mockAnalysis = "Empty file - no code to analyze";
+        analyzeCommand = analyzeCommandAnsweredBy(StubbedProvider.answering(mockAnalysis));
 
-            // Setup mock response
-            String mockAnalysis = "Empty file - no code to analyze";
-            when(mockManager.complete(any(PromptData.class), any(Map.class)))
-                    .thenReturn(mockAnalysis);
+        // Execute command
+        int exitCode = analyzeCommand.execute(new String[] {testFile.toString()});
 
-            // Execute command
-            int exitCode = analyzeCommand.execute(new String[] {testFile.toString()});
-
-            // Verify
-            assertThat(exitCode).isEqualTo(0);
-            String output = outputCapture.getAllOutput();
-            assertThat(output).contains("AI Analysis:");
-            assertThat(output).contains("Empty file");
-        }
+        // Verify
+        assertThat(exitCode).isEqualTo(0);
+        String output = outputCapture.getAllOutput();
+        assertThat(output).contains("AI Analysis:");
+        assertThat(output).contains("Empty file");
     }
 
     @Test
@@ -200,32 +169,25 @@ public class AnalyzeCommandTest {
         code.append("}");
         Files.writeString(testFile, code.toString());
 
-        // Mock AIManager
-        try (MockedStatic<AIManager> aiManagerMock = mockStatic(AIManager.class)) {
-            AIManager mockManager = mock(AIManager.class);
-            aiManagerMock.when(AIManager::getInstance).thenReturn(mockManager);
+        // The model's reply
+        String mockAnalysis = "Large class detected - consider refactoring";
+        analyzeCommand = analyzeCommandAnsweredBy(StubbedProvider.answering(mockAnalysis));
 
-            // Setup mock response
-            String mockAnalysis = "Large class detected - consider refactoring";
-            when(mockManager.complete(any(PromptData.class), any(Map.class)))
-                    .thenReturn(mockAnalysis);
+        // Execute command
+        int exitCode = analyzeCommand.execute(new String[] {testFile.toString()});
 
-            // Execute command
-            int exitCode = analyzeCommand.execute(new String[] {testFile.toString()});
-
-            // Verify
-            assertThat(exitCode).isEqualTo(0);
-            String output = outputCapture.getAllOutput();
-            assertThat(output).contains("AI Analysis:");
-            assertThat(output).contains("Large class detected");
-        }
+        // Verify
+        assertThat(exitCode).isEqualTo(0);
+        String output = outputCapture.getAllOutput();
+        assertThat(output).contains("AI Analysis:");
+        assertThat(output).contains("Large class detected");
     }
 
     @Test
     public void testReadFile_DeniesCredentialFile() throws Exception {
         // A credential-named file (e.g. id_rsa) is denied by SecurityValidator
         // regardless of project-containment policy, so its contents are never
-        // read or shipped to the AI. The deny happens before any AIManager call.
+        // read or shipped to the AI. The deny happens before anything is put to the model.
         Path credential = tempFolder.newFile("id_rsa").toPath();
         Files.writeString(credential, "-----BEGIN PRIVATE KEY-----\nsecret\n");
 
@@ -244,14 +206,14 @@ public class AnalyzeCommandTest {
 
     @Test
     public void testIsAffirmative_AcceptsOnlyNormalizedAffirmatives() {
-        assertThat(AnalyzeCommand.isAffirmative("y")).isTrue();
-        assertThat(AnalyzeCommand.isAffirmative("YES")).isTrue();
-        assertThat(AnalyzeCommand.isAffirmative("  search  ")).isTrue();
+        assertThat(AnalyzeFileSearch.isAffirmative("y")).isTrue();
+        assertThat(AnalyzeFileSearch.isAffirmative("YES")).isTrue();
+        assertThat(AnalyzeFileSearch.isAffirmative("  search  ")).isTrue();
         // The old contains() scan accepted these by accident; they must now decline.
-        assertThat(AnalyzeCommand.isAffirmative("no, don't search")).isFalse();
-        assertThat(AnalyzeCommand.isAffirmative("yesterday")).isFalse();
-        assertThat(AnalyzeCommand.isAffirmative(null)).isFalse();
-        assertThat(AnalyzeCommand.isAffirmative("")).isFalse();
+        assertThat(AnalyzeFileSearch.isAffirmative("no, don't search")).isFalse();
+        assertThat(AnalyzeFileSearch.isAffirmative("yesterday")).isFalse();
+        assertThat(AnalyzeFileSearch.isAffirmative(null)).isFalse();
+        assertThat(AnalyzeFileSearch.isAffirmative("")).isFalse();
     }
 
     @Test
@@ -322,21 +284,6 @@ public class AnalyzeCommandTest {
     // ---- analyze-3: guarded narrowing of context-stored List<Path> ----
 
     @Test
-    public void testAsPathList_RejectsNonListAndNonPathElements() {
-        assertThat(AnalyzeCommand.asPathList(null)).isNull();
-        assertThat(AnalyzeCommand.asPathList("not a list")).isNull();
-
-        List<Object> mixed = new ArrayList<>();
-        mixed.add("string-not-a-path");
-        assertThat(AnalyzeCommand.asPathList(mixed)).isNull();
-
-        List<Object> paths = new ArrayList<>();
-        paths.add(Paths.get("A.java"));
-        paths.add(Paths.get("B.java"));
-        assertThat(AnalyzeCommand.asPathList(paths)).hasSize(2);
-    }
-
-    @Test
     public void testSelectFile_CorruptMatchingFilesDoesNotThrow() {
         // A non-List<Path> value in context must not trigger a ClassCastException; the step should
         // fall through to its normal "invalid selection" prompt.
@@ -377,29 +324,24 @@ public class AnalyzeCommandTest {
         }
         Files.writeString(testFile, code.toString());
 
-        try (MockedStatic<AIManager> aiManagerMock = mockStatic(AIManager.class)) {
-            AIManager mockManager = mock(AIManager.class);
-            aiManagerMock.when(AIManager::getInstance).thenReturn(mockManager);
-            when(mockManager.complete(any(PromptData.class), any(Map.class)))
-                    .thenReturn("ok");
+        StubbedProvider model = StubbedProvider.answering("ok");
+        analyzeCommand = analyzeCommandAnsweredBy(model);
 
-            Map<String, Object> context = new HashMap<>();
-            context.put("step", "read_file");
-            context.put("filepath", testFile.toString());
+        Map<String, Object> context = new HashMap<>();
+        context.put("step", "read_file");
+        context.put("filepath", testFile.toString());
 
-            IterativeCommand.StepResult result =
-                    analyzeCommand.executeStep(new String[0], context, null);
+        IterativeCommand.StepResult result =
+                analyzeCommand.executeStep(new String[0], context, null);
 
-            assertThat(result.isError()).isFalse();
+        assertThat(result.isError()).isFalse();
 
-            ArgumentCaptor<PromptData> captor = ArgumentCaptor.forClass(PromptData.class);
-            verify(mockManager).complete(captor.capture(), any(Map.class));
-            String sentPrompt = captor.getValue().getUserPrompt();
-            // The full file is far larger than the cap; the prompt must carry the truncation note
-            // and stay well under the raw file size.
-            assertThat(sentPrompt).contains("content truncated");
-            assertThat(sentPrompt.length()).isLessThan(code.length());
-        }
+        assertThat(model.asked()).hasSize(1);
+        String sentPrompt = model.lastUserPrompt();
+        // The full file is far larger than the cap; the prompt must carry the truncation note
+        // and stay well under the raw file size.
+        assertThat(sentPrompt).contains("content truncated");
+        assertThat(sentPrompt.length()).isLessThan(code.length());
     }
 
     private static void restoreInteractive(String previous) {

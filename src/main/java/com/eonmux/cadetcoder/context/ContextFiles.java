@@ -1,6 +1,6 @@
 package com.eonmux.cadetcoder.context;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
+import com.eonmux.cadetcoder.config.ContextConfig;
 import com.eonmux.cadetcoder.security.SecurityValidator;
 
 import java.nio.file.Path;
@@ -30,7 +30,19 @@ import java.util.Set;
  */
 public final class ContextFiles {
 
-    private ContextFiles() {
+    /** The context settings: the files always shown, and how many one prompt may carry. */
+    private final ContextConfig context;
+    /** The run's file rules, which decide whether a file may be shown to a model. */
+    private final SecurityValidator           credentials;
+
+    /**
+     * @param context     the context settings: the files always shown, and how many one prompt may
+     *                    carry
+     * @param credentials the run's file rules, which decide whether a file may be shown to a model
+     */
+    public ContextFiles(ContextConfig context, SecurityValidator credentials) {
+        this.context     = context;
+        this.credentials = credentials;
     }
 
     /**
@@ -40,7 +52,7 @@ public final class ContextFiles {
      * @param projectRoot the directory names resolve against, and the boundary they may not cross
      * @return absolute paths that may be shown to a model provider, without repeats
      */
-    public static List<Path> forRequest(String request, Path projectRoot) {
+    public List<Path> forRequest(String request, Path projectRoot) {
         if (projectRoot == null) {
             return List.of();
         }
@@ -48,7 +60,7 @@ public final class ContextFiles {
         int       ceiling = ceiling();
         Set<Path> files   = new LinkedHashSet<>(always(root, ceiling));
 
-        for (Path named : NamedFiles.in(request, root)) {
+        for (Path named : new NamedFiles(context, credentials).in(request, root)) {
             if (files.size() >= ceiling) {
                 break;
             }
@@ -64,11 +76,9 @@ public final class ContextFiles {
      * instruction rather than a request, so it outlives the files it names -- warning about a
      * deleted one on every single edit would be the same line forever.</p>
      */
-    private static List<Path> always(Path root, int ceiling) {
-        String[] configured =
-                ConfigManager.getInstance().getConfig().getContext().getPriorityFiles();
-        SecurityValidator credentials = new SecurityValidator();
-        Set<Path>         files       = new LinkedHashSet<>();
+    private List<Path> always(Path root, int ceiling) {
+        String[]  configured = context.getPriorityFiles();
+        Set<Path> files      = new LinkedHashSet<>();
 
         for (String name : configured) {
             if (files.size() >= ceiling) {
@@ -88,7 +98,7 @@ public final class ContextFiles {
      * <p>The knob that bounds a context search bounds this too: all of them answer the same
      * question, and a second number of its own would be a second answer to it.</p>
      */
-    private static int ceiling() {
-        return Math.max(0, ConfigManager.getInstance().getConfig().getContext().getMaxFiles());
+    private int ceiling() {
+        return Math.max(0, context.getMaxFiles());
     }
 }

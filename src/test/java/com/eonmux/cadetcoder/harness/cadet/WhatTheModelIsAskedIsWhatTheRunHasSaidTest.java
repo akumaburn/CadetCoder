@@ -1,13 +1,18 @@
 package com.eonmux.cadetcoder.harness.cadet;
 
 import com.eonmux.cadetcoder.ai.AIClient;
-import com.eonmux.cadetcoder.ai.AIManager;
 import com.eonmux.cadetcoder.ai.Completion;
-import com.eonmux.cadetcoder.ai.PromptData;
+import com.eonmux.cadetcoder.ai.CompletionService;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.commands.HarnessSettings;
+import com.eonmux.cadetcoder.commands.TranscriptCompactor;
 import com.eonmux.cadetcoder.harness.loop.Reply;
 import com.eonmux.cadetcoder.harness.loop.Transcript;
 import com.eonmux.cadetcoder.harness.loop.Turn;
+import com.eonmux.cadetcoder.net.LLMErrorMapper;
 import com.eonmux.cadetcoder.net.LLMException;
+import com.eonmux.cadetcoder.net.ProviderExchange;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
@@ -42,18 +47,18 @@ class WhatTheModelIsAskedIsWhatTheRunHasSaidTest {
                       .plus(Turn.answer("what the tool answered"));
 
     /** What the backend hands back when the test does not care. */
-    private static final Completion ANSWERED = new Completion("go on then", 1_000L, 40L, false);
+    private static final Completion ANSWERED = new Completion("go on then", 1_000L, 40L, false, 1_000L);
 
     /** Stands a reasoner on a backend that always answers {@code said}. */
     private ModelReasoner reasonerAnswering(Completion said) {
-        AIManager models = mock(AIManager.class);
+        CompletionService models = mock(CompletionService.class);
         when(models.completeMeasured(ArgumentMatchers.<AIClient>any(), any(PromptData.class)))
                 .thenReturn(said);
         return new ModelReasoner("test-model", models);
     }
 
     /** Runs one question and hands back what the backend was actually sent. */
-    private PromptData askedFor(AIManager models, Transcript transcript) {
+    private PromptData askedFor(CompletionService models, Transcript transcript) {
         new ModelReasoner("test-model", models).think("the standing instructions", transcript);
         ArgumentCaptor<PromptData> sent = ArgumentCaptor.forClass(PromptData.class);
         org.mockito.Mockito.verify(models)
@@ -63,7 +68,7 @@ class WhatTheModelIsAskedIsWhatTheRunHasSaidTest {
 
     @Test
     void theTranscriptReachesTheModelInTheOrderItWasSaid() {
-        AIManager models = mock(AIManager.class);
+        CompletionService models = mock(CompletionService.class);
         when(models.completeMeasured(ArgumentMatchers.<AIClient>any(), any(PromptData.class)))
                 .thenReturn(ANSWERED);
 
@@ -80,7 +85,7 @@ class WhatTheModelIsAskedIsWhatTheRunHasSaidTest {
 
     @Test
     void everyTurnSaysWhoSaidItSoTheAgentDoesNotReadItsOwnGuessAsAnInstruction() {
-        AIManager models = mock(AIManager.class);
+        CompletionService models = mock(CompletionService.class);
         when(models.completeMeasured(ArgumentMatchers.<AIClient>any(), any(PromptData.class)))
                 .thenReturn(ANSWERED);
 
@@ -99,7 +104,7 @@ class WhatTheModelIsAskedIsWhatTheRunHasSaidTest {
 
     @Test
     void theStandingInstructionsAreSentAsTheSystemPromptRatherThanBuriedInTheConversation() {
-        AIManager models = mock(AIManager.class);
+        CompletionService models = mock(CompletionService.class);
         when(models.completeMeasured(ArgumentMatchers.<AIClient>any(), any(PromptData.class)))
                 .thenReturn(ANSWERED);
 
@@ -111,7 +116,7 @@ class WhatTheModelIsAskedIsWhatTheRunHasSaidTest {
 
     @Test
     void whatTheAnswerCostComesBackWithIt() {
-        Reply reply = reasonerAnswering(new Completion("go on then", 1_234L, 56L, true))
+        Reply reply = reasonerAnswering(new Completion("go on then", 1_234L, 56L, true, 1_234L))
                 .think("the standing instructions", SAID);
 
         assertThat(reply.text()).isEqualTo("go on then");
@@ -131,10 +136,12 @@ class WhatTheModelIsAskedIsWhatTheRunHasSaidTest {
 
     @Test
     void aBackendThatFailsEndsTheRunRatherThanAnsweringForIt() {
-        AIManager models = mock(AIManager.class);
+        CompletionService models = mock(CompletionService.class);
         when(models.completeMeasured(ArgumentMatchers.<AIClient>any(), any(PromptData.class)))
                 .thenThrow(new LLMException(LLMException.Kind.AUTH, "the key was revoked",
-                                            "test", null, null, 401, null, null, null));
+                                            ProviderExchange.to("test", null, null)
+                                                            .answered(401, null),
+                                            null));
         ModelReasoner reasoner = new ModelReasoner("test-model", models);
 
         assertThatThrownBy(() -> reasoner.think("the standing instructions", SAID))
@@ -144,7 +151,7 @@ class WhatTheModelIsAskedIsWhatTheRunHasSaidTest {
 
     @Test
     void aReasonerBuiltForOneModelAsksThatModelAndNotWhicheverIsActive() {
-        AIManager models = mock(AIManager.class);
+        CompletionService models = mock(CompletionService.class);
         AIClient  asked  = mock(AIClient.class);
         when(models.completeMeasured(ArgumentMatchers.<AIClient>any(), any(PromptData.class)))
                 .thenReturn(ANSWERED);
@@ -191,11 +198,11 @@ class WhatTheModelIsAskedIsWhatTheRunHasSaidTest {
     /** The driver answers this one failure itself, so it is told apart from every other. */
     @Test
     void aRefusalForLengthReachesTheDriverWithTheProvidersCount() {
-        LLMException tooLong = com.eonmux.cadetcoder.net.LLMErrorMapper.fromStatus(
-                "local", "qwen", null, 400,
+        LLMException tooLong = LLMErrorMapper.fromStatus(
+                ProviderExchange.to("local", "qwen", null), 400,
                 "{\"error\":{\"message\":\"prompt is too long: 9000 tokens > 8192 maximum\"}}",
                 null);
-        AIManager models = mock(AIManager.class);
+        CompletionService models = mock(CompletionService.class);
         when(models.completeMeasured(ArgumentMatchers.<AIClient>any(), any(PromptData.class)))
                 .thenThrow(tooLong);
 
@@ -210,7 +217,10 @@ class WhatTheModelIsAskedIsWhatTheRunHasSaidTest {
     /** A run compacts at the size the chat loop folds at, taken from the model's window. */
     @Test
     void aRunCompactsWhereTheChatLoopDoes() {
-        assertThat(HarnessRun.limits().compactionTokens())
-                .isEqualTo(com.eonmux.cadetcoder.commands.TranscriptCompactor.triggerTokens());
+        HarnessSettings settings = TestServices.create().harness();
+
+        assertThat(HarnessRun.limits(settings).compactionTokens())
+                .isEqualTo(TranscriptCompactor.triggerTokens(settings.conversation().model(),
+                                                             settings.compaction()));
     }
 }

@@ -1,9 +1,16 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.harness.loop.RunResult;
+import com.eonmux.cadetcoder.harness.loop.RunStatus;
+import com.eonmux.cadetcoder.harness.run.RunOutcome;
+import com.eonmux.cadetcoder.harness.run.RunRecord;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import picocli.CommandLine;
 
 import java.lang.reflect.Field;
@@ -31,7 +38,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class AgentOptionsBelongToTheRunTest {
 
-    private final Map<String, Object> runContext = new HashMap<>();
+    /** Where the harness double says each run kept its record. */
+    @Rule
+    public final TemporaryFolder records = new TemporaryFolder();
 
     private TestOutputCapture outputCapture;
 
@@ -47,56 +56,65 @@ public class AgentOptionsBelongToTheRunTest {
     }
 
     /**
-     * An agent that stops at the point its options have become the run's.
+     * An agent whose harness is a double that says every run it is handed finished.
      *
-     * <p>{@code confirm_task} is the first step reached with the vector fully parsed, and stopping
-     * there keeps the AI client and the session singletons out of it -- the question under test is
-     * settled before any of them is needed.</p>
+     * <p>No run here needs a model: one without {@code -y} stops to ask whether to proceed, and one
+     * with it is handed to the double -- both after its options have become the run's.</p>
      */
     private AgentCommand agentRecordingItsBudget() {
-        return new AgentCommand() {
-            @Override
-            public IterativeCommand.StepResult executeStep(String[] args, Map<String, Object> ctx,
-                                                           String llmResponse) {
-                if ("confirm_task".equals(ctx.get("step"))) {
-                    runContext.clear();
-                    runContext.putAll(ctx);
-                    return IterativeCommand.StepResult.success("intercepted", ctx);
-                }
-                return super.executeStep(args, ctx, llmResponse);
-            }
-        };
+        TestServices services = TestServices.create();
+        RunOutcome   finished = new RunOutcome(
+                new RunResult(RunStatus.DONE, 1, 0, 1, 0, "the imports are tidy"),
+                new RunRecord(records.getRoot().toPath()));
+        return new AgentCommand(services.registry(), services.harness(),
+                                (request, binding) -> finished);
+    }
+
+    /**
+     * The context the run is governed by, as the steps the agent takes in-process leave it.
+     *
+     * <p>The {@code initial} step reads the whole invocation into the context before any other step
+     * is taken, so whichever step the run stops at, what its options came to is there.</p>
+     *
+     * @param agent the agent to run
+     * @param args  the invocation
+     * @return the run's context
+     */
+    private static Map<String, Object> runContext(AgentCommand agent, String... args) {
+        return agent.executeStep(args, new HashMap<>(), null).getContext();
     }
 
     @Test
     public void theStepBudgetOnTheCommandLineGovernsTheRun() {
-        agentRecordingItsBudget().execute(new String[] {"-m", "5", "tidy", "the", "imports"});
+        Map<String, Object> run = runContext(agentRecordingItsBudget(),
+                                             "-m", "5", "tidy", "the", "imports");
 
-        assertThat(runContext.get("maxStepCount"))
+        assertThat(run.get("maxStepCount"))
                 .as("the run the user asked for is one that stops after five steps")
                 .isEqualTo(5);
     }
 
     @Test
     public void theTimeBudgetOnTheCommandLineGovernsTheRun() {
-        agentRecordingItsBudget().execute(new String[] {"-t", "30", "tidy", "the", "imports"});
+        Map<String, Object> run = runContext(agentRecordingItsBudget(),
+                                             "-t", "30", "tidy", "the", "imports");
 
-        assertThat(runContext.get("timeoutSec")).isEqualTo(30);
+        assertThat(run.get("timeoutSec")).isEqualTo(30);
     }
 
     @Test
     public void verboseOnTheCommandLineGovernsTheRun() {
-        agentRecordingItsBudget().execute(new String[] {"-v", "tidy", "the", "imports"});
+        Map<String, Object> run = runContext(agentRecordingItsBudget(), "-v", "tidy", "the", "imports");
 
-        assertThat(runContext.get("verboseMode")).isEqualTo(true);
+        assertThat(run.get("verboseMode")).isEqualTo(true);
     }
 
     @Test
     public void theTaskIsWhatIsLeftWhenTheOptionsAreTakenOut() {
-        agentRecordingItsBudget().execute(
-                new String[] {"-m", "5", "tidy", "the", "imports", "-v", "-y"});
+        Map<String, Object> run = runContext(agentRecordingItsBudget(),
+                                             "-m", "5", "tidy", "the", "imports", "-v", "-y");
 
-        assertThat(runContext.get("task"))
+        assertThat(run.get("task"))
                 .as("an option is not part of the task the model is asked to do")
                 .isEqualTo("tidy the imports");
     }
@@ -104,25 +122,30 @@ public class AgentOptionsBelongToTheRunTest {
     /** The inline form the shell accepts everywhere else. */
     @Test
     public void theInlineFormOfAnOptionGovernsTheRunToo() {
-        agentRecordingItsBudget().execute(new String[] {"--max-steps=7", "tidy", "the", "imports"});
+        Map<String, Object> run = runContext(agentRecordingItsBudget(),
+                                             "--max-steps=7", "tidy", "the", "imports");
 
-        assertThat(runContext.get("maxStepCount")).isEqualTo(7);
-        assertThat(runContext.get("task")).isEqualTo("tidy the imports");
+        assertThat(run.get("maxStepCount")).isEqualTo(7);
+        assertThat(run.get("task")).isEqualTo("tidy the imports");
     }
 
+    /**
+     * The first invocation goes through the whole command, which is where what one invocation was
+     * given could be kept for the next; the second is read where its options become the run's.
+     */
     @Test
     public void whatOneInvocationWasGivenIsNotAppliedToTheNext() {
         AgentCommand agent = agentRecordingItsBudget();
 
         agent.execute(new String[] {"-m", "5", "-t", "30", "-v", "-y", "tidy", "the", "imports"});
-        agent.execute(new String[] {"write", "the", "release", "notes"});
+        Map<String, Object> run = runContext(agent, "write", "the", "release", "notes");
 
-        assertThat(runContext.get("maxStepCount"))
+        assertThat(run.get("maxStepCount"))
                 .as("nobody asked this run to stop after five steps")
                 .isEqualTo(AgentOptions.UNLIMITED);
-        assertThat(runContext.get("timeoutSec")).isEqualTo(AgentOptions.UNLIMITED);
-        assertThat(runContext.get("verboseMode")).isEqualTo(false);
-        assertThat(runContext.get("preconfirmed"))
+        assertThat(run.get("timeoutSec")).isEqualTo(AgentOptions.UNLIMITED);
+        assertThat(run.get("verboseMode")).isEqualTo(false);
+        assertThat(run.get("preconfirmed"))
                 .as("consent given for one task is not consent for the next")
                 .isEqualTo(false);
     }

@@ -30,6 +30,7 @@ public record Spend(int actions, int resets, long tokensIn, long tokensOut, int 
         return tokensIn + tokensOut;
     }
 
+    /** What was spent, as a plain value. */
     public Map<String, Object> toValue() {
         Map<String, Object> value = new LinkedHashMap<>();
         value.put("actions", actions);
@@ -44,6 +45,7 @@ public record Spend(int actions, int resets, long tokensIn, long tokensOut, int 
         return Map.copyOf(value);
     }
 
+    /** What was spent, as one line of a report. */
     public String render() {
         return actions + " actions, " + resets + " resets, " + tokens() + " tokens, "
                + toolCalls + " tool calls, " + deliberations + " deliberations, "

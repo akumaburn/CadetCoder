@@ -2,6 +2,7 @@ package com.eonmux.cadetcoder.commands;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * A search pattern as a model wrote it, with the quoting taken back off.
@@ -17,10 +18,10 @@ import java.util.List;
  *
  * <p>Every wrapper listed above is also something a regular expression may legitimately contain, so
  * "there is a delimiter at each end" is a fact about the shape of the string and not about what the
- * caller meant by it. Read as a shape, {@code /tmp/} became {@code tmp} and matched every mention
- * of a temporary file, {@code "[^"]*"} became {@code [^"]*} -- which matches the empty string, so
- * every line in the project matched -- and an unconditional unescape rewrote a backslash followed
- * by a quote into a bare quote wherever the two happened to sit together.</p>
+ * caller meant by it. Read as a shape, {@code /tmp/} becomes {@code tmp} and matches every mention
+ * of a temporary file, {@code "[^"]*"} becomes {@code [^"]*} -- which matches the empty string, so
+ * every line in the project matches -- and an unconditional unescape rewrites a backslash followed
+ * by a quote into a bare quote wherever the two happen to sit together.</p>
  *
  * <p>So each wrapper is removed only where it cannot be part of the expression it encloses: a quote
  * or a backtick whose partner does not also occur unescaped inside, and a {@code /.../} whose body
@@ -68,20 +69,7 @@ final class GrepPattern {
         }
         List<String> cleaned = new ArrayList<>();
         for (String part : patternParts) {
-            // Empty rather than blank: the parts are rejoined with a space, so a part that is
-            // nothing but spaces is the run of spaces the caller asked to search for. Dropped as
-            // blank, `grep foo " " bar` went looking for `foo bar` and could not find `foo   bar`.
-            if (part == null || part.isEmpty()) {
-                continue;
-            }
-            String processed = unwrapped(part, log);
-            if (isPatternPlaceholder(processed)) {
-                log.logWarning("Pattern parsing", "Skipping placeholder pattern: " + processed);
-                continue;
-            }
-            if (!processed.isEmpty()) {
-                cleaned.add(processed);
-            }
+            cleanedPart(part, log).ifPresent(cleaned::add);
         }
         if (cleaned.isEmpty()) {
             log.logWarning("Pattern parsing",
@@ -91,11 +79,40 @@ final class GrepPattern {
         return cleaned.toArray(new String[0]);
     }
 
+    /** One pattern argument cleaned, or nothing when none of it is worth searching for. */
+    private static Optional<String> cleanedPart(String part, LoggingCommandSupport log) {
+        // Empty rather than blank: the parts are rejoined with a space, so a part that is
+        // nothing but spaces is the run of spaces the caller asked to search for. Dropped as
+        // blank, `grep foo " " bar` went looking for `foo bar` and could not find `foo   bar`.
+        if (part == null || part.isEmpty()) {
+            return Optional.empty();
+        }
+        String processed = unwrapped(part, log);
+        if (isPatternPlaceholder(processed)) {
+            log.logWarning("Pattern parsing", "Skipping placeholder pattern: " + processed);
+            return Optional.empty();
+        }
+        return processed.isEmpty() ? Optional.empty() : Optional.of(processed);
+    }
+
     /** One pattern argument with its wrapping and its prefixes removed. */
     private static String unwrapped(String part, LoggingCommandSupport log) {
-        String processed = part;
+        String processed = withoutDelimiters(part, log);
+        processed = withoutPrefix(processed, "regex:", part, log);
+        processed = withoutPrefix(processed, "pattern:", part, log);
+        String unslashed = withoutRegexLiteralSlashes(processed);
+        if (unslashed == null) {
+            return processed;
+        }
+        log.logStep("Pattern parsing",
+                    "Converted /pattern/ format: '" + part + "' → '" + unslashed + "'");
+        return unslashed;
+    }
 
-        String unquoted = withoutQuotes(processed);
+    /** One pattern argument with the quotes, then the backticks, around it removed. */
+    private static String withoutDelimiters(String part, LoggingCommandSupport log) {
+        String processed = part;
+        String unquoted  = withoutQuotes(processed);
         if (unquoted != null) {
             log.logStep("Pattern parsing",
                         "Removed quotes from pattern part: '" + part + "' → '" + unquoted + "'");
@@ -107,23 +124,27 @@ final class GrepPattern {
                         "Removed backticks from pattern part: '" + part + "' → '" + unticked + "'");
             processed = unticked;
         }
-        if (processed.toLowerCase().startsWith("regex:")) {
-            processed = processed.substring("regex:".length()).trim();
-            log.logStep("Pattern parsing",
-                        "Removed 'regex:' prefix: '" + part + "' → '" + processed + "'");
-        }
-        if (processed.toLowerCase().startsWith("pattern:")) {
-            processed = processed.substring("pattern:".length()).trim();
-            log.logStep("Pattern parsing",
-                        "Removed 'pattern:' prefix: '" + part + "' → '" + processed + "'");
-        }
-        String unslashed = withoutRegexLiteralSlashes(processed);
-        if (unslashed != null) {
-            log.logStep("Pattern parsing",
-                        "Converted /pattern/ format: '" + part + "' → '" + unslashed + "'");
-            processed = unslashed;
-        }
         return processed;
+    }
+
+    /**
+     * The pattern without a schema-style prefix such as {@code regex:}, when it starts with one.
+     *
+     * @param processed the pattern as cleaned so far
+     * @param prefix    the prefix, in lower case
+     * @param part      the argument as written, for the log
+     * @param log       where the repair says what it did
+     * @return the pattern with the prefix removed and trimmed, or as it was
+     */
+    private static String withoutPrefix(String processed, String prefix, String part,
+                                        LoggingCommandSupport log) {
+        if (!processed.toLowerCase().startsWith(prefix)) {
+            return processed;
+        }
+        String stripped = processed.substring(prefix.length()).trim();
+        log.logStep("Pattern parsing",
+                    "Removed '" + prefix + "' prefix: '" + part + "' → '" + stripped + "'");
+        return stripped;
     }
 
     /**

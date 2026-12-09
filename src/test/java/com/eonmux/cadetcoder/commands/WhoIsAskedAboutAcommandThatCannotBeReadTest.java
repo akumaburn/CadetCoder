@@ -1,23 +1,22 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.ExitCode;
-import com.eonmux.cadetcoder.ai.AIManager;
 import com.eonmux.cadetcoder.ai.CommandApproval;
-import com.eonmux.cadetcoder.ai.PromptData;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.ai.RecentRequests;
+import com.eonmux.cadetcoder.ai.SafetyCheck;
+import com.eonmux.cadetcoder.config.SecurityConfig;
+import com.eonmux.cadetcoder.security.Safeguards;
+import com.eonmux.cadetcoder.test.StubbedProvider;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.ui.OutputRouter;
+import com.eonmux.cadetcoder.util.ExitCode;
 
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
-import org.mockito.Mock;
 import org.mockito.MockedStatic;
-import org.mockito.MockitoAnnotations;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -42,53 +41,44 @@ public class WhoIsAskedAboutAcommandThatCannotBeReadTest {
     /** A line whose program cannot be read from it, and which therefore needs approval. */
     private static final String[] UNREADABLE = {"$CADET_TEST_TOOL", "--version"};
 
-    @Mock
-    private ConfigManager mockConfigManager;
-
-    @Mock
-    private Configuration mockConfig;
-
-    @Mock
-    private Configuration.SecurityConfig mockSecurity;
+    /** The model the safety check would ask in {@code auto} mode. */
+    private final StubbedProvider model = StubbedProvider.answering("DENY: it cannot be read.");
 
     private BashCommand       bash;
     private TestOutputCapture output;
-    private AutoCloseable     mocks;
     private String            previousMode;
 
     @Before
     public void setUp() {
-        mocks  = MockitoAnnotations.openMocks(this);
-        bash   = new BashCommand();
+        TestServices                 services   = TestServices.answeredBy(model);
+        SecurityConfig security   = services.settings().getSecurity();
+        Safeguards                   safeguards = services.services().safeguards();
+        security.setReadOnlyMode(false);
+        security.setAllowRemoteExecution(true);
+        security.setRequireConfirmation(false);
+        security.setSandboxMode(false);
+        bash   = new BashCommand(services.registry(), safeguards, new SafetyCheck(
+                services.completions(),
+                new SafetyCheck.Evidence(safeguards.rules(), RecentRequests.NONE)));
         output = new TestOutputCapture();
         output.startCapture();
         previousMode = System.getProperty(CommandApproval.PROPERTY);
         System.setProperty(CommandApproval.PROPERTY, "manual");
-
-        when(mockConfig.getSecurity()).thenReturn(mockSecurity);
-        when(mockSecurity.isReadOnlyMode()).thenReturn(false);
-        when(mockSecurity.isAllowRemoteExecution()).thenReturn(true);
-        when(mockSecurity.isRequireConfirmation()).thenReturn(false);
-        when(mockSecurity.isSandboxMode()).thenReturn(false);
     }
 
     @After
-    public void tearDown() throws Exception {
+    public void tearDown() {
         output.stopCapture();
         if (previousMode == null) {
             System.clearProperty(CommandApproval.PROPERTY);
         } else {
             System.setProperty(CommandApproval.PROPERTY, previousMode);
         }
-        mocks.close();
     }
 
     /** Runs one command with the terminal answering the way this test wants it answered. */
     private int runWith(OutputRouter router, String[] command) {
-        try (MockedStatic<ConfigManager> configs = mockStatic(ConfigManager.class);
-             MockedStatic<OutputRouter> routers = mockStatic(OutputRouter.class)) {
-            configs.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
+        try (MockedStatic<OutputRouter> routers = mockStatic(OutputRouter.class)) {
             routers.when(OutputRouter::getInstance).thenReturn(router);
             return bash.execute(command);
         }
@@ -155,14 +145,9 @@ public class WhoIsAskedAboutAcommandThatCannotBeReadTest {
         when(router.canPrompt()).thenReturn(true);
         when(router.getConfirmation(anyString())).thenReturn(false);
 
-        try (MockedStatic<AIManager> managers = mockStatic(AIManager.class)) {
-            AIManager model = mock(AIManager.class);
-            managers.when(AIManager::getInstance).thenReturn(model);
+        runWith(router, new String[] {"sudo", "-n", "ss", "-tnp"});
 
-            runWith(router, new String[] {"sudo", "-n", "ss", "-tnp"});
-
-            verify(model, never()).completeUnrecorded(any(PromptData.class));
-        }
+        assertThat(model.asked()).isEmpty();
         verify(router).getConfirmation(anyString());
     }
 

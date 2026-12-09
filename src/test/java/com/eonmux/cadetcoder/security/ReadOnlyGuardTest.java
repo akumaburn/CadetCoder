@@ -1,15 +1,14 @@
 package com.eonmux.cadetcoder.security;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.SecurityConfig;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.ui.ConsoleNotices;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.MockedStatic;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.*;
 
 /**
  * {@code --read-only} is a promise made once on the command line and kept by every command that
@@ -29,62 +28,47 @@ class ReadOnlyGuardTest {
         output.restore();
     }
 
-    private static Configuration configWithReadOnly(boolean readOnly) {
-        Configuration config = new Configuration();
-        config.getSecurity().setReadOnlyMode(readOnly);
-        return config;
-    }
-
-    private static MockedStatic<ConfigManager> stubConfig(MockedStatic<ConfigManager> statics,
-                                                          boolean readOnly) {
-        ConfigManager manager = mock(ConfigManager.class);
-        when(manager.getConfig()).thenReturn(configWithReadOnly(readOnly));
-        statics.when(ConfigManager::getInstance).thenReturn(manager);
-        return statics;
+    private static ReadOnlyGuard guardWithReadOnly(boolean readOnly) {
+        SecurityConfig security = new Configuration().getSecurity();
+        security.setReadOnlyMode(readOnly);
+        return new ReadOnlyGuard(new PermissionModes(security), new ConsoleNotices());
     }
 
     @Test
     void aWriteIsRefusedAndSaysWhy() {
-        try (MockedStatic<ConfigManager> configs = mockStatic(ConfigManager.class)) {
-            stubConfig(configs, true);
+        ReadOnlyGuard guard = guardWithReadOnly(true);
 
-            assertThat(ReadOnlyGuard.blocks("write file")).isTrue();
-            assertThat(output.getAllOutput())
-                    .contains("Cannot write file: read-only mode is enabled");
-        }
+        assertThat(guard.isEnabled()).isTrue();
+        guard.refuse("write file");
+        assertThat(output.getAllOutput())
+                .contains("Cannot write file: read-only mode is enabled");
     }
 
     @Test
     void aWriteIsAllowedSilentlyWhenReadOnlyIsOff() {
-        try (MockedStatic<ConfigManager> configs = mockStatic(ConfigManager.class)) {
-            stubConfig(configs, false);
+        ReadOnlyGuard guard = guardWithReadOnly(false);
 
-            assertThat(ReadOnlyGuard.blocks("write file")).isFalse();
-            assertThat(output.getAllOutput()).doesNotContain("read-only");
-        }
+        assertThat(guard.isEnabled()).isFalse();
+        assertThat(output.getAllOutput()).doesNotContain("read-only");
     }
 
     @Test
     void everyRefusalIsWordedTheSameWay() {
-        try (MockedStatic<ConfigManager> configs = mockStatic(ConfigManager.class)) {
-            stubConfig(configs, true);
+        ReadOnlyGuard guard = guardWithReadOnly(true);
 
-            ReadOnlyGuard.blocks("push");
-            ReadOnlyGuard.blocks("commit");
+        guard.refuse("push");
+        guard.refuse("commit");
 
-            assertThat(output.getAllOutput())
-                    .contains("Cannot push: read-only mode is enabled")
-                    .contains("Cannot commit: read-only mode is enabled");
-        }
+        assertThat(output.getAllOutput())
+                .contains("Cannot push: read-only mode is enabled")
+                .contains("Cannot commit: read-only mode is enabled");
     }
 
     @Test
     void theModeCanBeReadWithoutReportingAnything() {
-        try (MockedStatic<ConfigManager> configs = mockStatic(ConfigManager.class)) {
-            stubConfig(configs, true);
+        ReadOnlyGuard guard = guardWithReadOnly(true);
 
-            assertThat(ReadOnlyGuard.isEnabled()).isTrue();
-            assertThat(output.getAllOutput()).isEmpty();
-        }
+        assertThat(guard.isEnabled()).isTrue();
+        assertThat(output.getAllOutput()).isEmpty();
     }
 }

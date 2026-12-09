@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.agents;
 
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.commands.WorkersCommand;
 import org.junit.After;
 import org.junit.Before;
@@ -29,10 +30,16 @@ public class WorkersLifecycleEndToEndTest {
 
     private WorkersCommand command;
 
+    /** The register the command reads its runs from, where a run the test starts is recorded. */
+    private WorkerRegistry workers;
+    private WorkerPool     pool;
+
     @Before
     public void setUp() {
-        command = new WorkersCommand();
-        WorkerRegistry.clear();
+        TestServices services = TestServices.create();
+        command = services.command(WorkersCommand.class);
+        workers = services.background().workers();
+        pool    = services.workerPool();
         PrintStream sink = new PrintStream(captured);
         System.setOut(sink);
         System.setErr(sink);
@@ -41,8 +48,7 @@ public class WorkersLifecycleEndToEndTest {
     @After
     public void tearDown() {
         release.countDown();
-        WorkerRegistry.active().ifPresent(WorkerRun::cancel);
-        WorkerRegistry.clear();
+        workers.active().ifPresent(WorkerRun::cancel);
         System.setOut(originalOut);
         System.setErr(originalErr);
     }
@@ -58,7 +64,7 @@ public class WorkersLifecycleEndToEndTest {
         for (int i = 1; i <= count; i++) {
             tasks.add(new WorkerTask(i, "task " + i, "briefing"));
         }
-        WorkerRun run = WorkerPool.start(tasks, 0, null, (task, steps) -> {
+        WorkerRun run = pool.start(tasks, 0, null, (task, steps) -> {
             try {
                 release.await(20, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
@@ -66,7 +72,7 @@ public class WorkersLifecycleEndToEndTest {
             }
             return 0;
         });
-        WorkerRegistry.setActive(run);
+        workers.setActive(run);
         return run;
     }
 
@@ -101,7 +107,7 @@ public class WorkersLifecycleEndToEndTest {
         assertThat(shown).contains("Stopped");
         // The model has to know the partial results are still reachable, or it will not look.
         assertThat(shown).contains("workers show");
-        assertThat(WorkerRegistry.active()).isEmpty();
+        assertThat(workers.active()).isEmpty();
     }
 
     @Test
@@ -114,7 +120,7 @@ public class WorkersLifecycleEndToEndTest {
         // next one forever.
         WorkerRun second = startBlockingRun(1);
         assertThat(second).isNotNull();
-        assertThat(WorkerRegistry.active()).isPresent();
+        assertThat(workers.active()).isPresent();
     }
 
     @Test

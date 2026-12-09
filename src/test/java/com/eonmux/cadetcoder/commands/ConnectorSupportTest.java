@@ -1,8 +1,8 @@
 package com.eonmux.cadetcoder.commands;
 
 import com.eonmux.cadetcoder.ai.providers.ProviderConnector;
-import com.eonmux.cadetcoder.config.Configuration;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -14,7 +14,8 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Unit tests for {@link ConnectorSupport} pure helpers (masking + choice resolution).
+ * Unit tests for the pure connector helpers: {@link ConnectorCredentials#maskKey} and
+ * {@link ProviderChoice#resolveProviderChoice}.
  * Interactive prompts and persistence are exercised via {@link LoginCommandTest} and
  * {@link ModelsCommandTest}.
  */
@@ -24,42 +25,47 @@ public class ConnectorSupportTest {
     public TemporaryFolder tempFolder = new TemporaryFolder();
 
     private TestOutputCapture outputCapture;
+    private String            originalUserHome;
 
     @Before
     public void setUp() throws Exception {
         outputCapture = new TestOutputCapture();
         outputCapture.startCapture();
 
+        originalUserHome = System.getProperty("user.home");
         System.setProperty("user.home", tempFolder.getRoot().getAbsolutePath());
-        Configuration.defaultBaseDir = tempFolder.getRoot().getAbsolutePath() + "/.config/cadet";
-
-        java.lang.reflect.Field configInstance =
-                com.eonmux.cadetcoder.config.ConfigManager.class.getDeclaredField("instance");
-        configInstance.setAccessible(true);
-        configInstance.set(null, null);
     }
 
     @After
     public void tearDown() {
         outputCapture.stopCapture();
+        // user.home is process-wide: left pointing here, every later test in the fork would keep
+        // its files in this folder after it has been deleted, outside the build directory.
+        System.setProperty("user.home", originalUserHome);
+    }
+
+    /** Every connector, as the connector and model commands are handed them. */
+    private List<ProviderConnector> connectors() {
+        TestServices services = TestServices.create(tempFolder.getRoot().toPath());
+        return services.providers().support().connectors();
     }
 
     @Test
     public void maskKey_handlesNullAndBlank() {
-        assertThat(ConnectorSupport.maskKey(null)).isEqualTo("(none)");
-        assertThat(ConnectorSupport.maskKey("")).isEqualTo("(none)");
-        assertThat(ConnectorSupport.maskKey("   ")).isEqualTo("(none)");
+        assertThat(ConnectorCredentials.maskKey(null)).isEqualTo("(none)");
+        assertThat(ConnectorCredentials.maskKey("")).isEqualTo("(none)");
+        assertThat(ConnectorCredentials.maskKey("   ")).isEqualTo("(none)");
     }
 
     @Test
     public void maskKey_shortKeyFullyMasked() {
-        assertThat(ConnectorSupport.maskKey("short")).isEqualTo("****");
-        assertThat(ConnectorSupport.maskKey("12345678")).isEqualTo("****");
+        assertThat(ConnectorCredentials.maskKey("short")).isEqualTo("****");
+        assertThat(ConnectorCredentials.maskKey("12345678")).isEqualTo("****");
     }
 
     @Test
     public void maskKey_longKeyRevealsPrefixAndSuffixOnly() {
-        String masked = ConnectorSupport.maskKey("sk-abcdefghijklmnop");
+        String masked = ConnectorCredentials.maskKey("sk-abcdefghijklmnop");
         assertThat(masked).startsWith("sk-a");
         assertThat(masked).endsWith("mnop");
         assertThat(masked).contains("...");
@@ -68,7 +74,7 @@ public class ConnectorSupportTest {
 
     @Test
     public void connectors_includeWellKnownProviders() {
-        List<ProviderConnector> all = ConnectorSupport.connectors();
+        List<ProviderConnector> all = connectors();
         assertThat(all).isNotEmpty();
         assertThat(all).extracting(ProviderConnector::getId)
                 .contains("anthropic", "openai", "github-copilot", "local");
@@ -76,38 +82,38 @@ public class ConnectorSupportTest {
 
     @Test
     public void resolveProviderChoice_byNumber() {
-        List<ProviderConnector> all = ConnectorSupport.connectors();
-        ProviderConnector first = ConnectorSupport.resolveProviderChoice(all, "1");
+        List<ProviderConnector> all = connectors();
+        ProviderConnector first = ProviderChoice.resolveProviderChoice(all, "1");
         assertThat(first).isNotNull();
         assertThat(first.getId()).isEqualTo(all.get(0).getId());
     }
 
     @Test
     public void resolveProviderChoice_byId() {
-        List<ProviderConnector> all = ConnectorSupport.connectors();
-        ProviderConnector byId = ConnectorSupport.resolveProviderChoice(all, "anthropic");
+        List<ProviderConnector> all = connectors();
+        ProviderConnector byId = ProviderChoice.resolveProviderChoice(all, "anthropic");
         assertThat(byId).isNotNull();
         assertThat(byId.getId()).isEqualTo("anthropic");
     }
 
     @Test
     public void resolveProviderChoice_blankReturnsNull() {
-        List<ProviderConnector> all = ConnectorSupport.connectors();
-        assertThat(ConnectorSupport.resolveProviderChoice(all, "")).isNull();
-        assertThat(ConnectorSupport.resolveProviderChoice(all, "   ")).isNull();
-        assertThat(ConnectorSupport.resolveProviderChoice(all, null)).isNull();
+        List<ProviderConnector> all = connectors();
+        assertThat(ProviderChoice.resolveProviderChoice(all, "")).isNull();
+        assertThat(ProviderChoice.resolveProviderChoice(all, "   ")).isNull();
+        assertThat(ProviderChoice.resolveProviderChoice(all, null)).isNull();
     }
 
     @Test
     public void resolveProviderChoice_outOfRangeReturnsNull() {
-        List<ProviderConnector> all = ConnectorSupport.connectors();
-        assertThat(ConnectorSupport.resolveProviderChoice(all, "0")).isNull();
-        assertThat(ConnectorSupport.resolveProviderChoice(all, "9999")).isNull();
+        List<ProviderConnector> all = connectors();
+        assertThat(ProviderChoice.resolveProviderChoice(all, "0")).isNull();
+        assertThat(ProviderChoice.resolveProviderChoice(all, "9999")).isNull();
     }
 
     @Test
     public void resolveProviderChoice_unknownIdReturnsNull() {
-        List<ProviderConnector> all = ConnectorSupport.connectors();
-        assertThat(ConnectorSupport.resolveProviderChoice(all, "not-a-provider")).isNull();
+        List<ProviderConnector> all = connectors();
+        assertThat(ProviderChoice.resolveProviderChoice(all, "not-a-provider")).isNull();
     }
 }

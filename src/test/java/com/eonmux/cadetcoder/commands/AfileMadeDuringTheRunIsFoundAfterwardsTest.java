@@ -1,5 +1,8 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.util.ProjectTreeWalk;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -8,6 +11,7 @@ import org.junit.rules.TemporaryFolder;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -27,78 +31,77 @@ public class AfileMadeDuringTheRunIsFoundAfterwardsTest {
     @Rule
     public TemporaryFolder project = new TemporaryFolder();
 
-    private ProjectFileSearch search;
-    private Path              root;
+    private final ManualTicker ticker = ManualTicker.standing();
+    private ProjectFileSearch  search;
+    private Path               root;
 
     @Before
     public void setUp() {
-        ProjectFileSearch.forgetWhatWasFound();
-        search = new ProjectFileSearch(new LoggingCommandSupport() { });
+        search = new ProjectFileSearch(new LoggingCommandSupport() { },
+                                       new ProjectTreeWalk(new Configuration().getIndexing()),
+                                       new FileSearchMemory(ticker));
         root   = project.getRoot().toPath();
     }
 
     @Test
     public void afileThatDidNotExistWhenFirstAskedAboutIsFoundOnceItDoes() throws IOException {
-        long now = 1_000_000L;
-
-        assertThat(search.locate("Parser.java", root, now)).isNull();
+        assertThat(search.locate("Parser.java", root)).isNull();
 
         Files.createDirectories(root.resolve("src/main/java"));
         Path made = Files.writeString(root.resolve("src/main/java/Parser.java"), "class Parser {}");
 
-        assertThat(search.locate("Parser.java", root, now + ProjectFileSearch.MISS_TTL_MILLIS))
+        ticker.advance(Duration.ofMillis(FileSearchMemory.MISS_TTL_MILLIS));
+        assertThat(search.locate("Parser.java", root))
                 .as("the file is there now; the walk has to be repeated")
                 .isEqualTo(made.toString());
     }
 
     @Test
     public void amissIsStillRememberedForTheBurstOfQuestionsThatFollowsIt() throws IOException {
-        long now = 1_000_000L;
-
-        assertThat(search.locate("Parser.java", root, now)).isNull();
+        assertThat(search.locate("Parser.java", root)).isNull();
 
         Files.createDirectories(root.resolve("src/main/java"));
         Files.writeString(root.resolve("src/main/java/Parser.java"), "class Parser {}");
 
-        assertThat(search.locate("Parser.java", root, now + ProjectFileSearch.MISS_TTL_MILLIS - 1))
+        ticker.advance(Duration.ofMillis(FileSearchMemory.MISS_TTL_MILLIS - 1));
+        assertThat(search.locate("Parser.java", root))
                 .as("within the window the remembered answer still stands; that is what it is for")
                 .isNull();
     }
 
     @Test
     public void afileThatHasSinceBeenDeletedIsNotStillOfferedAtItsOldPath() throws IOException {
-        long now = 2_000_000L;
         Files.createDirectories(root.resolve("src"));
         Path made = Files.writeString(root.resolve("src/Gone.java"), "class Gone {}");
 
-        assertThat(search.locate("Gone.java", root, now)).isEqualTo(made.toString());
+        assertThat(search.locate("Gone.java", root)).isEqualTo(made.toString());
 
         Files.delete(made);
 
-        assertThat(search.locate("Gone.java", root, now + 1))
+        ticker.advance(Duration.ofMillis(1));
+        assertThat(search.locate("Gone.java", root))
                 .as("a path that no longer exists is not an answer, however recently it was true")
                 .isNull();
     }
 
     @Test
     public void afileThatIsStillThereIsAnsweredWithoutWalkingAgain() throws IOException {
-        long now = 3_000_000L;
         Files.createDirectories(root.resolve("src"));
         Path made = Files.writeString(root.resolve("src/Stable.java"), "class Stable {}");
 
-        assertThat(search.locate("Stable.java", root, now)).isEqualTo(made.toString());
-        assertThat(search.locate("Stable.java", root, now + 60 * ProjectFileSearch.MISS_TTL_MILLIS))
-                .isEqualTo(made.toString());
+        assertThat(search.locate("Stable.java", root)).isEqualTo(made.toString());
+
+        ticker.advance(Duration.ofMillis(60 * FileSearchMemory.MISS_TTL_MILLIS));
+        assertThat(search.locate("Stable.java", root)).isEqualTo(made.toString());
     }
 
     /** Two projects are two answers; one must not be handed the other's. */
     @Test
     public void whatOneDirectoryHoldsIsNotAnAnswerAboutAnother() throws IOException {
-        long now = 4_000_000L;
         Path other = project.newFolder("elsewhere").toPath();
         Files.writeString(root.resolve("Only.java"), "class Only {}");
 
-        assertThat(search.locate("Only.java", root, now)).isNotNull();
-        assertThat(search.locate("Only.java", other, now)).isNull();
+        assertThat(search.locate("Only.java", root)).isNotNull();
+        assertThat(search.locate("Only.java", other)).isNull();
     }
 }

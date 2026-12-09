@@ -7,14 +7,21 @@ package com.eonmux.cadetcoder.harness.belief;
  * cannot be appended to. Carrying on with the beliefs that happened to load would leave the agent
  * acting on half its notes without knowing which half, so the run stops instead.</p>
  */
-public class BeliefStoreException extends RuntimeException {
+public final class BeliefStoreException extends RuntimeException {
 
     private static final long serialVersionUID = 1L;
 
+    /**
+     * @param message what went wrong
+     */
     public BeliefStoreException(String message) {
         super(message);
     }
 
+    /**
+     * @param message what went wrong
+     * @param cause   what it went wrong because of
+     */
     public BeliefStoreException(String message, Throwable cause) {
         super(message, cause);
     }

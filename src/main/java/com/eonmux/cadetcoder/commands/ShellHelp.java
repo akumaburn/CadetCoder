@@ -1,6 +1,5 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
 import com.eonmux.cadetcoder.ui.Glyphs;
 import com.eonmux.cadetcoder.ui.TuiTheme;
 
@@ -26,11 +25,10 @@ import java.util.List;
  *
  * <p>The overlay is the shell's only modal region, and being modal means three things have to agree:
  * that it is up, that keys and mouse reports belong to it rather than to the view behind it, and how
- * far down it is scrolled. Those were three fields on the shell, read from the event path and
- * written from the render path, and the disagreement showed: the panel was modal for keys but not
- * for the mouse, so a wheel scroll moved the transcript hidden behind it and a drag started a
- * selection against the hit map of a view nobody could see -- releasing it copied text chosen at
- * random.</p>
+ * far down it is scrolled. As three fields on the shell, read from the event path and written from
+ * the render path, they can disagree: a panel modal for keys but not for the mouse lets a wheel
+ * scroll move the transcript hidden behind it and a drag start a selection against the hit map of
+ * a view nobody can see -- releasing it copies text chosen at random.</p>
  *
  * <h2>Why the scroll bound is set while drawing</h2>
  *
@@ -197,10 +195,6 @@ final class ShellHelp {
         if (!visible) {
             return;
         }
-        Style windowStyle = ShellWidgets.nonNull(theme == null ? null : theme.getWindowBackground());
-        Style borderStyle = ShellWidgets.nonNull(theme == null ? null : theme.getAccent1());
-        Style textStyle   = ShellWidgets.nonNull(theme == null ? null : theme.getTextNormal());
-
         int boxW = boxWidth(area.width());
 
         // Wrapped before the height is worked out, because a wrapped line occupies two rows and the
@@ -209,25 +203,37 @@ final class ShellHelp {
         List<Line> styled = new ArrayList<>();
         ShellWidgets.styledLines(styled, lines(), theme, Math.max(1, boxW - BORDER_COLUMNS));
 
-        int boxH = boxHeight(area.height(), styled.size());
-
-        // Centred with nested layouts rather than by constructing a Rect by hand.
-        List<Rect> rows = Layout.vertical()
-                .constraints(Constraint.fill(), Constraint.length(boxH), Constraint.fill())
-                .split(area);
-        List<Rect> columns = Layout.horizontal()
-                .constraints(Constraint.fill(), Constraint.length(boxW), Constraint.fill())
-                .split(rows.get(1));
-        Rect box = columns.get(1);
-
+        int boxH        = boxHeight(area.height(), styled.size());
         int visibleRows = Math.max(0, boxH - BORDER_ROWS); // the overlay keeps its border
         maxScroll = Math.max(0, styled.size() - visibleRows);
         scrollTo(scroll);
 
-        Block block = ShellWidgets.overlayBlock(title(), borderStyle, windowStyle,
-                                                glyphs.roundedBorders());
+        drawPanel(frame, centred(area, boxW, boxH), styled, theme);
+    }
+
+    /** Draws the bordered panel with its title, showing the wrapped lines from the scroll on. */
+    private void drawPanel(Frame frame, Rect box, List<Line> styled, TuiTheme theme) {
+        Style windowStyle = ShellWidgets.nonNull(theme == null ? null : theme.getWindowBackground());
+        Style borderStyle = ShellWidgets.nonNull(theme == null ? null : theme.getAccent1());
+        Style textStyle   = ShellWidgets.nonNull(theme == null ? null : theme.getTextNormal());
+
+        Block block = ShellWidgets.overlayBlock(title(), borderStyle, windowStyle, glyphs);
         frame.renderWidget(ShellWidgets.paragraph(styled, block, textStyle, scroll), box);
         frame.clearCursor();
+    }
+
+    /**
+     * The box of the given size in the middle of the terminal, laid out with nested layouts rather
+     * than by constructing a {@link Rect} by hand.
+     */
+    private static Rect centred(Rect area, int width, int height) {
+        List<Rect> rows = Layout.vertical()
+                .constraints(Constraint.fill(), Constraint.length(height), Constraint.fill())
+                .split(area);
+        List<Rect> columns = Layout.horizontal()
+                .constraints(Constraint.fill(), Constraint.length(width), Constraint.fill())
+                .split(rows.get(1));
+        return columns.get(1);
     }
 
     /**
@@ -235,11 +241,10 @@ final class ShellHelp {
      *
      * <h2>Why the terminal has the last word here too</h2>
      *
-     * <p>The box asks for the whole width up to {@link #MAX_WIDTH}. It once also asked for a
-     * floor of ten columns, which a terminal narrower than ten does not have to give: this width
-     * is what the reference is wrapped to, so a box measured wider than the one drawn wrapped every
-     * line into columns that are off screen, and the end of each line could not be read by any
-     * amount of scrolling.</p>
+     * <p>The box asks for the whole width up to {@link #MAX_WIDTH}, and no floor: a terminal
+     * narrower than the floor does not have to give it. This width is what the reference is
+     * wrapped to, so a box measured wider than the one drawn wraps every line into columns that
+     * are off screen, and the end of each line cannot be read by any amount of scrolling.</p>
      *
      * @param available the columns the terminal gives the overlay
      * @return the box's width, never more than {@code available}
@@ -257,9 +262,9 @@ final class ShellHelp {
      * settles for a single line between the borders when the reference is shorter than that. What
      * it may not ask for is more rows than the terminal has. This height is also what {@link
      * #render} counts the visible rows and the scroll bound from, so a box measured taller than the
-     * one drawn promised rows that were never on screen, and left behind a bound that stopped short
-     * of the end of the reference -- on a terminal of one or two rows, the tail of the help could
-     * not be scrolled to at all.</p>
+     * one drawn promises rows that are never on screen, and leaves behind a bound that stops short
+     * of the end of the reference -- on a terminal of one or two rows, the tail of the help cannot
+     * be scrolled to at all.</p>
      *
      * @param available the rows the terminal gives the overlay
      * @param lines     how many rows the wrapped reference occupies
@@ -286,9 +291,9 @@ final class ShellHelp {
     /**
      * Everything the overlay says, one line per row before it is wrapped and styled.
      *
-     * <p>The same sections {@code /help} prints, from {@link HelpContent}. The overlay used to name
-     * seven commands in words of its own and send the reader to {@code /help} for the other
-     * thirty-five, which meant closing the panel to answer the question it had been opened for.
+     * <p>The same sections {@code /help} prints, from {@link HelpContent}. An overlay that names a
+     * few commands in words of its own and sends the reader to {@code /help} for the rest makes
+     * them close the panel to answer the question it was opened for.
      * Headings carry the sub-header marker so the console's own styling colours them, without this
      * class knowing which colour that is.</p>
      *

@@ -45,17 +45,17 @@ public class AbigPasteStandsInForItselfTest {
 
     @Test
     public void ablockOfOutputIsTooBigToType() {
-        assertThat(ShellPastes.standsInFor(lines(40))).isTrue();
-        assertThat(ShellPastes.standsInFor("x".repeat(ShellPastes.MAX_INLINE_CHARS + 1))).isTrue();
+        assertThat(PastedText.standsInFor(lines(40))).isTrue();
+        assertThat(PastedText.standsInFor("x".repeat(PastedText.MAX_INLINE_CHARS + 1))).isTrue();
     }
 
     @Test
     public void apathOrAcommandLineIsNot() {
         // Short and single-line: worth having in the line, where it can be edited.
-        assertThat(ShellPastes.standsInFor("src/main/java/Foo.java")).isFalse();
-        assertThat(ShellPastes.standsInFor("mvn -o test -Dtest=Foo")).isFalse();
-        assertThat(ShellPastes.standsInFor("")).isFalse();
-        assertThat(ShellPastes.standsInFor(null)).isFalse();
+        assertThat(PastedText.standsInFor("src/main/java/Foo.java")).isFalse();
+        assertThat(PastedText.standsInFor("mvn -o test -Dtest=Foo")).isFalse();
+        assertThat(PastedText.standsInFor("")).isFalse();
+        assertThat(PastedText.standsInFor(null)).isFalse();
     }
 
     @Test
@@ -124,7 +124,7 @@ public class AbigPasteStandsInForItselfTest {
         Path file = folder.newFile("Foo.java").toPath();
 
         // A terminal quotes a dropped path and adds a trailing space.
-        Path found = ShellPastes.droppedFile("'" + file + "' ");
+        Path found = PastedText.droppedFile("'" + file + "' ");
 
         assertThat(found).isNotNull();
         assertThat(found).isEqualTo(file.toAbsolutePath());
@@ -138,23 +138,23 @@ public class AbigPasteStandsInForItselfTest {
         Path file = folder.newFolder("my project").toPath().resolve("Foo.java");
         Files.writeString(file, "class Foo {}");
 
-        String marker = pastes.keepFile(ShellPastes.droppedFile(file.toString()));
+        String marker = pastes.keepFile(PastedText.droppedFile(file.toString()));
 
         assertThat(pastes.expand(marker)).startsWith("'").endsWith("'");
     }
 
     @Test
     public void textThatIsNotApathIsNotAfile() {
-        assertThat(ShellPastes.droppedFile("explain this")).isNull();
-        assertThat(ShellPastes.droppedFile(lines(3))).isNull();
-        assertThat(ShellPastes.droppedFile("")).isNull();
-        assertThat(ShellPastes.droppedFile(null)).isNull();
-        assertThat(ShellPastes.droppedFile("/no/such/file/anywhere.txt")).isNull();
+        assertThat(PastedText.droppedFile("explain this")).isNull();
+        assertThat(PastedText.droppedFile(lines(3))).isNull();
+        assertThat(PastedText.droppedFile("")).isNull();
+        assertThat(PastedText.droppedFile(null)).isNull();
+        assertThat(PastedText.droppedFile("/no/such/file/anywhere.txt")).isNull();
     }
 
     @Test
     public void adirectoryIsNotAfileEither() throws IOException {
         // Dropping a folder pastes its path too, and there is nothing to open at the end of it.
-        assertThat(ShellPastes.droppedFile(folder.newFolder("somewhere").toString())).isNull();
+        assertThat(PastedText.droppedFile(folder.newFolder("somewhere").toString())).isNull();
     }
 }

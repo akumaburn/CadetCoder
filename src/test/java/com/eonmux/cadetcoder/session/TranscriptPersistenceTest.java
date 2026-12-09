@@ -111,7 +111,7 @@ class TranscriptPersistenceTest {
     @Test
     @DisplayName("A saved region carrying a property this build dropped still reads, on any mapper")
     void aRegionWithAnUnknownPropertyStillReads() throws Exception {
-        // Deliberately a plain ObjectMapper rather than SessionManager's: the promise that a session
+        // Deliberately a plain ObjectMapper rather than SessionStore's: the promise that a session
         // outlives the code that wrote it has to belong to the TYPE, or it holds only for whichever
         // reader happens to have been configured for it.
         TranscriptEntry back = new ObjectMapper().readValue("""
@@ -160,8 +160,9 @@ class TranscriptPersistenceTest {
     @DisplayName("An unknown kind or status restores as neutral rather than failing the whole session")
     void unknownValuesDegradeGracefully() {
         ShellTranscript restored = new ShellTranscript(500, 4000);
-        restored.restore(List.of(new TranscriptEntry(
-                "SOMETHING_THIS_VERSION_DROPPED", 0, "old", "MYSTERY", List.of("still here"))));
+        restored.restore(List.of(TranscriptEntry.of(
+                new TranscriptEntry.Region("SOMETHING_THIS_VERSION_DROPPED", 0, "old", "MYSTERY"),
+                List.of("still here"))));
 
         List<ShellTranscript.Snapshot> snap = restored.snapshot();
         assertThat(snap).hasSize(1);
@@ -237,56 +238,32 @@ class TranscriptPersistenceTest {
         // the truncate-and-fill window is wider, and it holds command output and file contents
         // rather than only a list of turns.
         java.nio.file.Path home = java.nio.file.Files.createTempDirectory("session-write");
-        String originalHome    = System.getProperty("user.home");
-        String originalBaseDir = com.eonmux.cadetcoder.config.Configuration.defaultBaseDir;
-        java.lang.reflect.Field managerInstance =
-                SessionManager.class.getDeclaredField("instance");
-        java.lang.reflect.Field configInstance =
-                com.eonmux.cadetcoder.config.ConfigManager.class.getDeclaredField("instance");
-        managerInstance.setAccessible(true);
-        configInstance.setAccessible(true);
-        Object savedManager = managerInstance.get(null);
+        SessionStore manager =
+                com.eonmux.cadetcoder.testing.TestServices.create(home.resolve(".cadet")).session();
+        manager.addToConversationHistory("User: hello");
+        manager.saveSession();
 
-        try {
-            System.setProperty("user.home", home.toString());
-            com.eonmux.cadetcoder.config.Configuration.defaultBaseDir =
-                    home.resolve(".cadet").toString();
-            configInstance.set(null, null);
-            managerInstance.set(null, null);
+        java.nio.file.Path file = home.resolve(".cadet").resolve("session.json");
+        assertThat(file).exists();
 
-            SessionManager manager = SessionManager.getInstance();
-            manager.addToConversationHistory("User: hello");
-            manager.saveSession();
+        // Whole: it parses, which a truncated write would not.
+        SessionState reloaded = new ObjectMapper().readValue(file.toFile(), SessionState.class);
+        assertThat(reloaded.getConversationHistory()).contains("User: hello");
 
-            java.nio.file.Path file = home.resolve(".cadet").resolve("session.json");
-            assertThat(file).exists();
+        if (java.nio.file.Files.getFileStore(file).supportsFileAttributeView(
+                java.nio.file.attribute.PosixFileAttributeView.class)) {
+            assertThat(java.nio.file.attribute.PosixFilePermissions.toString(
+                    java.nio.file.Files.getPosixFilePermissions(file)))
+                    .isEqualTo("rw-------");
+        }
 
-            // Whole: it parses, which a truncated write would not.
-            SessionState reloaded = new ObjectMapper().readValue(file.toFile(), SessionState.class);
-            assertThat(reloaded.getConversationHistory()).contains("User: hello");
-
-            if (java.nio.file.Files.getFileStore(file).supportsFileAttributeView(
-                    java.nio.file.attribute.PosixFileAttributeView.class)) {
-                assertThat(java.nio.file.attribute.PosixFilePermissions.toString(
-                        java.nio.file.Files.getPosixFilePermissions(file)))
-                        .isEqualTo("rw-------");
-            }
-
-            // No temporary left behind on the happy path.
-            try (java.util.stream.Stream<java.nio.file.Path> entries =
-                         java.nio.file.Files.list(file.getParent())) {
-                assertThat(entries.map(java.nio.file.Path::getFileName)
-                                  .map(Object::toString)
-                                  .filter(name -> name.endsWith(".tmp")))
-                        .isEmpty();
-            }
-        } finally {
-            managerInstance.set(null, savedManager);
-            configInstance.set(null, null);
-            com.eonmux.cadetcoder.config.Configuration.defaultBaseDir = originalBaseDir;
-            if (originalHome != null) {
-                System.setProperty("user.home", originalHome);
-            }
+        // No temporary left behind on the happy path.
+        try (java.util.stream.Stream<java.nio.file.Path> entries =
+                     java.nio.file.Files.list(file.getParent())) {
+            assertThat(entries.map(java.nio.file.Path::getFileName)
+                              .map(Object::toString)
+                              .filter(name -> name.endsWith(".tmp")))
+                    .isEmpty();
         }
     }
 }

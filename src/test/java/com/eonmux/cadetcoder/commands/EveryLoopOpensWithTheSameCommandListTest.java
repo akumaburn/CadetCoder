@@ -1,9 +1,11 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
 import com.eonmux.cadetcoder.agents.WorkerPool;
 import com.eonmux.cadetcoder.harness.cadet.CommandEnvironment;
 import com.eonmux.cadetcoder.harness.loop.SystemPrompt;
+import com.eonmux.cadetcoder.harness.run.RunRequest;
+import com.eonmux.cadetcoder.prompts.PromptResource;
+import com.eonmux.cadetcoder.testing.TestServices;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -34,18 +36,21 @@ import static org.mockito.Mockito.mockStatic;
  */
 public class EveryLoopOpensWithTheSameCommandListTest {
 
+    private final TestServices services = TestServices.create();
+
     private static final String TASK = "count the lines of notes.txt";
 
-    private static final String CORE = CommandCatalog.promptBlock(CommandCatalog.coreCommands());
+    private final String CORE = CommandCatalog.promptBlock(
+            CommandCatalog.coreCommands(services.actionRules().workers().concurrency()));
 
     @Test
     public void theChatPromptOpensWithTheCommandList() {
-        assertThat(new ChatCommand().getIterativeSystemPrompt()).startsWith(CORE);
+        assertThat(services.command(ChatCommand.class).getIterativeSystemPrompt()).startsWith(CORE);
     }
 
     @Test
     public void theClassicAgentPromptOpensWithTheCommandList() {
-        assertThat(AgentPrompts.system(null, AgentOptions.UNLIMITED, message -> { }))
+        assertThat(AgentPrompts.system(null, AgentOptions.UNLIMITED, services.harness()))
                 .startsWith(CORE);
     }
 
@@ -56,8 +61,8 @@ public class EveryLoopOpensWithTheSameCommandListTest {
 
     @Test
     public void allThreeLoopsShareTheOpeningUpToTheEndOfTheList(@TempDir Path workspace) {
-        String chat    = new ChatCommand().getIterativeSystemPrompt();
-        String classic = AgentPrompts.system(null, AgentOptions.UNLIMITED, message -> { });
+        String chat    = services.command(ChatCommand.class).getIterativeSystemPrompt();
+        String classic = AgentPrompts.system(null, AgentOptions.UNLIMITED, services.harness());
         String harness = SystemPrompt.render(harness(workspace));
 
         assertThat(chat.substring(0, CORE.length()))
@@ -69,9 +74,9 @@ public class EveryLoopOpensWithTheSameCommandListTest {
     public void theShippedTemplatesNameTheHeadingTheListIsUnder() {
         // Both templates point the model at the list by its heading, so a renamed heading would
         // leave them pointing at nothing.
-        assertThat(com.eonmux.cadetcoder.prompts.PromptResource.text("chat"))
+        assertThat(PromptResource.text(services.model().prompts(), "chat"))
                 .contains(CommandCatalog.HEADING);
-        assertThat(com.eonmux.cadetcoder.prompts.PromptResource.text("agent"))
+        assertThat(PromptResource.text(services.model().prompts(), "agent"))
                 .contains(CommandCatalog.HEADING);
     }
 
@@ -84,7 +89,7 @@ public class EveryLoopOpensWithTheSameCommandListTest {
 
     @Test
     public void theClassicAgentPromptNamesTheTaskAfterEverythingElse() {
-        String prompt = AgentPrompts.system(null, AgentOptions.UNLIMITED, message -> { });
+        String prompt = AgentPrompts.system(null, AgentOptions.UNLIMITED, services.harness());
 
         assertThat(prompt.indexOf("(see user request)"))
                 .as("the task, after the instructions that are the same for every run")
@@ -99,13 +104,14 @@ public class EveryLoopOpensWithTheSameCommandListTest {
 
             assertThat(SystemPrompt.render(harness(workspace))).startsWith(worker)
                     .doesNotContain("- workers:");
-            assertThat(AgentPrompts.system(null, AgentOptions.UNLIMITED, message -> { }))
+            assertThat(AgentPrompts.system(null, AgentOptions.UNLIMITED, services.harness()))
                     .startsWith(worker);
-            assertThat(new ChatCommand().getIterativeSystemPrompt()).startsWith(worker);
+            assertThat(services.command(ChatCommand.class).getIterativeSystemPrompt()).startsWith(worker);
         }
     }
 
-    private static CommandEnvironment harness(Path workspace) {
-        return new CommandEnvironment(new CommandRegistry(), workspace, TASK, null);
+    private CommandEnvironment harness(Path workspace) {
+        return new CommandEnvironment(services.registry(), RunRequest.of(TASK, workspace),
+                                      services.actionRules());
     }
 }

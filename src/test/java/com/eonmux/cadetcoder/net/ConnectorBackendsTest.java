@@ -1,7 +1,7 @@
 package com.eonmux.cadetcoder.net;
 
-import com.eonmux.cadetcoder.ai.PromptData;
-import com.eonmux.cadetcoder.ai.providers.AuthScheme;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.testing.TestClock;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.After;
 import org.junit.Before;
@@ -76,7 +76,8 @@ public class ConnectorBackendsTest {
     public void openAiCompatibleSendsBearerAndParsesContent() throws Exception {
         responseBody = "{\"choices\":[{\"message\":{\"content\":\"hello-oai\"}}]}";
         OpenAICompatibleBackend backend = new OpenAICompatibleBackend(
-                "gpt-test", base() + "/v1", "testkey", AuthScheme.BEARER, Map.of(), Map.of());
+                settings("gpt-test").baseUrl(base() + "/v1").apiKey("testkey")
+                                    .authScheme(AuthScheme.BEARER).build());
 
         String result = backend.complete(new PromptData("sys", "hi"), new HashMap<>());
 
@@ -91,8 +92,9 @@ public class ConnectorBackendsTest {
     public void openAiCompatibleAppliesExtraHeadersAndQueryParams() throws Exception {
         responseBody = "{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}";
         OpenAICompatibleBackend backend = new OpenAICompatibleBackend(
-                "m", base(), "k", AuthScheme.API_KEY_HEADER,
-                Map.of("X-Title", "CadetCoder"), Map.of("api-version", "2024-06-01"));
+                settings("m").baseUrl(base()).apiKey("k").authScheme(AuthScheme.API_KEY_HEADER)
+                             .headers(Map.of("X-Title", "CadetCoder"))
+                             .queryParams(Map.of("api-version", "2024-06-01")).build());
 
         String result = backend.complete(new PromptData("sys", "hi"), new HashMap<>());
 
@@ -113,7 +115,8 @@ public class ConnectorBackendsTest {
                 + "\"reasoning_content\":\"the model considered the options\","
                 + "\"content\":\"the answer\"}}]}";
         OpenAICompatibleBackend backend = new OpenAICompatibleBackend(
-                "deepseek-v4.1-flash", base(), "k", AuthScheme.BEARER, Map.of(), Map.of());
+                settings("deepseek-v4.1-flash").baseUrl(base()).apiKey("k")
+                                               .authScheme(AuthScheme.BEARER).build());
 
         String result = backend.complete(new PromptData("sys", "hi"), new HashMap<>());
 
@@ -127,7 +130,8 @@ public class ConnectorBackendsTest {
         responseBody = "{\"choices\":[{\"message\":{"
                 + "\"reasoning_content\":\"the thought stands alone\",\"content\":null}}]}";
         OpenAICompatibleBackend backend = new OpenAICompatibleBackend(
-                "deepseek-v4.1-flash", base(), "k", AuthScheme.BEARER, Map.of(), Map.of());
+                settings("deepseek-v4.1-flash").baseUrl(base()).apiKey("k")
+                                               .authScheme(AuthScheme.BEARER).build());
 
         String result = backend.complete(new PromptData("sys", "hi"), new HashMap<>());
 
@@ -140,7 +144,8 @@ public class ConnectorBackendsTest {
     @Test
     public void anthropicSendsApiKeyVersionAndParsesContent() throws Exception {
         responseBody = "{\"content\":[{\"type\":\"text\",\"text\":\"hello-anthropic\"}]}";
-        AnthropicBackend backend = new AnthropicBackend("claude-test", base(), "akey");
+        AnthropicBackend backend = new AnthropicBackend(
+                settings("claude-test").baseUrl(base()).apiKey("akey").build());
 
         String result = backend.complete(new PromptData("be helpful", "hi"), new HashMap<>());
 
@@ -155,7 +160,8 @@ public class ConnectorBackendsTest {
     @Test
     public void googleSendsGoogApiKeyAndParsesCandidate() throws Exception {
         responseBody = "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello-google\"}]}}]}";
-        GoogleGenerativeAIBackend backend = new GoogleGenerativeAIBackend("gemini-x", base(), "gkey");
+        GoogleGenerativeAIBackend backend = new GoogleGenerativeAIBackend(
+                settings("gemini-x").baseUrl(base()).apiKey("gkey").build());
 
         String result = backend.complete(new PromptData("sys", "hi"), new HashMap<>());
 
@@ -175,8 +181,11 @@ public class ConnectorBackendsTest {
     public void googleCarriesTheSchemeAndHeadersItsConnectorAsks() throws Exception {
         responseBody = "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello-go\"}]}}]}";
         GoogleGenerativeAIBackend backend = new GoogleGenerativeAIBackend(
-                "gemini-4-argon", base(), "opkey", AuthScheme.BEARER,
-                Map.of("x-opencode-session", "ses_test", "x-opencode-client", "cadet"));
+                settings("gemini-4-argon").baseUrl(base()).apiKey("opkey")
+                                          .authScheme(AuthScheme.BEARER)
+                                          .headers(Map.of("x-opencode-session", "ses_test",
+                                                          "x-opencode-client", "cadet"))
+                                          .build());
 
         String result = backend.complete(new PromptData("sys", "hi"), new HashMap<>());
 
@@ -191,7 +200,7 @@ public class ConnectorBackendsTest {
         server.stop(0); // force a connection failure
         String base = base();
         OpenAICompatibleBackend backend = new OpenAICompatibleBackend(
-                "m", base, "k", AuthScheme.BEARER, Map.of(), Map.of());
+                settings("m").baseUrl(base).apiKey("k").authScheme(AuthScheme.BEARER).build());
 
         // Strengthened: this used to accept EITHER an "Error:" string or any exception at all, which
         // is exactly the ambiguity that let a failed call pass for a completion. A dead endpoint must
@@ -208,7 +217,8 @@ public class ConnectorBackendsTest {
         status = 403;
         responseBody = "{\"type\":\"error\",\"error\":{\"message\":\"no access\"}}";
         OpenAICompatibleBackend backend = new OpenAICompatibleBackend(
-                "m", base() + "/v1", "k", AuthScheme.BEARER, Map.of(), Map.of());
+                settings("m").baseUrl(base() + "/v1").apiKey("k").authScheme(AuthScheme.BEARER)
+                             .build());
 
         // The reported defect end to end: a 403 must not come back as completion text.
         assertThatThrownBy(() -> backend.complete(new PromptData("s", "u"), new HashMap<>()))
@@ -222,10 +232,16 @@ public class ConnectorBackendsTest {
     public void unparseableSuccessBodyThrowsProtocolFailure() throws Exception {
         responseBody = "not json at all";
         OpenAICompatibleBackend backend = new OpenAICompatibleBackend(
-                "m", base() + "/v1", "k", AuthScheme.BEARER, Map.of(), Map.of());
+                settings("m").baseUrl(base() + "/v1").apiKey("k").authScheme(AuthScheme.BEARER)
+                             .build());
 
         assertThatThrownBy(() -> backend.complete(new PromptData("s", "u"), new HashMap<>()))
                 .isInstanceOf(LLMProtocolException.class)
                 .hasMessageContaining("failed to parse response");
+    }
+
+    /** @return the settings of a backend for {@code model}, on a clock that stands still */
+    private static BackendSettings.Builder settings(String model) {
+        return BackendSettings.builder(model).clock(TestClock.standing());
     }
 }

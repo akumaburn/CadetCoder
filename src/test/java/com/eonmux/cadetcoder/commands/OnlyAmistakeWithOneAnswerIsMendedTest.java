@@ -1,5 +1,9 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.ai.parsing.AIAction;
+import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.util.ProjectTreeWalk;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -24,13 +28,15 @@ public class OnlyAmistakeWithOneAnswerIsMendedTest {
 
     @Before
     public void setUp() {
-        recovery = new ActionRecovery(new LoggingCommandSupport() { });
+        recovery = new ActionRecovery(new LoggingCommandSupport() { },
+                                      new ProjectTreeWalk(new Configuration().getIndexing()),
+                                      new FileSearchMemory(ManualTicker.standing()));
         context  = new ChatContext();
     }
 
     @Test
     public void onlyAmissingFileOrAwriteWithNoContentIsWorthGuessingAbout() {
-        ChatCommand.AIAction read = action("read", "Missing.java");
+        AIAction read = action("read", "Missing.java");
 
         assertThat(ActionRecovery.isMendable(read, ActionOutcome.FILE_NOT_FOUND, "no such file")).isTrue();
         assertThat(ActionRecovery.isMendable(read, ActionOutcome.VALIDATION, "invalid_arguments_for_read"))
@@ -49,24 +55,24 @@ public class OnlyAmistakeWithOneAnswerIsMendedTest {
         found.put("Parser.java", "src/main/java/com/example/Parser.java");
         context.setFoundFiles(found);
 
-        ChatCommand.AIAction mended = recovery.mended(
+        AIAction mended = recovery.mended(
                 action("read", "Parser.java", "-l", "20"), ActionOutcome.FILE_NOT_FOUND, "no such file", context);
 
         assertThat(mended).isNotNull();
-        assertThat(mended.command).isEqualTo("read");
-        assertThat(mended.arguments).containsExactly("src/main/java/com/example/Parser.java", "-l", "20");
-        assertThat(mended.explanation).endsWith("(recovered)");
+        assertThat(mended.command()).isEqualTo("read");
+        assertThat(mended.arguments()).containsExactly("src/main/java/com/example/Parser.java", "-l", "20");
+        assertThat(mended.explanation()).endsWith("(recovered)");
     }
 
     /** A write that named a path and nothing else meant the empty file it named. */
     @Test
     public void awriteGivenOnlyApathIsGivenTheEmptyContentItMeant() {
-        ChatCommand.AIAction mended = recovery.mended(
+        AIAction mended = recovery.mended(
                 action("write", "notes.md"), ActionOutcome.VALIDATION, "invalid_arguments_for_write", context);
 
         assertThat(mended).isNotNull();
-        assertThat(mended.arguments).containsExactly("notes.md", "");
-        assertThat(mended.explanation).endsWith("(fixed args)");
+        assertThat(mended.arguments()).containsExactly("notes.md", "");
+        assertThat(mended.explanation()).endsWith("(fixed args)");
     }
 
     /** A validation failure reported for one command must not rewrite another. */
@@ -91,7 +97,7 @@ public class OnlyAmistakeWithOneAnswerIsMendedTest {
         assertThat(recovery.mended(action("read", ""), ActionOutcome.FILE_NOT_FOUND, "x", context)).isNull();
     }
 
-    private static ChatCommand.AIAction action(String command, String... arguments) {
-        return new ChatCommand.AIAction(command, arguments, "because");
+    private static AIAction action(String command, String... arguments) {
+        return new AIAction(command, arguments, "because");
     }
 }

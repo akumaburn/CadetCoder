@@ -8,6 +8,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -16,13 +17,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <h2>Why there is exactly one</h2>
  *
  * <p>{@link CadetLogger} caches an instance per logger NAME, and twenty-one names are constructed
- * across the codebase. When each of those instances opened its own writer on the one configured
- * path, it also kept its own byte counter and its own rotation index -- so the size limit bounded
- * nothing (the file grew to roughly the cap multiplied by the number of loggers), and rotation was
- * destructive: the first writer to cross its own threshold truncated slot 1 while the other twenty
- * kept appending through handles onto files that had been rotated underneath them. Lines from a
- * single session ended up interleaved across slots and partially overwritten, which is precisely the
- * situation a log exists to survive.</p>
+ * across the codebase. An instance that opens its own writer on the one configured path also keeps
+ * its own byte counter and its own rotation index -- so the size limit bounds nothing (the file
+ * grows to roughly the cap multiplied by the number of loggers), and rotation is destructive: the
+ * first writer to cross its own threshold truncates slot 1 while the other twenty keep appending
+ * through handles onto files rotated underneath them. Lines from a single session end up
+ * interleaved across slots and partially overwritten, which is precisely the situation a log exists
+ * to survive.</p>
  *
  * <h2>Where the destination comes from</h2>
  *
@@ -37,6 +38,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * begins as soon as the configuration is readable -- but not after a destination was named and
  * failed to open, which is a standing condition that retrying once per line would only turn into a
  * flood of failed opens.</p>
+ *
+ * <p>Thread-safe: any thread may offer an entry, one writer thread drains them, and the open file
+ * and its rotation state are guarded by this object's monitor.</p>
  */
 final class LogFileWriter {
 
@@ -66,6 +70,14 @@ final class LogFileWriter {
         QUEUE_FULL,
         /** The entry is less severe than {@code logging.level} asks to be recorded. */
         BELOW_LEVEL
+    }
+
+    /** How a rotation slot is opened. */
+    private enum SlotOpening {
+        /** Kept, and written after what it already holds. */
+        APPEND,
+        /** Emptied, so that a reused slot does not grow past the bound. */
+        REPLACE
     }
 
     private final BlockingQueue<LogEntry> queue = new LinkedBlockingQueue<>(QUEUE_CAPACITY);
@@ -183,14 +195,14 @@ final class LogFileWriter {
         currentSlot = 0;
         try {
             // Appends, so lines are preserved across launches.
-            openSlot(false);
+            openSlot(SlotOpening.APPEND);
         } catch (IOException e) {
             // Keep writing where we were: a log that goes to the old file is worth more than one
             // that stops.
             target      = previousTarget;
             currentSlot = previousSlot;
             openFailed.set(!hasDestination.get());
-            reportToConsole("Failed to open log file " + newTarget.file() + ": " + e.getMessage());
+            StandardError.printLine("Failed to open log file " + newTarget.file() + ": " + e.getMessage());
             return;
         }
 
@@ -262,49 +274,57 @@ final class LogFileWriter {
      *
      * <p>{@code config.json} and {@code session.json} are both made owner-only because of what is
      * in them, and the same material ends up here: this file carries prompts, file contents and
-     * command output. Opened through a bare {@link FileWriter} it was created at whatever the umask
-     * allowed, which on a great many machines means every local account can read it. Asking for the
-     * permissions at the moment of creation leaves no window at all, since a umask can only take
-     * permissions away; a slot that already exists is narrowed instead, which is what a log written
-     * before this rule existed needs.</p>
+     * command output. Opened through a bare {@link FileWriter} it would be created at whatever the
+     * umask allows, which on a great many machines means every local account can read it. Asking
+     * for the permissions at the moment of creation leaves no window at all, since a umask can only
+     * take permissions away; a slot that already exists is narrowed instead, which is what a log an
+     * older build wrote needs.</p>
      *
-     * @param truncate when true the slot file is overwritten and the size counter reset (used when
-     *                 rotating into a reused slot); when false the file is appended to and the
-     *                 counter seeded from its existing size
+     * @param opening whether the slot is appended to, with the size counter seeded from what it
+     *                already holds, or replaced, with the counter reset (rotation into a reused slot)
      * @throws IOException when the slot cannot be opened; the previous writer is kept
      */
-    private void openSlot(boolean truncate) throws IOException {
+    private void openSlot(SlotOpening opening) throws IOException {
+        Path slot = prepareSlot();
+        boolean     appending = opening == SlotOpening.APPEND;
+        PrintWriter opened    = new PrintWriter(
+                new FileWriter(slot.toFile(), StandardCharsets.UTF_8, appending), true);
+        try {
+            currentFileSize = appending && Files.exists(slot) ? Files.size(slot) : 0;
+        } catch (IOException unmeasurable) {
+            opened.close();
+            throw unmeasurable;
+        }
+
+        // Only swap in the new writer once it exists, so a failure leaves logging working.
+        PrintWriter previous = writer;
+        writer = opened;
+        if (previous != null) {
+            previous.close();
+        }
+    }
+
+    /**
+     * Brings the current slot's directory and file into existence, the file restricted to this
+     * account. Monitor held.
+     *
+     * @return the slot's path
+     * @throws IOException when the directory cannot be created
+     */
+    private Path prepareSlot() throws IOException {
         Path slot   = target.slot(currentSlot);
         Path logDir = slot.getParent();
         if (logDir != null && !Files.exists(logDir)) {
             Files.createDirectories(logDir);
         }
 
-        String unprotected = com.eonmux.cadetcoder.security.OwnerOnlyFile.createOwnerOnly(slot);
+        String unprotected = com.eonmux.cadetcoder.util.OwnerOnlyFile.createOwnerOnly(slot);
         if (unprotected != null) {
-            reportToConsole("Failed to create " + slot + " restricted to this account - it holds "
-                            + "prompts, file contents and command output and may be readable by "
-                            + "other users: " + unprotected);
+            StandardError.printLine("Failed to create " + slot + " restricted to this account - it "
+                                 + "holds prompts, file contents and command output and may be "
+                                 + "readable by other users: " + unprotected);
         }
-
-        PrintWriter previous = writer;
-        PrintWriter opened   = null;
-        try {
-            opened          = new PrintWriter(
-                    new FileWriter(slot.toFile(), StandardCharsets.UTF_8, !truncate), true);
-            currentFileSize = (!truncate && Files.exists(slot)) ? Files.size(slot) : 0;
-
-            // Only swap in the new writer once it exists, so a failure leaves logging working.
-            writer = opened;
-            if (previous != null) {
-                previous.close();
-            }
-        } catch (IOException e) {
-            if (opened != null) {
-                opened.close();
-            }
-            throw e;
-        }
+        return slot;
     }
 
     /** Monitor held. */
@@ -316,9 +336,9 @@ final class LogFileWriter {
             currentSlot = target.nextSlot(currentSlot);
             // Truncate the reused slot so the size and count limits actually bound growth;
             // appending here would re-open an already-full file and rotate forever.
-            openSlot(true);
+            openSlot(SlotOpening.REPLACE);
         } catch (IOException e) {
-            reportToConsole("Failed to rotate log file: " + e.getMessage());
+            StandardError.printLine("Failed to rotate log file: " + e.getMessage());
         }
     }
 
@@ -326,8 +346,8 @@ final class LogFileWriter {
         draining.set(false);
         // Give the writer a moment to finish what is already queued, rather than dropping the last
         // lines before a crash -- which are the ones worth having.
-        long deadline = System.currentTimeMillis() + SHUTDOWN_TIMEOUT_MS;
-        while (!queue.isEmpty() && System.currentTimeMillis() < deadline) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(SHUTDOWN_TIMEOUT_MS);
+        while (!queue.isEmpty() && System.nanoTime() - deadline < 0) {
             try {
                 Thread.sleep(10);
             } catch (InterruptedException e) {
@@ -343,18 +363,5 @@ final class LogFileWriter {
                 writer.flush();
             }
         }
-    }
-
-    /** Reports a logging failure itself, without recursing back through the logger. */
-    private static void reportToConsole(String message) {
-        try {
-            if (com.eonmux.cadetcoder.ui.OutputRouter.getInstance().isRouting()) {
-                com.eonmux.cadetcoder.ui.UnifiedOutput.printlnErr(message);
-                return;
-            }
-        } catch (Exception ignored) {
-            // Routing status is unknowable here; fall through to standard error.
-        }
-        System.err.println(message);
     }
 }

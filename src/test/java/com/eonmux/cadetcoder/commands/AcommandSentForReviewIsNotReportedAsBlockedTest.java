@@ -1,19 +1,15 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
+import com.eonmux.cadetcoder.config.UiConfig;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.logging.ObservabilityLogger;
 import com.eonmux.cadetcoder.logging.SecurityOutcome;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
-import org.mockito.Answers;
-import org.mockito.MockedStatic;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * What the shell gate prints before a command runs.
@@ -29,15 +25,15 @@ import static org.mockito.Mockito.when;
  */
 public class AcommandSentForReviewIsNotReportedAsBlockedTest {
 
-    private MockedStatic<ConfigManager> configMock;
-    private TestOutputCapture           output;
+    private UiConfig ui;
+    private int                    verbosity;
+    private TestOutputCapture      output;
 
     @Before
     public void setUp() {
-        ConfigManager manager = mock(ConfigManager.class, Answers.RETURNS_DEEP_STUBS);
-        when(manager.getConfig().getUi().getVerbosityLevel()).thenReturn(0);
-        configMock = mockStatic(ConfigManager.class);
-        configMock.when(ConfigManager::getInstance).thenReturn(manager);
+        ui        = TestServices.create().settings().getUi();
+        verbosity = ui.getVerbosityLevel();
+        ui.setVerbosityLevel(UiConfig.VERBOSITY.MINIMAL.ordinal());
         output = new TestOutputCapture();
         output.startCapture();
     }
@@ -45,7 +41,7 @@ public class AcommandSentForReviewIsNotReportedAsBlockedTest {
     @After
     public void tearDown() {
         output.stopCapture();
-        configMock.close();
+        ui.setVerbosityLevel(verbosity);
     }
 
     @Test

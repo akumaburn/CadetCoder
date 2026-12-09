@@ -2,6 +2,7 @@ package com.eonmux.cadetcoder.harness.ledger;
 
 import com.eonmux.cadetcoder.harness.Json;
 import com.eonmux.cadetcoder.harness.env.Environment;
+import com.eonmux.cadetcoder.harness.env.StepOutcome;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -10,6 +11,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -28,6 +30,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 public class TheLedgerIsTheOnlyGroundTruthTest {
 
+    /** When the transitions this test records are written down. */
+    private static final Instant WRITTEN_AT = Instant.parse("2026-03-01T09:00:00Z");
+
     @Rule
     public TemporaryFolder workspace = new TemporaryFolder();
 
@@ -45,7 +50,7 @@ public class TheLedgerIsTheOnlyGroundTruthTest {
 
     private static Transition move(Ledger ledger, int episode, int from, int to) {
         return ledger.append(Transition.proposal(episode, map("pos", from), map("move", 1),
-                                                 map("pos", to), map(), map()));
+                                                 StepOutcome.of(map("pos", to))), WRITTEN_AT);
     }
 
     @Test
@@ -84,6 +89,22 @@ public class TheLedgerIsTheOnlyGroundTruthTest {
         assertThat(reloaded.size()).isEqualTo(2);
         assertThat(reloaded.head()).isEqualTo(written.head());
         assertThat(Json.canonical(reloaded.get(1).obsAfter())).isEqualTo("{\"pos\":2}");
+    }
+
+    @Test
+    public void aTransitionSaysWhenItWasWrittenDown() throws IOException {
+        Path   path   = workspace.newFolder("when").toPath().resolve("ledger.jsonl");
+        Ledger ledger = new Ledger(path);
+
+        ledger.append(Transition.proposal(0, map("pos", 0), map("move", 1),
+                                          StepOutcome.of(map("pos", 1))), WRITTEN_AT);
+        ledger.append(Transition.proposal(0, map("pos", 1), map("move", 1),
+                                          StepOutcome.of(map("pos", 2))),
+                      WRITTEN_AT.plusSeconds(90));
+
+        assertThat(new Ledger(path).all()).extracting(Transition::timestamp)
+                                          .containsExactly("2026-03-01T09:00:00Z",
+                                                           "2026-03-01T09:01:30Z");
     }
 
     /** The whole point of the chain: a rewritten past does not load. */
@@ -141,10 +162,10 @@ public class TheLedgerIsTheOnlyGroundTruthTest {
         Ledger ledger = freshLedger();
 
         ledger.append(Transition.proposal(0, null, Environment.RESET_ACTION,
-                                          map("pos", 0), map(), map()));
+                                          StepOutcome.of(map("pos", 0))), WRITTEN_AT);
         move(ledger, 0, 0, 1);
         ledger.append(Transition.proposal(1, map("pos", 1), Environment.RESET_ACTION,
-                                          map("pos", 0), map(), map()));
+                                          StepOutcome.of(map("pos", 0))), WRITTEN_AT);
         move(ledger, 1, 0, 1);
         move(ledger, 1, 1, 2);
 
@@ -163,8 +184,9 @@ public class TheLedgerIsTheOnlyGroundTruthTest {
         Ledger ledger = freshLedger();
 
         move(ledger, 0, 0, 1);
-        ledger.append(Transition.proposal(0, map("pos", 1), map("move", 1), map("pos", 2),
-                                          map("goal", true), map()));
+        ledger.append(Transition.proposal(0, map("pos", 1), map("move", 1),
+                                          new StepOutcome(map("pos", 2), map("goal", true), map())),
+                      WRITTEN_AT);
 
         assertThat(ledger.stats().goals()).isEqualTo(1);
     }
@@ -181,12 +203,12 @@ public class TheLedgerIsTheOnlyGroundTruthTest {
     public void predictionOutcomesAreRecordedNotRederived() throws IOException {
         Ledger ledger = freshLedger();
 
-        ledger.append(Transition.proposal(0, map("pos", 0), map("move", 1), map("pos", 1),
-                                          map(), map())
-                              .predicting("m1", map("pos", 1), true));
-        ledger.append(Transition.proposal(0, map("pos", 1), map("move", 1), map("pos", 2),
-                                          map(), map())
-                              .predicting("m1", "rc == 0", false));
+        ledger.append(Transition.proposal(0, map("pos", 0), map("move", 1),
+                                          StepOutcome.of(map("pos", 1)))
+                              .predictedRightly("m1", map("pos", 1)), WRITTEN_AT);
+        ledger.append(Transition.proposal(0, map("pos", 1), map("move", 1),
+                                          StepOutcome.of(map("pos", 2)))
+                              .mispredicted("m1", "rc == 0"), WRITTEN_AT);
         move(ledger, 0, 2, 3);
 
         LedgerStats stats = ledger.stats();

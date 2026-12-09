@@ -11,6 +11,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -20,12 +21,12 @@ import java.util.TreeSet;
  *
  * <h2>Why this exists</h2>
  *
- * <p>Lucene says which files match and how strongly; it does not say where in them. Nothing asked
- * it, so a result was the whole file, and the whole file was then cut to its first thousand
- * characters on the way out. For source that is the package declaration, the imports and the
- * class comment -- the part of a file that is the same in every file -- so a search for
- * "where the retry backoff is computed" returned ten import blocks, and the agent that was told to
- * use {@code search} when it did not know the exact string got nothing it could act on.</p>
+ * <p>Lucene says which files match and how strongly; it does not say where in them. Without this, a
+ * result is the whole file, cut to its first thousand characters on the way out. For source that is
+ * the package declaration, the imports and the class comment -- the part of a file that is the same
+ * in every file -- so a search for "where the retry backoff is computed" returns ten import blocks,
+ * and the agent that is told to use {@code search} when it does not know the exact string gets
+ * nothing it can act on.</p>
  *
  * <h2>Why the index's own analyzer decides what a term is</h2>
  *
@@ -76,8 +77,8 @@ final class RelevantLines {
      * <p>A line is normally its own bound -- source is written to be read -- but a minified bundle,
      * a lock file or a data dump is one line of hundreds of thousands of characters, and the index
      * holds whatever was in the project. Bounding the line is what bounding the result comes to
-     * once the result is lines: {@code search} used to cut each file to its first thousand
-     * characters, which bounded nothing that mattered and discarded everything that did.</p>
+     * once the result is lines: cutting each file to its first thousand characters instead would
+     * bound nothing that mattered and discard everything that did.</p>
      */
     static final int MAX_LINE_CHARS = 500;
 
@@ -105,34 +106,60 @@ final class RelevantLines {
         if (content == null || content.isEmpty()) {
             return new Selection(List.of(), 0);
         }
-        String[] lines  = content.split("\n", -1);
-        int[]    starts = lineStartOffsets(lines);
-
-        // line number (1-based) -> the distinct query terms found on it. Sorted so the fragments
-        // come out in file order without a second sort, and so context runs merge by walking it.
-        TreeMap<Integer, Set<String>> hits = new TreeMap<>();
-        if (terms != null && !terms.isEmpty()) {
-            for (int[] hit : termOffsets(content, terms, analyzer)) {
-                int line = lineOf(starts, hit[0]);
-                hits.computeIfAbsent(line, l -> new LinkedHashSet<>()).add(String.valueOf(hit[1]));
-            }
-        }
-
+        String[]                      lines = content.split("\n", -1);
+        TreeMap<Integer, Set<String>> hits  = hitsByLine(content, lines, terms, analyzer);
         if (hits.isEmpty()) {
             return new Selection(opening(lines), 0);
         }
+        Set<Integer>            shown    = shownAround(rankedByStrength(hits), lines.length);
+        List<ContextMatch.Line> selected = new ArrayList<>();
+        for (Integer number : shown) {
+            selected.add(new ContextMatch.Line(number, bound(lines[number - 1]), hits.containsKey(number)));
+        }
+        int elided = (int) hits.keySet().stream().filter(line -> !shown.contains(line)).count();
+        return new Selection(selected, elided);
+    }
 
-        // The strongest lines first, so that what survives the bound is what matched best; ties go
-        // to the earlier line, because a file is read downwards and an arbitrary tiebreak would
-        // make the same search answer differently on different runs.
+    /**
+     * Line number (1-based) to the distinct query terms found on it.
+     *
+     * <p>Sorted so the fragments come out in file order without a second sort, and so context runs
+     * merge by walking it.</p>
+     */
+    private static TreeMap<Integer, Set<String>> hitsByLine(String content, String[] lines,
+                                                            Set<String> terms, Analyzer analyzer) {
+        TreeMap<Integer, Set<String>> hits = new TreeMap<>();
+        if (terms == null || terms.isEmpty()) {
+            return hits;
+        }
+        int[] starts = lineStartOffsets(lines);
+        for (int[] hit : termOffsets(content, terms, analyzer)) {
+            int line = lineOf(starts, hit[0]);
+            hits.computeIfAbsent(line, l -> new LinkedHashSet<>()).add(String.valueOf(hit[1]));
+        }
+        return hits;
+    }
+
+    /**
+     * The matching lines, strongest first.
+     *
+     * <p>Strongest first so that what survives the bound is what matched best; ties go to the
+     * earlier line, because a file is read downwards and an arbitrary tiebreak would make the same
+     * search answer differently on different runs.</p>
+     */
+    private static List<Integer> rankedByStrength(Map<Integer, Set<String>> hits) {
         List<Integer> ranked = new ArrayList<>(hits.keySet());
         ranked.sort(Comparator.<Integer, Integer>comparing(line -> -hits.get(line).size())
                               .thenComparing(Comparator.naturalOrder()));
+        return ranked;
+    }
 
+    /** The lines shown: a fragment around each ranked line, for as many as fit the bound. */
+    private static Set<Integer> shownAround(List<Integer> ranked, int lineCount) {
         Set<Integer> shown = new TreeSet<>();
         int          taken = 0;
         for (Integer seed : ranked) {
-            Set<Integer> fragment = fragmentAround(seed, lines.length, shown);
+            Set<Integer> fragment = fragmentAround(seed, lineCount, shown);
             if (taken > 0 && taken + fragment.size() > MAX_LINES_PER_FILE) {
                 continue;
             }
@@ -142,13 +169,7 @@ final class RelevantLines {
                 break;
             }
         }
-
-        List<ContextMatch.Line> selected = new ArrayList<>();
-        for (Integer number : shown) {
-            selected.add(new ContextMatch.Line(number, bound(lines[number - 1]), hits.containsKey(number)));
-        }
-        int elided = (int) hits.keySet().stream().filter(line -> !shown.contains(line)).count();
-        return new Selection(selected, elided);
+        return shown;
     }
 
     /** The lines a fragment around {@code seed} would add, those already shown excluded. */

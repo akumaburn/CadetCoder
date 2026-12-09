@@ -34,7 +34,7 @@ public record Coverage(List<Arm> arms, Set<String> hit) {
                 missing.add(arm);
             }
         }
-        return missing;
+        return List.copyOf(missing);
     }
 
     /** Whether every rule the model states has been exercised at least once. */

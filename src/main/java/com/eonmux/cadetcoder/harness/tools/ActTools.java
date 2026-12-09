@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.harness.tools;
 
 import com.eonmux.cadetcoder.harness.certify.Certificate;
+import com.eonmux.cadetcoder.harness.certify.Grounding;
 import com.eonmux.cadetcoder.harness.commit.CommitResult;
 import com.eonmux.cadetcoder.harness.model.WorldModel;
 
@@ -39,10 +40,9 @@ final class ActTools {
                                                + "or the name of a plan the planner saved");
         }
         String       reference = args.text("model", kept == null ? null : kept.modelDigest());
-        String       note      = args.text("note", "");
         CommitResult result    = reference == null
-                                 ? session.gate().probe(actions, said(note))
-                                 : planned(session, args, reference, actions, said(note));
+                                 ? session.gate().probe(actions, noteOf(args))
+                                 : planned(session, args, reference, actions);
         session.remember(result.certificate());
 
         String answer = result.summary();
@@ -54,18 +54,20 @@ final class ActTools {
 
     /** Starts a new episode, which is recorded like anything else and costs like anything else. */
     static String reset(ToolSession session, ToolArgs args) {
-        Object observation = session.gate().reset(said(args.text("note", "")));
+        Object observation = session.gate().reset(noteOf(args));
         return "reset done; a new episode has begun and every certificate is now stale"
                + System.lineSeparator() + "now: "
                + Compact.value(observation, OBSERVATION_SHOWN);
     }
 
     private static CommitResult planned(ToolSession session, ToolArgs args, String reference,
-                                        List<Object> actions, String note) {
+                                        List<Object> actions) {
+        String      note        = noteOf(args);
         WorldModel  model       = session.model(reference);
-        Certificate certificate = session.certified(model, false);
-        return session.gate().commit(model, certificate, actions,
-                                     args.flag("allow_untested", false), note);
+        Certificate certificate = session.certified(model, Grounding.LENIENT);
+        return args.flag("allow_untested")
+               ? session.gate().experiment(model, certificate, actions, note)
+               : session.gate().commit(model, certificate, actions, note);
     }
 
     private static PlanRecord named(ToolSession session, ToolArgs args) {
@@ -84,7 +86,9 @@ final class ActTools {
                                                 + String.join(", ", session.plans().names())));
     }
 
-    private static String said(String note) {
+    /** The note a call leaves for whoever reads the ledger, or {@code null} when it leaves none. */
+    private static String noteOf(ToolArgs args) {
+        String note = args.text("note", "");
         return note == null || note.isEmpty() ? null : note;
     }
 }

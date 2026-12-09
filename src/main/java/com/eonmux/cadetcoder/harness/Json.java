@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.harness;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -11,7 +12,6 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.TreeSet;
 
 /**
  * The one shape a value takes anywhere in the harness, and the one way it is written down.
@@ -53,7 +53,7 @@ public final class Json {
     public static Object parse(String text) {
         try {
             return MAPPER.readValue(text, ANY);
-        } catch (Exception e) {
+        } catch (JsonProcessingException e) {
             throw new IllegalArgumentException("not JSON: " + e.getMessage(), e);
         }
     }
@@ -65,9 +65,7 @@ public final class Json {
      * @return its canonical JSON text
      */
     public static String canonical(Object value) {
-        StringBuilder out = new StringBuilder();
-        write(value, out);
-        return out.toString();
+        return CanonicalJson.of(value);
     }
 
     /**
@@ -131,16 +129,15 @@ public final class Json {
      * @param value the value to copy
      * @return an independent copy
      */
-    @SuppressWarnings ("unchecked")
     public static Object deepCopy(Object value) {
-        if (value instanceof Map) {
+        if (value instanceof Map<?, ?> map) {
             Map<String, Object> copy = new LinkedHashMap<>();
-            ((Map<String, Object>) value).forEach((k, v) -> copy.put(k, deepCopy(v)));
+            map.forEach((k, v) -> copy.put((String) k, deepCopy(v)));
             return copy;
         }
-        if (value instanceof List) {
+        if (value instanceof List<?> list) {
             List<Object> copy = new ArrayList<>();
-            for (Object element : (List<Object>) value) {
+            for (Object element : list) {
                 copy.add(deepCopy(element));
             }
             return copy;
@@ -159,16 +156,13 @@ public final class Json {
      * @param value the value to freeze
      * @return a deep, unmodifiable copy
      */
-    @SuppressWarnings ("unchecked")
     public static Object frozen(Object value) {
-        if (value instanceof Map) {
-            Map<String, Object> copy = new LinkedHashMap<>();
-            ((Map<String, Object>) value).forEach((k, v) -> copy.put(k, frozen(v)));
-            return Collections.unmodifiableMap(copy);
+        if (value instanceof Map<?, ?> map) {
+            return frozenEntries(map);
         }
-        if (value instanceof List) {
+        if (value instanceof List<?> list) {
             List<Object> copy = new ArrayList<>();
-            for (Object element : (List<Object>) value) {
+            for (Object element : list) {
                 copy.add(frozen(element));
             }
             return Collections.unmodifiableList(copy);
@@ -182,9 +176,14 @@ public final class Json {
      * @param value the map to freeze; {@code null} becomes an empty map
      * @return a deep, unmodifiable copy
      */
-    @SuppressWarnings ("unchecked")
-    public static Map<String, Object> frozenMap(Map<String, Object> value) {
-        return value == null ? Map.of() : (Map<String, Object>) frozen(value);
+    public static Map<String, Object> frozenMap(Map<?, ?> value) {
+        return value == null ? Map.of() : frozenEntries(value);
+    }
+
+    private static Map<String, Object> frozenEntries(Map<?, ?> map) {
+        Map<String, Object> copy = new LinkedHashMap<>();
+        map.forEach((k, v) -> copy.put((String) k, frozen(v)));
+        return Collections.unmodifiableMap(copy);
     }
 
     /**
@@ -195,45 +194,17 @@ public final class Json {
      * @return what the path names
      * @throws IllegalArgumentException if the path does not resolve
      */
-    @SuppressWarnings ("unchecked")
     public static Object at(Object value, String path) {
-        Object current = value;
-        if (path == null || path.isEmpty()) {
-            return current;
+        JsonPath.Lookup lookup = JsonPath.lookUp(value, path);
+        if (!lookup.resolved()) {
+            throw new IllegalArgumentException(lookup.failure());
         }
-        for (String part : path.split("\\.")) {
-            if (current instanceof Map && ((Map<String, Object>) current).containsKey(part)) {
-                current = ((Map<String, Object>) current).get(part);
-            } else if (current instanceof List) {
-                List<Object> list = (List<Object>) current;
-                int          i    = parseIndex(part, path);
-                if (i < 0 || i >= list.size()) {
-                    throw new IllegalArgumentException("no such element: " + path);
-                }
-                current = list.get(i);
-            } else {
-                throw new IllegalArgumentException("no such path: " + path);
-            }
-        }
-        return current;
-    }
-
-    private static int parseIndex(String part, String path) {
-        try {
-            return Integer.parseInt(part);
-        } catch (NumberFormatException e) {
-            throw new IllegalArgumentException("no such path: " + path, e);
-        }
+        return lookup.value();
     }
 
     /** Whether a path resolves, for callers that want the question rather than the exception. */
     public static boolean has(Object value, String path) {
-        try {
-            at(value, path);
-            return true;
-        } catch (IllegalArgumentException e) {
-            return false;
-        }
+        return JsonPath.lookUp(value, path).resolved();
     }
 
     /**
@@ -250,108 +221,21 @@ public final class Json {
         if (value == null) {
             return false;
         }
-        if (value instanceof Boolean) {
-            return (Boolean) value;
+        if (value instanceof Boolean flag) {
+            return flag;
         }
-        if (value instanceof Number) {
-            return ((Number) value).doubleValue() != 0.0;
+        if (value instanceof Number number) {
+            return number.doubleValue() != 0.0;
         }
-        if (value instanceof String) {
-            return !((String) value).isEmpty();
+        if (value instanceof String text) {
+            return !text.isEmpty();
         }
-        if (value instanceof List) {
-            return !((List<?>) value).isEmpty();
+        if (value instanceof List<?> list) {
+            return !list.isEmpty();
         }
-        if (value instanceof Map) {
-            return !((Map<?, ?>) value).isEmpty();
+        if (value instanceof Map<?, ?> map) {
+            return !map.isEmpty();
         }
         return true;
-    }
-
-    @SuppressWarnings ("unchecked")
-    private static void write(Object value, StringBuilder out) {
-        if (value == null) {
-            out.append("null");
-        } else if (value instanceof Boolean || value instanceof Integer || value instanceof Long) {
-            out.append(value);
-        } else if (value instanceof Number) {
-            writeNumber(((Number) value).doubleValue(), out);
-        } else if (value instanceof String) {
-            writeString((String) value, out);
-        } else if (value instanceof Map) {
-            writeObject((Map<String, Object>) value, out);
-        } else if (value instanceof List) {
-            writeArray((List<Object>) value, out);
-        } else {
-            // Nothing else is a value. Writing its toString() would let a foreign object into the
-            // ledger under a shape nothing can read back, so it is named instead of serialised.
-            writeString(value.getClass().getSimpleName() + ":" + value, out);
-        }
-    }
-
-    private static void writeNumber(double d, StringBuilder out) {
-        if (Double.isNaN(d) || Double.isInfinite(d)) {
-            // JSON has no way to say either; a model that produced one has a bug, and the bug must
-            // be visible in the record rather than crash the writer.
-            writeString(Double.toString(d), out);
-            return;
-        }
-        if (d == Math.rint(d) && Math.abs(d) < 1e15) {
-            out.append((long) d);
-            return;
-        }
-        out.append(d);
-    }
-
-    private static void writeObject(Map<String, Object> map, StringBuilder out) {
-        out.append('{');
-        boolean first = true;
-        for (String key : new TreeSet<>(map.keySet())) {
-            if (!first) {
-                out.append(',');
-            }
-            first = false;
-            writeString(key, out);
-            out.append(':');
-            write(map.get(key), out);
-        }
-        out.append('}');
-    }
-
-    private static void writeArray(List<Object> list, StringBuilder out) {
-        out.append('[');
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) {
-                out.append(',');
-            }
-            write(list.get(i), out);
-        }
-        out.append(']');
-    }
-
-    private static void writeString(String s, StringBuilder out) {
-        out.append('"');
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            switch (c) {
-                case '"'  -> out.append("\\\"");
-                case '\\' -> out.append("\\\\");
-                case '\n' -> out.append("\\n");
-                case '\r' -> out.append("\\r");
-                case '\t' -> out.append("\\t");
-                case '\b' -> out.append("\\b");
-                case '\f' -> out.append("\\f");
-                default   -> appendPlain(c, out);
-            }
-        }
-        out.append('"');
-    }
-
-    private static void appendPlain(char c, StringBuilder out) {
-        if (c < 0x20) {
-            out.append(String.format("\\u%04x", (int) c));
-        } else {
-            out.append(c);
-        }
     }
 }

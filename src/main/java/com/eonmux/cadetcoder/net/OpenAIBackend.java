@@ -2,12 +2,17 @@ package com.eonmux.cadetcoder.net;
 
 import com.eonmux.cadetcoder.ai.metrics.ReportedUsage;
 import com.eonmux.cadetcoder.ai.metrics.TokenUsage;
-import com.eonmux.cadetcoder.OutputFormatter;
-import com.eonmux.cadetcoder.ai.PromptData;
+import com.eonmux.cadetcoder.ai.request.PromptData;
 import com.eonmux.cadetcoder.logging.CadetLogger;
 import com.eonmux.cadetcoder.logging.DebugLogger;
+import com.eonmux.cadetcoder.logging.LoggedModelRequest;
+import com.eonmux.cadetcoder.logging.LoggedModelResponse;
 import com.eonmux.cadetcoder.logging.ObservabilityLogger;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.eonmux.cadetcoder.logging.OperationOutcome;
+import com.eonmux.cadetcoder.logging.ProtocolCall;
+import com.eonmux.cadetcoder.logging.SessionLogger;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
+import com.eonmux.cadetcoder.ui.ThinkingView;
 
 import java.net.URI;
 import java.net.http.HttpRequest;
@@ -17,39 +22,50 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
  * Concrete implementation of LLMBackend for interacting with the OpenAI API.
+ *
+ * <p>Safe to use from several threads once constructed, as every backend is; see
+ * {@link AbstractLLMBackend}.</p>
  */
-public class OpenAIBackend extends AbstractLLMBackend {
-    private static CadetLogger logger;
-    private static DebugLogger debugLogger;
-    private static ObservabilityLogger observabilityLogger;
+public final class OpenAIBackend extends AbstractLLMBackend {
+
     /** Connector id this backend serves; used in failure messages. */
     private static final String PROVIDER_ID = "openai";
-    private final  String      apiKey;
-    private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    public OpenAIBackend(String modelName, String apiEndpoint, String apiKey) {
-        super(modelName, apiEndpoint);
+    /** What every log line and error from this backend is prefixed with. */
+    private static final String COMPONENT = "OpenAIBackend";
+
+    private final String              apiKey;
+    private final boolean             available;
+    private final CadetLogger         logger;
+    private final DebugLogger         debugLogger;
+    private final ObservabilityLogger observabilityLogger;
+
+    /**
+     * @param modelName   the model every request names
+     * @param apiEndpoint the API's base URL, without {@code /v1}
+     * @param apiKey      the bearer credential
+     * @param link        the client every request is sent on, and the clock the backend reads
+     */
+    public OpenAIBackend(String modelName, String apiEndpoint, String apiKey, BackendLink link) {
+        super(modelName, apiEndpoint, PROVIDER_ID, link);
         this.apiKey = apiKey;
-        setProviderId(PROVIDER_ID);
-
-        // Initialize loggers lazily to avoid issues during testing
-        if (logger == null) {
-            logger = CadetLogger.getLogger(OpenAIBackend.class);
-        }
-        if (debugLogger == null) {
-            debugLogger = DebugLogger.getInstance();
-        }
-        if (observabilityLogger == null) {
-            observabilityLogger = ObservabilityLogger.forComponent("OpenAIBackend");
-        }
-        if (apiEndpoint != null && !apiEndpoint.isEmpty() && apiKey != null && !apiKey.isEmpty()) {
-            available = true;
+        this.logger              = CadetLogger.getLogger(OpenAIBackend.class);
+        this.debugLogger         = DebugLogger.getInstance();
+        this.observabilityLogger = ObservabilityLogger.forComponent(COMPONENT);
+        this.available = apiEndpoint != null && !apiEndpoint.isEmpty() && apiKey != null && !apiKey.isEmpty();
+        if (available) {
             OutputFormatter.printInfo("Connected to OpenAI at " + apiEndpoint);
         }
+    }
+
+    @Override
+    public boolean isAvailable() {
+        return available;
     }
 
     /**
@@ -66,176 +82,168 @@ public class OpenAIBackend extends AbstractLLMBackend {
         return ImageMediaTypes.PNG_JPEG_GIF_WEBP;
     }
 
+    /**
+     * Asks for a completion, recording the exchange in the session, debug and observability logs.
+     *
+     * @throws LLMException when the provider does not yield a completion
+     */
     @Override
-    public String complete(PromptData promptData, Map<String, Object> parameters) throws Exception {
-        float temperature = parameters.containsKey("temperature")
-                            ? ((Number) parameters.get("temperature")).floatValue()
-                            : 0.7f;
-        int maxTokens = parameters.containsKey("maxTokens")
-                        ? (int) parameters.get("maxTokens")
-                        : OutputBudget.UNLIMITED;
-        int timeout = parameters.containsKey("completionTimeout")
-                      ? (int) parameters.get("completionTimeout")
-                      : 30;
+    public String complete(PromptData promptData, Map<String, Object> parameters) {
+        CompletionParameters settings = CompletionParameters.read(parameters, 0.7f, 30);
+        String endpoint = getApiEndpoint() + "/v1/chat/completions";
 
-        String json = MAPPER.writeValueAsString(buildBody(promptData, temperature, maxTokens));
-        // What the log records. Identical to the body above unless the request carries an image, in
-        // which case the bytes are left out: the whole payload is redacted, measured and written to
-        // a file that outlives the session, and several megabytes of base64 there is a cost with no
-        // reader. See ChatCompletionMessages.
-        String logged = promptData.hasImages()
-                        ? MAPPER.writeValueAsString(
-                                elidedBody(promptData, temperature, maxTokens))
-                        : json;
+        String json   = ProviderJson.request(buildBody(promptData, settings.temperature(), settings.maxTokens()));
+        String logged = loggedBody(promptData, settings, json);
 
-        // Log the request
         long startTime = System.currentTimeMillis();
-        if (logger != null) {
-            logger.info("Sending request to OpenAI API endpoint: " + apiEndpoint + "/v1/chat/completions");
-            logger.debug("Request model: " +
-                         modelName +
-                         ", temperature: " +
-                         temperature +
-                         ", maxTokens: " +
-                         maxTokens);
-        }
-        
-        // Enhanced observability logging
-        String endpoint = apiEndpoint + "/v1/chat/completions";
-        Map<String, Object> requestParams = new HashMap<>();
-        requestParams.put("model", modelName);
-        requestParams.put("temperature", temperature);
-        requestParams.put("maxTokens", maxTokens);
-        requestParams.put("timeout", timeout);
-        
-        // What the log records is what the request carries. It used to record a chat-template
-        // rendering of the whole conversation, which this wire has never sent; see
-        // ChatCompletionMessages.
-        String requestPrompt = promptData.getUserPrompt();
-        if (observabilityLogger != null) {
-            observabilityLogger.aiRequestStart(modelName, requestPrompt, requestParams);
-        }
-        
-        // Full debug trace logging
-        if (debugLogger != null && debugLogger.isDebugEnabled()) {
-            debugLogger.logAIRequestTrace(requestPrompt, modelName, temperature, logged);
-        }
+        recordRequest(promptData, settings, logged);
 
-        HttpRequest request = HttpRequests.to(URI.create(apiEndpoint +
-                                                         "/v1/chat/completions")) // Use chat completions endpoint
-                                         .timeout(Duration.ofSeconds(timeout))
-                                         .header("Content-Type", "application/json")
-                                         .header("Authorization", "Bearer " + apiKey)
-                                         .POST(HttpRequest.BodyPublishers.ofString(json))
-                                         .build();
-
+        HttpRequest request = post(endpoint, json, settings.timeoutSeconds());
         // Log LLM request with full payload
-        com.eonmux.cadetcoder.logging.SessionLogger.getInstance().logLLMRequest(
-            "OpenAIBackend", modelName, apiEndpoint + "/v1/chat/completions", logged, parameters);
+        SessionLogger.getInstance().logLLMRequest(
+                COMPONENT, new LoggedModelRequest(getModelName(), endpoint, logged, parameters));
 
         HttpResponse<String> response = sendWithRetry(request);
-
         long duration = System.currentTimeMillis() - startTime;
-        
-        // Log LLM response with full response body
-        Map<String, String> responseHeaders = new HashMap<>();
-        if (response.headers() != null) {
-            response.headers().map().forEach((key, values) -> 
-                responseHeaders.put(key, String.join(", ", values)));
-        }
-        com.eonmux.cadetcoder.logging.SessionLogger.getInstance().logLLMResponse(
-            "OpenAIBackend", modelName, response.body(), duration, response.statusCode(), responseHeaders);
-        
-        if (logger != null) {
-            logger.info("Received response from OpenAI API (status: " +
-                        response.statusCode() +
-                        ") in " +
-                        duration +
-                        "ms");
-        }
-        
-        // Log protocol operation
-        boolean responseSuccess = response.statusCode() == 200;
-        if (observabilityLogger != null) {
-            observabilityLogger.protocolOperation("HTTPS", endpoint, "POST", responseSuccess, duration);
-        }
-        
-        // Full debug trace logging
-        if (debugLogger != null && debugLogger.isDebugEnabled()) {
-            debugLogger.logHTTPResponse(response.statusCode(), response.body(), null);
-        }
+        recordResponse(response, endpoint, duration);
+        rejectUnlessAnswered(response, endpoint);
+        return answerIn(response, endpoint, duration);
+    }
 
-        if (response.statusCode() == 200) {
-            @SuppressWarnings ("unchecked")
-            Map<String, Object> result = MAPPER.readValue(response.body(), Map.class);
-            // The provider's own token counts, so what a session cost is reported rather
-            // than estimated. Absent for providers that report none; see TokenUsage.
-            ReportedUsage.report(TokenUsage.from(result).orElse(null));
-            if (ChatCompletionContent.hasChoices(result)) {
-                // Read by shape rather than by key, and in one place: "content" is PRESENT and null
-                // on every response whose finish_reason is tool_calls, on a content-filter refusal,
-                // and on a reasoning model that answered under reasoning_content instead -- and the
-                // shipped default model is a reasoning model. Providers that return content as an
-                // array of blocks are not a String either. See ChatCompletionContent.
-                java.util.Optional<String> text = ChatCompletionContent.firstChoiceText(result);
-                if (text.isPresent()) {
-                    String content = text.get();
-                    // A reasoning model's thought, reported in a field beside the answer, is part
-                    // of what this provider said. Filed for the view while the reply is unchanged.
-                    ChatCompletionContent.firstChoiceReasoning(result)
-                            .filter(reasoning -> !reasoning.equals(content))
-                            .ifPresent(com.eonmux.cadetcoder.ui.ThinkingView::reported);
-                    if (logger != null) {
-                        logger.debug("Response content length: " + content.length() + " characters");
-                    }
-                    // Log completion through observability logger only (avoids duplication)
-                    if (observabilityLogger != null) {
-                        observabilityLogger.aiRequestComplete(modelName, content, duration);
-                    }
-                    // Full debug trace logging only
-                    if (debugLogger != null && debugLogger.isDebugEnabled()) {
-                        debugLogger.logAIResponseTrace(content, duration, response.body());
-                    }
-                    return content;
-                }
-                String detail   = ChatCompletionContent.absenceDetail(result);
-                String errorMsg = "OpenAIBackend: " + detail;
-                OutputFormatter.printError(errorMsg);
-                if (logger != null) {
-                    logger.error(errorMsg);
-                }
-                if (debugLogger != null) {
-                    debugLogger.error("OpenAIBackend", errorMsg);
-                }
-                throw new LLMProtocolException(PROVIDER_ID, modelName, endpoint, detail);
-            }
-            String errorMsg = "OpenAIBackend: No completion choices returned.";
-            OutputFormatter.printError(errorMsg);
-            if (logger != null) {
-                logger.error(errorMsg);
-            }
-            if (debugLogger != null) {
-                debugLogger.error("OpenAIBackend", errorMsg);
-            }
-            throw new LLMProtocolException(PROVIDER_ID, modelName, endpoint,
-                                           "no completion choices returned");
-        } else {
-            // A failed provider call is not a completion: raise it on the typed failure channel so
-            // callers cannot mistake it for the model's answer. The full body still reaches the log;
-            // only a short, redacted excerpt reaches the user.
-            LLMException failure = LLMErrorMapper.fromResponse(PROVIDER_ID, modelName, endpoint, response);
-            String errorMsg = "OpenAIBackend: " + failure.getMessage();
-            OutputFormatter.printError(errorMsg);
-            if (logger != null) {
-                logger.error(errorMsg);
-            }
-            if (debugLogger != null) {
-                debugLogger.error("OpenAIBackend", errorMsg);
-            }
+    /** One authenticated JSON POST. */
+    private HttpRequest post(String endpoint, String json, int timeoutSeconds) {
+        return HttpRequests.to(URI.create(endpoint))
+                           .timeout(Duration.ofSeconds(timeoutSeconds))
+                           .header("Content-Type", "application/json")
+                           .header("Authorization", "Bearer " + apiKey)
+                           .POST(HttpRequest.BodyPublishers.ofString(json))
+                           .build();
+    }
+
+    /**
+     * A failed provider call is not a completion: raised on the typed failure channel so callers
+     * cannot mistake it for the model's answer. The full body still reaches the log; only a short,
+     * redacted excerpt reaches the user.
+     */
+    private void rejectUnlessAnswered(HttpResponse<String> response, String endpoint) {
+        if (response.statusCode() != 200) {
+            LLMException failure = LLMErrorMapper.fromResponse(
+                    ProviderExchange.to(PROVIDER_ID, getModelName(), endpoint), response,
+                    clock().instant());
+            announceError(COMPONENT + ": " + failure.getMessage());
             throw failure;
         }
     }
 
+    /**
+     * What the log records. Identical to the body sent unless the request carries an image, in
+     * which case the bytes are left out: the whole payload is redacted, measured and written to a
+     * file that outlives the session, and several megabytes of base64 there is a cost with no
+     * reader. See ChatCompletionMessages.
+     */
+    private String loggedBody(PromptData promptData, CompletionParameters settings, String sent) {
+        return promptData.hasImages()
+               ? ProviderJson.request(elidedBody(promptData, settings.temperature(), settings.maxTokens()))
+               : sent;
+    }
+
+    /** Records the request about to be sent: what it asks and how. */
+    private void recordRequest(PromptData promptData, CompletionParameters settings, String logged) {
+        logger.info("Sending request to OpenAI API endpoint: " + getApiEndpoint() + "/v1/chat/completions");
+        logger.debug("Request model: " + getModelName() + ", temperature: " + settings.temperature()
+                     + ", maxTokens: " + settings.maxTokens());
+
+        Map<String, Object> requestParams = new HashMap<>();
+        requestParams.put("model", getModelName());
+        requestParams.put("temperature", settings.temperature());
+        requestParams.put("maxTokens", settings.maxTokens());
+        requestParams.put("timeout", settings.timeoutSeconds());
+
+        // What the log records is what the request carries, not a chat-template rendering of the
+        // whole conversation, which this wire never sends; see ChatCompletionMessages.
+        String requestPrompt = promptData.getUserPrompt();
+        observabilityLogger.aiRequestStart(getModelName(), requestPrompt, requestParams);
+        if (debugLogger.isDebugEnabled()) {
+            debugLogger.logAIRequestTrace(requestPrompt, getModelName(), settings.temperature(), logged);
+        }
+    }
+
+    /** Records the response, whatever its status. */
+    private void recordResponse(HttpResponse<String> response, String endpoint, long duration) {
+        Map<String, String> responseHeaders = new HashMap<>();
+        if (response.headers() != null) {
+            response.headers().map().forEach((key, values) ->
+                    responseHeaders.put(key, String.join(", ", values)));
+        }
+        SessionLogger.getInstance().logLLMResponse(
+                COMPONENT, new LoggedModelResponse(getModelName(), response.body(), duration,
+                                                   response.statusCode(), responseHeaders));
+
+        logger.info("Received response from OpenAI API (status: " + response.statusCode() + ") in "
+                    + duration + "ms");
+        observabilityLogger.protocolOperation(new ProtocolCall("HTTPS", endpoint, "POST"),
+                                              OperationOutcome.forHttpStatus(response.statusCode()),
+                                              duration);
+        if (debugLogger.isDebugEnabled()) {
+            debugLogger.logHTTPResponse(response.statusCode(), response.body(), null);
+        }
+    }
+
+    /** The completion a 200 carries, or the protocol failure that says why it carries none. */
+    private String answerIn(HttpResponse<String> response, String endpoint, long duration) {
+        Map<String, Object> result = ProviderJson.reply(
+                response.body(), ProviderExchange.to(PROVIDER_ID, getModelName(), endpoint), OpenAIBackend.class);
+        // The provider's own token counts, so what a session cost is reported rather
+        // than estimated. Absent for providers that report none; see TokenUsage.
+        ReportedUsage.report(TokenUsage.from(result).orElse(null));
+        String content = textIn(result, endpoint);
+        // A reasoning model's thought, reported in a field beside the answer, is part of what this
+        // provider said. Filed for the view while the reply is unchanged.
+        ChatCompletionContent.firstChoiceReasoning(result)
+                .filter(reasoning -> !reasoning.equals(content))
+                .ifPresent(ThinkingView::reported);
+        recordAnswer(content, duration, response.body());
+        return content;
+    }
+
+    /**
+     * The reply text, read by shape rather than by key, and in one place: "content" is PRESENT and
+     * null on every response whose finish_reason is tool_calls, on a content-filter refusal, and on
+     * a reasoning model that answered under reasoning_content instead -- and the shipped default
+     * model is a reasoning model. Providers that return content as an array of blocks are not a
+     * String either. See ChatCompletionContent.
+     */
+    private String textIn(Map<String, Object> result, String endpoint) {
+        if (!ChatCompletionContent.hasChoices(result)) {
+            announceError(COMPONENT + ": No completion choices returned.");
+            throw new LLMProtocolException(PROVIDER_ID, getModelName(), endpoint,
+                                           "no completion choices returned");
+        }
+        Optional<String> text = ChatCompletionContent.firstChoiceText(result);
+        if (text.isEmpty()) {
+            String detail = ChatCompletionContent.absenceDetail(result);
+            announceError(COMPONENT + ": " + detail);
+            throw new LLMProtocolException(PROVIDER_ID, getModelName(), endpoint, detail);
+        }
+        return text.get();
+    }
+
+    /** Records the answer handed back. */
+    private void recordAnswer(String content, long duration, String responseBody) {
+        logger.debug("Response content length: " + content.length() + " characters");
+        // Log completion through observability logger only (avoids duplication)
+        observabilityLogger.aiRequestComplete(getModelName(), content, duration);
+        if (debugLogger.isDebugEnabled()) {
+            debugLogger.logAIResponseTrace(content, duration, responseBody);
+        }
+    }
+
+    /** Puts a failure in front of the user and into both logs. */
+    private void announceError(String errorMsg) {
+        OutputFormatter.printError(errorMsg);
+        logger.error(errorMsg);
+        debugLogger.error(COMPONENT, errorMsg);
+    }
 
     /**
      * Builds the request body.
@@ -252,18 +260,20 @@ public class OpenAIBackend extends AbstractLLMBackend {
      * @return the request body, ready to serialize
      */
     Map<String, Object> buildBody(PromptData promptData, float temperature, int maxTokens) {
-        return body(temperature, maxTokens, ChatCompletionMessages.of(promptData, false));
+        return body(temperature, maxTokens,
+                    ChatCompletionMessages.of(promptData, InlineCacheMarker.NONE, SystemPromptOpening.NONE));
     }
 
     /** The same body, with each image's bytes replaced by a note, for the log. */
     private Map<String, Object> elidedBody(PromptData promptData, float temperature, int maxTokens) {
-        return body(temperature, maxTokens, ChatCompletionMessages.elided(promptData, false));
+        return body(temperature, maxTokens,
+                    ChatCompletionMessages.elided(promptData, InlineCacheMarker.NONE, SystemPromptOpening.NONE));
     }
 
     private Map<String, Object> body(float temperature, int maxTokens,
                                      List<Map<String, Object>> messages) {
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("model", modelName);
+        body.put("model", getModelName());
         body.put("temperature", temperature);
         // Omitted when no ceiling was asked for; the field is optional here. See OutputBudget.
         if (OutputBudget.isLimited(maxTokens)) {

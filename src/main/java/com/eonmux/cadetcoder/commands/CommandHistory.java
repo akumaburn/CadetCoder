@@ -18,12 +18,12 @@ import java.util.List;
  *
  * <h2>Why a line is written when it is typed</h2>
  *
- * <p>The list used to be held in memory alone and written over the file in one go, at the end, as a
- * step of a clean exit. A session that did not end cleanly -- a crash, a {@code kill}, a closed
- * terminal window -- therefore left no trace of itself at all, and that is exactly the session whose
- * last few commands someone wants to look up. Two shells open at once were worse than that: both
- * read the file at the start and both wrote it back at the end, so whichever quit second replaced
- * everything the first had done with its own list, without a word.</p>
+ * <p>A list held in memory alone and written over the file in one go, as a step of a clean exit,
+ * keeps nothing of a session that does not end cleanly -- a crash, a {@code kill}, a closed terminal
+ * window -- and that is exactly the session whose last few commands someone wants to look up. Two
+ * shells open at once fare worse: both read the file at the start and both write it back at the
+ * end, so whichever quits second replaces everything the first did with its own list, without a
+ * word.</p>
  *
  * <p>Appending as the line is typed answers all of it. Nothing has to end tidily for a line to be
  * kept, a second shell adds to the file instead of replacing it, and a write that is interrupted
@@ -31,9 +31,9 @@ import java.util.List;
  *
  * <h2>Why it is bounded</h2>
  *
- * <p>Nothing ever removed anything. The file grew for as long as the tool was used and was read in
- * full at every start, so the cost of opening a shell was proportional to how long its owner had
- * been using one. Only the most recent lines are of any use -- the shell offers the last twenty and
+ * <p>An unbounded file grows for as long as the tool is used and is read in full at every start, so
+ * the cost of opening a shell becomes proportional to how long its owner has been using one. Only
+ * the most recent lines are of any use -- the shell offers the last twenty and
  * walks back through them one at a time -- so the file is held to {@link #KEPT_LINES}, oldest
  * first out.</p>
  */

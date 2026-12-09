@@ -13,18 +13,21 @@ package com.eonmux.cadetcoder.ui;
 public final class Glyphs {
 
     /** Rich Unicode glyph set (braille spinner, box-drawing rules, round bullets). */
-    public static final Glyphs UNICODE = new Glyphs(true);
+    public static final Glyphs UNICODE = new Glyphs(Repertoire.UNICODE);
 
     /** Plain 7-bit ASCII glyph set for maximum terminal compatibility. */
-    public static final Glyphs ASCII = new Glyphs(false);
+    public static final Glyphs ASCII = new Glyphs(Repertoire.ASCII);
 
     private static final String[] SPINNER_UNICODE = {"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"};
     private static final String[] SPINNER_ASCII    = {"|", "/", "-", "\\"};
 
+    /** The characters a glyph set may draw with. */
+    private enum Repertoire { UNICODE, ASCII }
+
     private final boolean unicode;
 
-    private Glyphs(boolean unicode) {
-        this.unicode = unicode;
+    private Glyphs(Repertoire repertoire) {
+        this.unicode = repertoire == Repertoire.UNICODE;
     }
 
     /**

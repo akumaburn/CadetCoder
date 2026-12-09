@@ -58,28 +58,15 @@ public final class Fit {
         if (examples == null) {
             throw new IllegalArgumentException("there are no examples to fit a predicate to");
         }
-        int positives = 0;
-        for (Example example : examples) {
-            if (example.label()) {
-                positives++;
-            }
-        }
-        int          negatives = examples.size() - positives;
-        List<String> warnings  = new ArrayList<>();
+        int positives = positives(examples);
+        int negatives = examples.size() - positives;
         if (positives == 0) {
-            warnings.add("no positive examples: there is nothing to fit");
-            return new FitResult(0, negatives, List.of(), warnings);
+            return new FitResult(0, negatives, List.of(),
+                                 List.of("no positive examples: there is nothing to fit"));
         }
-        if (negatives == 0) {
-            warnings.add("no negative examples: every predicate that holds on the positives fits");
-        }
-        if (positives <= limits.maxAtoms() + MARGIN) {
-            warnings.add("only " + positives + " positive example" + (positives == 1 ? "" : "s")
-                         + " against conjunctions of up to " + limits.maxAtoms()
-                         + " atoms: a perfect separator is likely coincidental");
-        }
-        Atoms.Harvest      harvest = Atoms.from(examples, limits);
-        Conjunctions.Found found   = Conjunctions.search(harvest.atoms(), examples, limits);
+        List<String>       warnings = sampleWarnings(positives, negatives, limits);
+        Atoms.Harvest      harvest  = Atoms.from(examples, limits);
+        Conjunctions.Found found    = Conjunctions.search(harvest.atoms(), examples, limits);
         warnings.addAll(harvest.notes());
         if (found.gaveUp()) {
             warnings.add("the search stopped after " + limits.maxCombinations()
@@ -91,6 +78,30 @@ public final class Fit {
                                                            found.candidates().size()));
         warnings.addAll(underdetermination(ranked));
         return new FitResult(positives, negatives, ranked, warnings);
+    }
+
+    private static int positives(List<Example> examples) {
+        int positives = 0;
+        for (Example example : examples) {
+            if (example.label()) {
+                positives++;
+            }
+        }
+        return positives;
+    }
+
+    /** What the balance of the examples says about how far to trust any fit to them. */
+    private static List<String> sampleWarnings(int positives, int negatives, FitLimits limits) {
+        List<String> warnings = new ArrayList<>();
+        if (negatives == 0) {
+            warnings.add("no negative examples: every predicate that holds on the positives fits");
+        }
+        if (positives <= limits.maxAtoms() + MARGIN) {
+            warnings.add("only " + positives + " positive example" + (positives == 1 ? "" : "s")
+                         + " against conjunctions of up to " + limits.maxAtoms()
+                         + " atoms: a perfect separator is likely coincidental");
+        }
+        return warnings;
     }
 
     /**
@@ -105,16 +116,7 @@ public final class Fit {
      */
     public static List<Example> examples(List<?> states, List<Boolean> labels,
                                          Function<Object, Map<String, Object>> features) {
-        if (states == null || labels == null || features == null) {
-            throw new IllegalArgumentException("states, labels and a features function are all "
-                                               + "needed to build examples");
-        }
-        if (states.size() != labels.size()) {
-            throw new IllegalArgumentException("there are " + states.size() + " states but "
-                                               + labels.size() + " label"
-                                               + (labels.size() == 1 ? "" : "s")
-                                               + "; every state has to be on one side or the other");
-        }
+        requireLinedUp(states, labels, features);
         List<Example> examples = new ArrayList<>();
         for (int i = 0; i < states.size(); i++) {
             Map<String, Object> described = features.apply(states.get(i));
@@ -125,6 +127,20 @@ public final class Fit {
             examples.add(new Example(described, Boolean.TRUE.equals(labels.get(i))));
         }
         return List.copyOf(examples);
+    }
+
+    private static void requireLinedUp(List<?> states, List<Boolean> labels,
+                                       Function<Object, Map<String, Object>> features) {
+        if (states == null || labels == null || features == null) {
+            throw new IllegalArgumentException("states, labels and a features function are all "
+                                               + "needed to build examples");
+        }
+        if (states.size() != labels.size()) {
+            throw new IllegalArgumentException("there are " + states.size() + " states but "
+                                               + labels.size() + " label"
+                                               + (labels.size() == 1 ? "" : "s")
+                                               + "; every state has to be on one side or the other");
+        }
     }
 
     private static List<String> underdetermination(List<Candidate> candidates) {

@@ -1,5 +1,12 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.ai.RecentRequests;
+import com.eonmux.cadetcoder.ai.StandInAnswer;
+import com.eonmux.cadetcoder.ai.parsing.AIAction;
+import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.security.PermissionModes;
+import com.eonmux.cadetcoder.test.StubbedProvider;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.ui.OutputCapture;
 import com.eonmux.cadetcoder.ui.OutputRouter;
 import org.junit.jupiter.api.DisplayName;
@@ -22,7 +29,7 @@ class AskingWithNobodyToAskTest {
 
     /** What is answered when the question cannot reach anyone. */
     private static String defaultAnswer(String prompt, String output) {
-        return new UserAsk(false).getDefaultUserInput(prompt, output);
+        return UserAsk.ofNobody(standIn()).getDefaultUserInput(prompt, output);
     }
 
     @Test
@@ -101,15 +108,19 @@ class AskingWithNobodyToAskTest {
     @Test
     @DisplayName("An argument-less search is rejected instead of prompting for the query")
     void anEmptySearchIsRejectedBeforeItCanAsk() {
-        ChatCommand chat = new ChatCommand();
-        ActionRun   run  = new ActionRun(chat, new ActionPaths(chat));
+        TestServices services = TestServices.create();
+        ChatCommand  chat     = new ChatCommand(services.registry(), services.conversation(),
+                                                services.actionRules());
+        ActionPaths  paths    = new ActionPaths(chat, services.services().treeWalk(),
+                                                services.services().foundFiles());
+        ActionRun    run      = new ActionRun(chat, paths, services.services().safeguards());
 
         assertThat(run.argumentsAreUsable(
-                new ChatCommand.AIAction("search", new String[0], "look for something")))
+                new AIAction("search", new String[0], "look for something")))
                 .as("a search with no query would ask the user what to search for")
                 .isFalse();
         assertThat(run.argumentsAreUsable(
-                new ChatCommand.AIAction("search", new String[] {"how tokens are estimated"}, "look")))
+                new AIAction("search", new String[] {"how tokens are estimated"}, "look")))
                 .as("a search WITH a query must still be allowed through")
                 .isTrue();
     }
@@ -124,5 +135,16 @@ class AskingWithNobodyToAskTest {
 
         assertThat(transcript).isEmpty();
         assertThat(OutputCapture.isCapturing()).isFalse();
+    }
+
+    /**
+     * Answers for the person as the shipped permission mode allows, which leaves every question
+     * here to the person: a model asked in their place would fail.
+     */
+    private static StandInAnswer standIn() {
+        return new StandInAnswer(new PermissionModes(new Configuration().getSecurity()),
+                                 RecentRequests.NONE,
+                                 TestServices.answeredBy(StubbedProvider.failing(
+                                         "the person answers, not the model")).completions());
     }
 }

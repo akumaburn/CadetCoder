@@ -1,29 +1,32 @@
 package com.eonmux.cadetcoder.ai.catalog;
 
-import com.eonmux.cadetcoder.ai.providers.AuthHeaders;
 import com.eonmux.cadetcoder.ai.providers.ConnectorProtocol;
 import com.eonmux.cadetcoder.ai.providers.ProviderConnector;
 import com.eonmux.cadetcoder.build.BuildInfo;
 import com.eonmux.cadetcoder.logging.CadetLogger;
+import com.eonmux.cadetcoder.net.AuthHeaders;
 import com.eonmux.cadetcoder.net.BoundedHttp;
 import com.eonmux.cadetcoder.net.HttpRequests;
-import com.eonmux.cadetcoder.session.SessionManager;
+import com.eonmux.cadetcoder.util.Ticker;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import java.io.IOException;
 import java.net.URI;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
@@ -35,10 +38,10 @@ import java.util.regex.Pattern;
  * <p>Every model the tool offers comes from the models.dev catalog, and models.dev does not list
  * every provider a user can connect to. A gateway too new to appear there, a company's internal
  * endpoint, an Ollama or LM Studio server on the machine -- for all of these the catalog answers
- * "no models", and both places that ask it degraded to the same thing: a bare prompt inviting the
+ * "no models", and both places that ask it degrade to the same thing: a bare prompt inviting the
  * user to type a model id from memory. Command Code, which carries sixty-nine models behind one
- * key, is the case that made it plain: the tool could reach every one of them and could name none
- * of them.</p>
+ * key, is the plain case: from the catalog alone the tool can reach every one of them and name
+ * none of them.</p>
  *
  * <p>An OpenAI-compatible endpoint already publishes the answer at {@code GET {base}/models}, so it
  * is asked directly. This is a fallback and not a replacement: models.dev carries pricing, context
@@ -50,15 +53,18 @@ import java.util.regex.Pattern;
  * <p>The caller is always in the middle of something the user asked for -- choosing a model, or
  * printing a table -- and a provider that cannot be reached is not a reason to abandon it. An empty
  * list means "could not say", which is precisely the state the caller already handles, because it
- * is the state it was in before this class existed.</p>
+ * is the catalog's own answer for a provider it does not list.</p>
  *
  * <h2>Why the answer is remembered</h2>
  *
  * <p>Four places want the same list within one run of {@code models}: the count beside a connector,
  * the table of one connector's models, a search across providers, and the interactive picker. Asked
- * afresh each time, a single command spent four round trips on one unchanging answer, and the user
- * waited for each. A model list does not change while a process runs, so the first answer is the
- * answer.</p>
+ * afresh each time, a single command spends four round trips on one unchanging answer, and the user
+ * waits for each. A model list does not change while a process runs, so the first answer is the
+ * answer. The program builds one listing for a run, so every command of the run shares what it
+ * remembers.</p>
+ *
+ * <p>Thread-safe: the answers are remembered in a concurrent map.</p>
  */
 public final class ProviderModelListing {
 
@@ -83,7 +89,7 @@ public final class ProviderModelListing {
      * wait for an endpoint that is down. Short enough that a long-lived shell asks again after a
      * server starts.</p>
      */
-    private static final long FAILURE_REMEMBERED_NANOS = Duration.ofMinutes(1).toNanos();
+    private static final Duration FAILURE_REMEMBERED = Duration.ofMinutes(1);
 
     /**
      * What each endpoint answered for each key.
@@ -93,30 +99,48 @@ public final class ProviderModelListing {
      * by the key as well, because the list is what that key may call, and another key can belong
      * to another plan or account. The key is held as a digest.</p>
      */
-    private static final Map<String, Answer> ANSWERED = new ConcurrentHashMap<>();
+    private final Map<String, Answer> answered = new ConcurrentHashMap<>();
 
-    /** One answer: the models, and when a failed answer stops counting. */
-    private record Answer(List<ModelsDevModel> models, long expiresAtNanos) {
+    /** What says when a remembered failure stops counting. */
+    private final Ticker ticker;
+
+    /**
+     * One answer: the models, or a failure and when it was given.
+     *
+     * @param models        what the endpoint listed; empty for a failure
+     * @param failedAtNanos the ticker's reading when a failure was given; not read for a list
+     */
+    private record Answer(List<ModelsDevModel> models, long failedAtNanos) {
 
         static Answer listed(List<ModelsDevModel> models) {
-            return new Answer(List.copyOf(models), Long.MAX_VALUE);
+            return new Answer(List.copyOf(models), 0L);
         }
 
-        static Answer failed() {
-            return new Answer(List.of(), System.nanoTime() + FAILURE_REMEMBERED_NANOS);
+        static Answer failed(long nowNanos) {
+            return new Answer(List.of(), nowNanos);
         }
 
-        boolean current() {
-            return expiresAtNanos == Long.MAX_VALUE || System.nanoTime() - expiresAtNanos < 0;
+        /** Whether it still counts: a list always does, a failure for {@link #FAILURE_REMEMBERED}. */
+        boolean current(long nowNanos) {
+            return !models.isEmpty() || nowNanos - failedAtNanos < FAILURE_REMEMBERED.toNanos();
         }
     }
 
-    private ProviderModelListing() {
+    /** Whether a failure remembered from the last minute is answer enough. */
+    private enum RememberedFailure {
+        /** Reused, so a view of every connector does not wait again for each one that is down. */
+        REUSED,
+        /** Asked again, because the user named the connector to find out whether it is fixed. */
+        ASKED_AGAIN
     }
 
-    /** Forgets what every endpoint answered. Intended for tests. */
-    public static void resetForTesting() {
-        ANSWERED.clear();
+    /**
+     * A listing that remembers nothing yet.
+     *
+     * @param ticker what says when a remembered failure stops counting
+     */
+    public ProviderModelListing(Ticker ticker) {
+        this.ticker = Objects.requireNonNull(ticker, "ticker");
     }
 
     /**
@@ -148,9 +172,9 @@ public final class ProviderModelListing {
      *                  user has overridden
      * @return the models it named, in the order it named them; empty when it could not be asked
      */
-    public static List<ModelsDevModel> fetch(ProviderConnector connector, String apiKey,
-                                             Map<String, String> options) {
-        return fetch(connector, apiKey, options, false);
+    public List<ModelsDevModel> fetch(ProviderConnector connector, String apiKey,
+                                      Map<String, String> options) {
+        return fetch(connector, apiKey, options, RememberedFailure.ASKED_AGAIN);
     }
 
     /**
@@ -164,29 +188,29 @@ public final class ProviderModelListing {
      * @param options   per-provider options; only {@code baseURL} is read
      * @return the models it named; empty when it could not be asked
      */
-    public static List<ModelsDevModel> fetchForEveryConnector(ProviderConnector connector,
-                                                              String apiKey,
-                                                              Map<String, String> options) {
-        return fetch(connector, apiKey, options, true);
+    public List<ModelsDevModel> fetchForEveryConnector(ProviderConnector connector, String apiKey,
+                                                       Map<String, String> options) {
+        return fetch(connector, apiKey, options, RememberedFailure.REUSED);
     }
 
-    private static List<ModelsDevModel> fetch(ProviderConnector connector, String apiKey,
-                                              Map<String, String> options,
-                                              boolean reuseFailure) {
+    private List<ModelsDevModel> fetch(ProviderConnector connector, String apiKey,
+                                       Map<String, String> options,
+                                       RememberedFailure rememberedFailure) {
         if (!supports(connector)) {
             return List.of();
         }
         String url = baseUrl(connector, options) + "/models";
         String asked = url + "\n" + digest(apiKey);
-        Answer remembered = ANSWERED.get(asked);
-        if (remembered != null && remembered.current()
-            && (reuseFailure || !remembered.models().isEmpty())) {
+        Answer remembered = answered.get(asked);
+        if (remembered != null && remembered.current(ticker.nanos())
+            && (rememberedFailure == RememberedFailure.REUSED || !remembered.models().isEmpty())) {
             return remembered.models();
         }
         List<ModelsDevModel> listed = ask(connector, apiKey, url);
         // An interrupted request says nothing about the endpoint, so it is not remembered.
         if (!Thread.currentThread().isInterrupted()) {
-            ANSWERED.put(asked, listed.isEmpty() ? Answer.failed() : Answer.listed(listed));
+            answered.put(asked, listed.isEmpty() ? Answer.failed(ticker.nanos())
+                                                 : Answer.listed(listed));
         }
         return listed;
     }
@@ -199,24 +223,8 @@ public final class ProviderModelListing {
     private static List<ModelsDevModel> ask(ProviderConnector connector, String apiKey,
                                             String url) {
         try {
-            HttpRequest.Builder builder = HttpRequests.to(URI.create(url))
-                                                     .timeout(REQUEST_TIMEOUT)
-                                                     .header("Accept", "application/json")
-                                                     .GET();
-            for (Map.Entry<String, String> header : connector.getStaticHeaders().entrySet()) {
-                builder.header(header.getKey(), header.getValue());
-            }
-            // The same identification a completion carries: this tool's name, and -- where the
-            // connector asks for it, as OpenCode's gateways do -- the conversation the listing
-            // serves.
-            builder.header("User-Agent", "CadetCoder/" + BuildInfo.current().version());
-            for (String headerName : connector.getSessionHeaderNames()) {
-                builder.header(headerName, SessionManager.getInstance().getCurrentSessionId());
-            }
-            AuthHeaders.apply(builder, connector.getAuthScheme(), apiKey);
-
-            HttpClient client = HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build();
-            HttpResponse<String> response = BoundedHttp.send(client, builder.build(), DEADLINE_SECONDS);
+            HttpResponse<String> response =
+                    BoundedHttp.send(ClientHolder.CLIENT, request(connector, apiKey, url), DEADLINE_SECONDS);
             if (response.statusCode() != 200) {
                 // The body can quote the key back in an auth failure, so only the code is logged.
                 // Debug rather than warn: every caller already has something to say about an empty
@@ -230,10 +238,29 @@ public final class ProviderModelListing {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return List.of();
-        } catch (Exception e) {
+        } catch (IOException | IllegalArgumentException e) {
             LOG.debug("Model listing for " + connector.getId() + " failed: " + e.getMessage());
             return List.of();
         }
+    }
+
+    /**
+     * The listing request, carrying the same identification a completion carries: the connector's
+     * own headers, this tool's name, and -- where the connector asks for it, as OpenCode's gateways
+     * do -- the conversation the listing serves.
+     *
+     * @throws IllegalArgumentException when the URL or a header is not one a request can carry
+     */
+    private static HttpRequest request(ProviderConnector connector, String apiKey, String url) {
+        HttpRequest.Builder builder = HttpRequests.to(URI.create(url))
+                                                  .timeout(REQUEST_TIMEOUT)
+                                                  .header("Accept", "application/json")
+                                                  .GET();
+        connector.getStaticHeaders().forEach(builder::header);
+        builder.header("User-Agent", "CadetCoder/" + BuildInfo.current().version());
+        connector.sessionHeaders().forEach(builder::header);
+        AuthHeaders.apply(builder, connector.getAuthScheme(), apiKey);
+        return builder.build();
     }
 
     /**
@@ -245,25 +272,26 @@ public final class ProviderModelListing {
      * @return one entry per model named, empty when the body names none
      */
     static List<ModelsDevModel> parse(String body) {
-        List<ModelsDevModel> models = new ArrayList<>();
         if (body == null || body.isBlank()) {
-            return models;
+            return List.of();
         }
         try {
             JsonNode data = MAPPER.readTree(body).path("data");
             if (!data.isArray()) {
-                return models;
+                return List.of();
             }
+            List<ModelsDevModel> models = new ArrayList<>();
             for (JsonNode entry : data) {
                 ModelsDevModel model = toModel(entry);
                 if (model != null) {
                     models.add(model);
                 }
             }
-        } catch (Exception e) {
+            return List.copyOf(models);
+        } catch (JsonProcessingException e) {
             LOG.warn("Could not read a model listing: " + e.getMessage());
+            return List.of();
         }
-        return models;
     }
 
     /**
@@ -320,5 +348,10 @@ public final class ProviderModelListing {
             return null;
         }
         return base.endsWith("/") ? base.substring(0, base.length() - 1) : base;
+    }
+
+    /** Holds the one client every listing shares, created the first time a listing is asked for. */
+    private static final class ClientHolder {
+        private static final HttpClient CLIENT = HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build();
     }
 }

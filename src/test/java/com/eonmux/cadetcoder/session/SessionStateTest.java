@@ -1,7 +1,5 @@
 package com.eonmux.cadetcoder.session;
 
-import com.eonmux.cadetcoder.commands.TodoReadCommand;
-import com.eonmux.cadetcoder.commands.TodoReadCommand.TodoItem;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -59,7 +57,7 @@ public class SessionStateTest {
         }
 
         // project is written when the session is created and read by the directory gate in
-        // SessionManager's load: a session is continued in the directory it was started in.
+        // SessionStore's load: a session is continued in the directory it was started in.
         assertThat(properties).containsExactlyInAnyOrder(
                 "sessionId", "createdAt", "lastModified",
                 "conversationHistory", "todoList", "transcript", "resumePoint", "project");
@@ -84,7 +82,7 @@ public class SessionStateTest {
                 new TodoItem("1", "task1", TodoItem.Status.PENDING, TodoItem.Priority.HIGH);
         TodoItem                       item2 =
                 new TodoItem("2", "task2", TodoItem.Status.COMPLETED, TodoItem.Priority.LOW);
-        List<TodoReadCommand.TodoItem> todos = Arrays.asList(item1, item2);
+        List<TodoItem>                 todos = Arrays.asList(item1, item2);
 
         sessionState.setTodoList(todos);
 
@@ -113,7 +111,8 @@ public class SessionStateTest {
         assertThat(sessionState.getTranscript()).isNotNull().isEmpty();
 
         sessionState.getTranscript()
-                    .add(new TranscriptEntry("COMMAND", 0, "ls src", "OK", List.of("Main.java")));
+                    .add(TranscriptEntry.of(new TranscriptEntry.Region("COMMAND", 0, "ls src", "OK"),
+                                            List.of("Main.java")));
 
         assertThat(sessionState.getTranscript()).hasSize(1);
         assertThat(sessionState.getTranscript().get(0).getTitle()).isEqualTo("ls src");
@@ -151,7 +150,7 @@ public class SessionStateTest {
         assertThat(state.getCreatedAt()).isZero();
         assertThat(state.getLastModified()).isZero();
 
-        long newTimestamp = System.currentTimeMillis();
+        long newTimestamp = 1_700_000_000_000L;
         state.setCreatedAt(newTimestamp);
         state.setLastModified(newTimestamp + 500);
 
@@ -162,7 +161,7 @@ public class SessionStateTest {
     @Test
     public void testCompleteSessionLifecycle() {
         SessionState session   = new SessionState();
-        session.setCreatedAt(System.currentTimeMillis());
+        session.setCreatedAt(1_700_000_000_000L);
         String       sessionId = session.getSessionId();
 
         // Simulate session activity
@@ -171,8 +170,8 @@ public class SessionStateTest {
         session.getTodoList().add(
                 new TodoItem("1", "Fix bug", TodoItem.Status.PENDING, TodoItem.Priority.HIGH));
         session.getTranscript()
-               .add(new TranscriptEntry("COMMAND", 0, "read Main.java", "OK",
-                                        List.of("1  class Main {}")));
+               .add(TranscriptEntry.of(new TranscriptEntry.Region("COMMAND", 0, "read Main.java", "OK"),
+                                       List.of("1  class Main {}")));
 
         session.setLastModified(session.getCreatedAt() + 1);
 

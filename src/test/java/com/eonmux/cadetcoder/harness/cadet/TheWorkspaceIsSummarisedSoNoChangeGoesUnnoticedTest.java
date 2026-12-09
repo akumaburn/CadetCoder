@@ -6,6 +6,8 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.util.ProjectTreeWalk;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -31,6 +33,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 class TheWorkspaceIsSummarisedSoNoChangeGoesUnnoticedTest {
 
+    /** What a walk of the project skips, as a run of the program skips it by default. */
+    private static final ProjectTreeWalk TREE_WALK =
+            new ProjectTreeWalk(new Configuration().getIndexing());
+
     /** More files than the listing shows, so the overflow is exercised rather than described. */
     private static final int MORE_THAN_FITS = WorkspaceTree.PATHS_SHOWN + 12;
 
@@ -41,7 +47,7 @@ class TheWorkspaceIsSummarisedSoNoChangeGoesUnnoticedTest {
         write(root.resolve("src/main/java/A.java"), "class A {}");
         write(root.resolve("src/main/java/B.java"), "class B {}");
 
-        WorkspaceTree tree = WorkspaceTree.of(root);
+        WorkspaceTree tree = WorkspaceTree.of(root, TREE_WALK);
 
         assertThat(tree.paths())
                 .containsExactly("pom.xml", "src/main/java/A.java", "src/main/java/B.java");
@@ -57,24 +63,24 @@ class TheWorkspaceIsSummarisedSoNoChangeGoesUnnoticedTest {
         write(root.resolve(".git/HEAD"), "ref: refs/heads/master");
         write(root.resolve("node_modules/left-pad/index.js"), "module.exports = 1;");
 
-        assertThat(WorkspaceTree.of(root).paths()).containsExactly("pom.xml");
+        assertThat(WorkspaceTree.of(root, TREE_WALK).paths()).containsExactly("pom.xml");
     }
 
     @Test
     void theDigestChangesWhenAFileDoes(@TempDir Path root) throws IOException {
         write(root.resolve("notes.txt"), "before");
-        String before = WorkspaceTree.of(root).digest();
+        String before = WorkspaceTree.of(root, TREE_WALK).digest();
 
         write(root.resolve("notes.txt"), "after the edit");
 
-        assertThat(WorkspaceTree.of(root).digest()).isNotEqualTo(before);
+        assertThat(WorkspaceTree.of(root, TREE_WALK).digest()).isNotEqualTo(before);
     }
 
     @Test
     void theDigestIsUnchangedWhenNothingIs(@TempDir Path root) throws IOException {
         write(root.resolve("notes.txt"), "steady");
 
-        assertThat(WorkspaceTree.of(root).digest()).isEqualTo(WorkspaceTree.of(root).digest());
+        assertThat(WorkspaceTree.of(root, TREE_WALK).digest()).isEqualTo(WorkspaceTree.of(root, TREE_WALK).digest());
     }
 
     @Test
@@ -83,11 +89,11 @@ class TheWorkspaceIsSummarisedSoNoChangeGoesUnnoticedTest {
         for (int at = 0; at < MORE_THAN_FITS; at++) {
             write(root.resolve(String.format("f%04d.txt", at)), "x");
         }
-        WorkspaceTree before = WorkspaceTree.of(root);
+        WorkspaceTree before = WorkspaceTree.of(root, TREE_WALK);
         assertThat(before.paths()).doesNotContain("zzz-past-the-listing.txt");
 
         write(root.resolve("zzz-past-the-listing.txt"), "y");
-        WorkspaceTree after = WorkspaceTree.of(root);
+        WorkspaceTree after = WorkspaceTree.of(root, TREE_WALK);
 
         assertThat(after.paths()).doesNotContain("zzz-past-the-listing.txt");
         assertThat(after.digest()).isNotEqualTo(before.digest());
@@ -99,7 +105,7 @@ class TheWorkspaceIsSummarisedSoNoChangeGoesUnnoticedTest {
             write(root.resolve(String.format("f%04d.txt", at)), "x");
         }
 
-        WorkspaceTree tree = WorkspaceTree.of(root);
+        WorkspaceTree tree = WorkspaceTree.of(root, TREE_WALK);
 
         assertThat(tree.paths()).hasSize(WorkspaceTree.PATHS_SHOWN);
         assertThat(tree.total()).isEqualTo(MORE_THAN_FITS);
@@ -108,7 +114,7 @@ class TheWorkspaceIsSummarisedSoNoChangeGoesUnnoticedTest {
 
     @Test
     void aWorkspaceThatIsNotThereIsRefusedRatherThanReportedEmpty(@TempDir Path root) {
-        assertThatThrownBy(() -> WorkspaceTree.of(root.resolve("nowhere")))
+        assertThatThrownBy(() -> WorkspaceTree.of(root.resolve("nowhere"), TREE_WALK))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("workspace");
     }

@@ -1,9 +1,9 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.InterruptSignal;
-import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.test.StubbedProvider;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
+import com.eonmux.cadetcoder.util.InterruptSignal;
 
 import org.junit.After;
 import org.junit.Before;
@@ -111,12 +111,15 @@ public class AniterationSaysWhichPassItIsPartOfTest {
         when(command.supportsIterativeExecution(args)).thenReturn(true);
         when(command.getInitialPrompt(args)).thenReturn("Frobnicate the widget");
         when(command.executeStep(any(), any(), any()))
-                .thenReturn(new IterativeCommand.StepResult(true, "done", new HashMap<>(), null));
+                .thenReturn(IterativeCommand.StepResult.completed("done", new HashMap<>()));
 
+        StubbedProvider model    = StubbedProvider.answering("SUCCESS: done");
+        TestServices    services = TestServices.answeredBy(model);
         System.setProperty("cadet.interactive", "false");
-        try (StubbedProvider model = StubbedProvider.answering("SUCCESS: done")) {
+        try {
             int ran = LoopPass.inPass(2, 100, 111,
-                                      () -> new IterativeExecutor().execute(command, args));
+                                      () -> new IterativeExecutor(services.conversation())
+                                              .execute(command, args));
 
             assertThat(model.asked()).hasSize(1);
             assertThat(ran).as("the pass ran one turn of its own").isEqualTo(1);
@@ -135,18 +138,19 @@ public class AniterationSaysWhichPassItIsPartOfTest {
      */
     @Test
     public void afinishedLoopSaysHowManyIterationsItTook() {
-        boolean wasUber = ConfigManager.getInstance().getConfig().getAi().isUberMode();
-        ConfigManager.getInstance().getConfig().getAi().setUberMode(false);
+        StubbedProvider model    = StubbedProvider.answering("SUCCESS: nothing left to do");
+        TestServices    services = TestServices.answeredBy(model);
+        services.settings().getAi().setUberMode(false);
+        LoopCommand loop = services.command(LoopCommand.class);
         System.setProperty("cadet.interactive", "false");
-        try (StubbedProvider model = StubbedProvider.answering("SUCCESS: nothing left to do")) {
-            new LoopCommand().execute(new String[] {"--times=2", "make it faster"});
+        try {
+            loop.execute(new String[] {"--times=2", "make it faster"});
 
             assertThat(model.asked()).hasSize(2);
             assertThat(output.getAllOutput())
                     .contains("Finished 2 passes and 0 iterations at: make it faster");
         } finally {
             System.clearProperty("cadet.interactive");
-            ConfigManager.getInstance().getConfig().getAi().setUberMode(wasUber);
         }
     }
 }

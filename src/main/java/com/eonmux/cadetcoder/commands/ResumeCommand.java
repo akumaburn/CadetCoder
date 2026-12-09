@@ -1,18 +1,18 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
-import com.eonmux.cadetcoder.ExitCode;
-import com.eonmux.cadetcoder.OutputFormatter;
-import com.eonmux.cadetcoder.agents.WorkerRegistry;
+import com.eonmux.cadetcoder.jobs.BackgroundWork;
 import com.eonmux.cadetcoder.resume.ResumeBriefing;
 import com.eonmux.cadetcoder.session.ResumePoint;
-import com.eonmux.cadetcoder.session.SessionManager;
+import com.eonmux.cadetcoder.session.SessionStore;
+import com.eonmux.cadetcoder.ui.CommandUsage;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
+import com.eonmux.cadetcoder.util.ExitCode;
 
-import java.time.Instant;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
+import java.time.Clock;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -46,36 +46,34 @@ import java.util.function.Supplier;
  * {@link ModelDispatch}.</p>
  */
 @picocli.CommandLine.Command (name = "resume", description = "Carry on the run you last interrupted")
-public class ResumeCommand implements CommandRegistry.InterruptibleCommand {
+public final class ResumeCommand implements CommandRegistry.InterruptibleCommand {
 
-    private static final DateTimeFormatter WHEN =
-            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.ROOT);
+    /** What may follow {@code resume}: nothing, to carry the point on, or one of its two verbs. */
+    private static final Set<String> SUBCOMMANDS = Set.of("", "show", "discard");
 
-    private final Supplier<ChatCommand>    chats;
-    private final Supplier<AgentCommand>   agents;
-    private final Supplier<WorkersCommand> workers;
+    private final ResumableRuns          runs;
+    /** The run's session, which holds the point a run saved where it stopped. */
+    private final Supplier<SessionStore> sessions;
+    /** What the session has going in the background, which a resumed run is told about. */
+    private final BackgroundWork         background;
+    /** The zone the interruption's time is written in. */
+    private final Clock                  clock;
 
-    private CommandRegistry                     registry;
     private CommandRegistry.InterruptionContext interruptionContext;
 
-    public ResumeCommand() {
-        this(ChatCommand::new, AgentCommand::new, WorkersCommand::new);
-    }
-
     /**
-     * @param chats   makes the chat a resumed chat runs in
-     * @param agents  makes the agent a resumed agent runs in
-     * @param workers makes the command a resumed workers run runs in
+     * @param runs       makes the command each kind of resumed run runs in
+     * @param sessions   the run's session, which holds the point a run saved where it stopped
+     * @param background the session's timers, jobs and workers: the point's timers are set again
+     *                   among them, and a resumed run is told which of its jobs and workers remain
+     * @param clock      the zone the interruption's time is written in
      */
-    ResumeCommand(Supplier<ChatCommand> chats, Supplier<AgentCommand> agents,
-                  Supplier<WorkersCommand> workers) {
-        this.chats   = chats;
-        this.agents  = agents;
-        this.workers = workers;
-    }
-
-    public void setCommandRegistry(CommandRegistry registry) {
-        this.registry = registry;
+    public ResumeCommand(ResumableRuns runs, Supplier<SessionStore> sessions,
+                         BackgroundWork background, Clock clock) {
+        this.runs       = Objects.requireNonNull(runs, "runs");
+        this.sessions   = Objects.requireNonNull(sessions, "sessions");
+        this.background = Objects.requireNonNull(background, "background");
+        this.clock      = Objects.requireNonNull(clock, "clock");
     }
 
     @Override
@@ -88,6 +86,7 @@ public class ResumeCommand implements CommandRegistry.InterruptibleCommand {
         return CommandRegistry.InterruptibleCommand.stopWasAsked(interruptionContext);
     }
 
+
     @Override
     public int execute(String[] args) {
         String asked = args == null || args.length == 0 ? "" : args[0].trim().toLowerCase(Locale.ROOT);
@@ -95,35 +94,45 @@ public class ResumeCommand implements CommandRegistry.InterruptibleCommand {
             OutputFormatter.println(CommandUsage.render(getUsage()));
             return 0;
         }
-        if (!asked.isEmpty() && !asked.equals("show") && !asked.equals("discard")) {
+        if (!SUBCOMMANDS.contains(asked)) {
             OutputFormatter.printError("There is no `" + CommandUsage.prefix() + "resume " + args[0]
                                        + "`.");
             OutputFormatter.printInfo("Usage:\n" + CommandUsage.render(getUsage()));
             return 1;
         }
-        Optional<ResumePoint> saved = SessionManager.getInstance().getResumePoint();
+        Optional<ResumePoint> saved = sessions.get().getResumePoint();
         if (saved.isEmpty()) {
             OutputFormatter.printInfo("Nothing to resume. When you interrupt a chat, agent, loop or "
                                       + "workers run, it saves where it stopped, and "
                                       + CommandUsage.render("resume") + " carries it on.");
             return 1;
         }
-        ResumePoint point = saved.get();
+        return act(asked, saved.get());
+    }
+
+    /**
+     * Does what was asked with the saved point.
+     *
+     * @param asked the subcommand: empty to carry the point on, {@code show} or {@code discard}
+     * @param point where the run stopped
+     * @return the exit code
+     */
+    private int act(String asked, ResumePoint point) {
         if (asked.equals("show")) {
-            show(point);
+            ResumePointReport.show(point, clock);
             return 0;
         }
         if (asked.equals("discard")) {
-            SessionManager.getInstance().clearResumePoint();
-            OutputFormatter.printSuccess("Forgot the interrupted " + about(point) + ".");
+            sessions.get().clearResumePoint();
+            OutputFormatter.printSuccess("Forgot the interrupted " + ResumePointReport.about(point) + ".");
             return 0;
         }
         if (!point.isHere()) {
-            OutputFormatter.printError("The interrupted " + about(point) + " worked in "
+            OutputFormatter.printError("The interrupted " + ResumePointReport.about(point) + " worked in "
                                        + point.project() + ". Start CadetCoder there to resume it.");
             return 1;
         }
-        Optional<String> refused = refusal(point);
+        Optional<String> refused = ResumeRefusal.of(point, background.workers());
         if (refused.isPresent()) {
             OutputFormatter.printError(refused.get());
             return 1;
@@ -138,12 +147,12 @@ public class ResumeCommand implements CommandRegistry.InterruptibleCommand {
      * @return the resumed run's exit code
      */
     private int carryOn(ResumePoint point) {
-        OutputFormatter.printHeader("Resuming the " + about(point));
-        OutputFormatter.printInfo("Interrupted " + when(point) + ".");
-        String briefing = ResumeBriefing.restore(point);
+        OutputFormatter.printHeader("Resuming the " + ResumePointReport.about(point));
+        OutputFormatter.printInfo("Interrupted " + ResumePointReport.when(point, clock) + ".");
+        String briefing = ResumeBriefing.restore(point, background);
         // The timers are set in this process now, so a second attempt does not set them twice.
-        SessionManager.getInstance().setResumePoint(
-                point.withTimers(ResumePoint.Timer.inSession()));
+        sessions.get().setResumePoint(
+                point.withTimers(ResumePoint.Timer.inSession(background.timers())));
 
         int result = run(point, briefing);
 
@@ -152,148 +161,41 @@ public class ResumeCommand implements CommandRegistry.InterruptibleCommand {
             // nothing that replaces it.
             return result;
         }
-        SessionManager.getInstance().clearResumePoint();
+        sessions.get().clearResumePoint();
         return result;
     }
 
-    /**
-     * Why the point cannot be carried on now, checked before anything starts, so that a refusal
-     * leaves the point to try again.
-     *
-     * @param point where the run stopped
-     * @return the reason, or empty when the run can start
-     */
-    private static Optional<String> refusal(ResumePoint point) {
-        if (point.kind() == null) {
-            return Optional.of("The saved point does not say what kind of run it was.");
-        }
-        String[] args = point.arguments().toArray(new String[0]);
-        return switch (point.kind()) {
-            case ResumePoint.CHAT -> point.chat() == null || isBlank(point.chat().request())
-                                     ? Optional.of("The interrupted chat has no request to carry on.")
-                                     : Optional.empty();
-            case ResumePoint.AGENT -> point.agent() == null
-                                      || isBlank(AgentOptions.parse(args).taskDescription())
-                                      ? Optional.of("The interrupted agent has no task to carry on.")
-                                      : Optional.empty();
-            case ResumePoint.LOOP, ResumePoint.LOOPFRESH -> {
-                String unreadable = point.loop() == null ? "it holds no pass"
-                                                         : LoopCommand.Options.read(args).refusal;
-                yield unreadable == null ? Optional.empty() : Optional.of(
-                        "The interrupted loop cannot be read back: " + unreadable);
-            }
-            case ResumePoint.WORKERS -> WorkerRegistry.active().isPresent()
-                                        ? Optional.of("Workers are already running. Use `workers "
-                                                      + "wait` or `workers stop`, then resume again.")
-                                        : Optional.empty();
-            default -> Optional.of("This CadetCoder cannot resume a run of kind '" + point.kind()
-                                   + "'.");
-        };
-    }
-
-    private static boolean isBlank(String text) {
-        return text == null || text.isBlank();
-    }
-
     private int run(ResumePoint point, String briefing) {
-        switch (point.kind()) {
-            case ResumePoint.CHAT -> {
-                ChatCommand chat = chats.get();
-                chat.setCommandRegistry(registry);
-                chat.setInterruptionContext(interruptionContext);
-                return chat.resume(point.chat(), briefing);
-            }
-            case ResumePoint.AGENT -> {
-                AgentCommand agent = agents.get();
-                agent.setCommandRegistry(registry);
-                agent.setInterruptionContext(interruptionContext);
-                return agent.resume(point.agent(), point.arguments(), briefing);
-            }
-            case ResumePoint.LOOP, ResumePoint.LOOPFRESH -> {
-                LoopCommand loop = ResumePoint.LOOPFRESH.equals(point.kind())
-                                   ? new LoopFreshCommand() : new LoopCommand();
-                loop.setCommandRegistry(registry);
-                loop.setInterruptionContext(interruptionContext);
-                return loop.resume(point.loop(), point.arguments(), briefing);
-            }
-            default -> {
-                WorkersCommand run = workers.get();
-                run.setInterruptionContext(interruptionContext);
-                return run.resume(point.workers(), point.arguments(), briefing);
-            }
-        }
-    }
-
-    /** Says what would be resumed, without starting it. */
-    private static void show(ResumePoint point) {
-        OutputFormatter.printHeader("The interrupted " + about(point));
-        OutputFormatter.printInfo("Interrupted " + when(point) + ", in " + point.project() + ".");
-        if (point.chat() != null) {
-            OutputFormatter.printInfo("Request: " + point.chat().request());
-            OutputFormatter.printInfo("Its record holds " + point.chat().transcript().size()
-                                      + " entries.");
-        }
-        if (point.agent() != null && point.agent().record() != null) {
-            OutputFormatter.printInfo("Its record: " + point.agent().record());
-        }
-        if (point.loop() != null && point.loop().interruptedPass() != null) {
-            OutputFormatter.printInfo("Pass " + point.loop().pass() + " was interrupted part-way: "
-                                      + point.loop().interruptedPass().transcript().size()
-                                      + " entries of its record are kept.");
-        }
-        for (ResumePoint.Worker worker : point.workers()) {
-            OutputFormatter.printInfo(String.format("  %-10s %-10s %s",
-                    worker.finished() ? worker.status().toLowerCase(Locale.ROOT) : "unfinished",
-                    "Worker " + worker.index(), worker.task()));
-        }
-        for (ResumePoint.Job job : point.jobs()) {
-            OutputFormatter.printInfo("  job " + job.id() + "  " + job.command());
-        }
-        for (ResumePoint.Timer timer : point.timers()) {
-            OutputFormatter.printInfo("  timer  " + timer.instruction());
-        }
-        OutputFormatter.printInfo(CommandUsage.render("resume") + " carries it on; "
-                                  + CommandUsage.render("resume discard") + " forgets it.");
-    }
-
-    /**
-     * @param point where the run stopped, which may lack its kind or the part its kind needs when
-     *              the session file was edited by hand; it can then still be shown and discarded
-     * @return the run, as a few words for a heading
-     */
-    private static String about(ResumePoint point) {
-        if (point.kind() == null) {
-            return "run";
-        }
-        if (point.chat() == null && ResumePoint.CHAT.equals(point.kind())
-            || point.loop() == null && (ResumePoint.LOOP.equals(point.kind())
-                                        || ResumePoint.LOOPFRESH.equals(point.kind()))) {
-            return point.kind() + " run";
-        }
         return switch (point.kind()) {
-            case ResumePoint.CHAT -> "chat: " + firstLine(point.chat().request());
-            case ResumePoint.AGENT -> "agent: " + firstLine(
-                    AgentOptions.parse(point.arguments().toArray(new String[0])).taskDescription());
-            case ResumePoint.LOOP, ResumePoint.LOOPFRESH -> point.kind() + " at pass "
-                    + point.loop().pass() + " of " + point.loop().times() + ": " + firstLine(
-                    LoopCommand.Options.read(point.arguments().toArray(new String[0])).goal);
-            case ResumePoint.WORKERS -> "workers run: "
-                    + point.workers().stream().filter(ResumePoint.Worker::finished).count()
-                    + " of " + point.workers().size() + " finished";
-            default -> point.kind() + " run";
+            case ResumePoint.CHAT -> resumeChat(point, briefing);
+            case ResumePoint.AGENT -> resumeAgent(point, briefing);
+            case ResumePoint.LOOP, ResumePoint.LOOPFRESH -> resumeLoop(point, briefing);
+            default -> resumeWorkers(point, briefing);
         };
     }
 
-    private static String when(ResumePoint point) {
-        return WHEN.format(Instant.ofEpochMilli(point.interruptedAt()).atZone(ZoneId.systemDefault()));
+    private int resumeChat(ResumePoint point, String briefing) {
+        ChatCommand chat = runs.chats().get();
+        chat.setInterruptionContext(interruptionContext);
+        return chat.resume(point.chat(), briefing);
     }
 
-    private static String firstLine(String text) {
-        if (text == null) {
-            return "";
-        }
-        String first = text.strip().lines().findFirst().orElse("");
-        return first.length() > 80 ? first.substring(0, 80) + "..." : first;
+    private int resumeAgent(ResumePoint point, String briefing) {
+        AgentCommand agent = runs.agents().get();
+        agent.setInterruptionContext(interruptionContext);
+        return agent.resume(point.agent(), point.arguments(), briefing);
+    }
+
+    private int resumeLoop(ResumePoint point, String briefing) {
+        LoopCommand loop = runs.loops().apply(point.kind());
+        loop.setInterruptionContext(interruptionContext);
+        return loop.resume(point.loop(), point.arguments(), briefing);
+    }
+
+    private int resumeWorkers(ResumePoint point, String briefing) {
+        WorkersCommand run = runs.workers().get();
+        run.setInterruptionContext(interruptionContext);
+        return run.resume(point.workers(), point.arguments(), briefing);
     }
 
     @Override

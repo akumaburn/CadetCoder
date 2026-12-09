@@ -1,10 +1,13 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.harness.cadet.RecordedRun;
+import com.eonmux.cadetcoder.harness.ledger.LedgerException;
 import com.eonmux.cadetcoder.harness.ledger.Transition;
+import com.eonmux.cadetcoder.harness.run.RecordedRun;
+import com.eonmux.cadetcoder.harness.run.RunRecordException;
 import com.eonmux.cadetcoder.resume.ResumeBriefing;
 import com.eonmux.cadetcoder.session.ResumePoint;
 
+import java.io.UncheckedIOException;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
@@ -23,6 +26,8 @@ import java.util.Optional;
  *
  * <p>A resumed run that is interrupted again writes a record of its own. What the attempts before
  * it did is kept beside that record, as text, so each resume shows the work of every attempt.</p>
+ *
+ * <p>Thread-safe: it holds no state.</p>
  */
 final class AgentResumeNote {
 
@@ -121,9 +126,9 @@ final class AgentResumeNote {
 
     /** One action, its exit code and its output, on one line. */
     private static String actionLine(AgentState.ActionResult result) {
-        String args = result.action.args == null ? "" : String.join(" ", result.action.args);
-        return oneLine(result.action.command + " " + args) + " -> exit " + result.exitCode
-               + ": " + oneLine(result.output == null ? "" : result.output);
+        String args = String.join(" ", result.action().args());
+        return oneLine(result.action().command() + " " + args) + " -> exit " + result.exitCode()
+               + ": " + oneLine(result.output() == null ? "" : result.output());
     }
 
     private static void fromRecord(String directory, StringBuilder note) {
@@ -143,7 +148,10 @@ final class AgentResumeNote {
                 note.append("The last things it did, oldest first:\n");
                 last.forEach(step -> note.append(oneLine(step.toString())).append('\n'));
             }
-        } catch (RuntimeException unreadable) {
+        } catch (RunRecordException | LedgerException | IllegalArgumentException
+                 | UncheckedIOException unreadable) {
+            // Each way a record on disk can fail to read back: a path that is not one, a file that
+            // cannot be read, a summary or a ledger that does not parse.
             note.append("Its record could not be read: ").append(unreadable.getMessage())
                 .append('\n');
         }

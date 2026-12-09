@@ -1,31 +1,29 @@
 package com.eonmux.cadetcoder.context;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.IndexingConfig;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
 
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import org.mockito.MockedStatic;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * A worker searching the index must not be broken by another worker refreshing it.
  *
- * <p><b>The defect</b>: {@code ContextEngine} is a singleton and up to eight workers reach it at
+ * <p><b>The defect</b>: a run has one {@code ContextEngine} and up to eight workers reach it at
  * once through {@code AgentPrompts.searchRelevantSnippets}. A search read the {@code searcher}
  * field and then used it across several calls -- one to score the query and one per hit to fetch
  * the stored document -- while {@code refreshSearcher} closed that very reader and put another in
@@ -58,6 +56,9 @@ public class AsearchSurvivesTheIndexBeingRefreshedUnderItTest {
     private File              project;
     private File              indexDirectory;
 
+    private final OpenedEngines engines = new OpenedEngines();
+    private Configuration       config;
+
     @Before
     public void setUp() throws Exception {
         output         = new TestOutputCapture();
@@ -65,8 +66,6 @@ public class AsearchSurvivesTheIndexBeingRefreshedUnderItTest {
         project        = folder.newFolder("test-project");
         indexDirectory = folder.newFolder("index-" + System.nanoTime());
         System.setProperty("user.dir", project.getAbsolutePath());
-        // An engine another test left behind holds the real project's index rather than this one.
-        ContextEngine.resetInstance();
     }
 
     @After
@@ -75,25 +74,21 @@ public class AsearchSurvivesTheIndexBeingRefreshedUnderItTest {
         if (wasWorkingDir != null) {
             System.setProperty("user.dir", wasWorkingDir);
         }
-        ContextEngine.resetInstance();
+        engines.close();
     }
 
     /**
-     * A manager whose index is this test's, indexed once and then left alone.
+     * Services whose index is this test's, indexed once and then left alone.
      *
      * <p>{@code refreshIntervalMinutes} of zero means a search never triggers a reindex of its own,
      * so the only thing refreshing the searcher is the thread this test starts for the purpose.</p>
      */
-    private ConfigManager configuredManager() {
-        ConfigManager manager = mock(ConfigManager.class);
-        Configuration config  = new Configuration();
-        Configuration.IndexingConfig indexing = new Configuration.IndexingConfig();
+    private void configure() throws IOException {
+        config = TestServices.create(folder.newFolder().toPath()).settings();
+        IndexingConfig indexing = config.getIndexing();
         indexing.setEnabled(true);
         indexing.setIndexLocation(indexDirectory.getAbsolutePath());
         indexing.setRefreshIntervalMinutes(0);
-        config.setIndexing(indexing);
-        when(manager.getConfig()).thenReturn(config);
-        return manager;
     }
 
     @Test
@@ -106,47 +101,43 @@ public class AsearchSurvivesTheIndexBeingRefreshedUnderItTest {
         // the configuration stays on this one. The refreshing thread below touches only the writer.
         // Built before the static stub is written: Mockito reads a mock set up inside the
         // argument of thenReturn() as an unfinished stubbing of the outer call.
-        ConfigManager manager = configuredManager();
-        try (MockedStatic<ConfigManager> configured = mockStatic(ConfigManager.class)) {
-            configured.when(ConfigManager::getInstance).thenReturn(manager);
+        configure();
+        ContextEngine engine = engines.open(config);
+        engine.reindex();
 
-            ContextEngine engine = ContextEngine.getInstance();
-            engine.reindex();
-
-            AtomicBoolean            keepRefreshing = new AtomicBoolean(true);
-            AtomicReference<Throwable> refreshFailure = new AtomicReference<>();
-            Thread refresher = new Thread(() -> {
-                while (keepRefreshing.get()) {
-                    try {
-                        // Every one of these closes the reader the searches are reading through and
-                        // opens another: this is what an indexing worker does to a searching one.
-                        engine.indexFile(source);
-                    } catch (Throwable failed) {
-                        refreshFailure.compareAndSet(null, failed);
-                        return;
-                    }
+        AtomicBoolean            keepRefreshing = new AtomicBoolean(true);
+        AtomicReference<Throwable> refreshFailure = new AtomicReference<>();
+        Thread refresher = new Thread(() -> {
+            while (keepRefreshing.get()) {
+                try {
+                    // Every one of these closes the reader the searches are reading through and
+                    // opens another: this is what an indexing worker does to a searching one.
+                    engine.indexFile(source);
+                } catch (Throwable failed) {
+                    refreshFailure.compareAndSet(null, failed);
+                    return;
                 }
-            }, "index-refresher");
-            refresher.setDaemon(true);
-            refresher.start();
-
-            try {
-                for (int attempt = 0; attempt < SEARCHES; attempt++) {
-                    List<String> snippets = engine.searchRelevantSnippets("relevant search");
-
-                    assertThat(snippets)
-                            .as("a search interrupted by a refresh answers from the index it "
-                                + "started on rather than failing the worker's whole turn")
-                            .isNotEmpty();
-                }
-            } finally {
-                keepRefreshing.set(false);
-                refresher.join(10_000);
             }
+        }, "index-refresher");
+        refresher.setDaemon(true);
+        refresher.start();
 
-            assertThat(refreshFailure.get())
-                    .as("refreshing the index must not be broken by the searches either")
-                    .isNull();
+        try {
+            for (int attempt = 0; attempt < SEARCHES; attempt++) {
+                List<String> snippets = engine.searchRelevantSnippets("relevant search");
+
+                assertThat(snippets)
+                        .as("a search interrupted by a refresh answers from the index it "
+                            + "started on rather than failing the worker's whole turn")
+                        .isNotEmpty();
+            }
+        } finally {
+            keepRefreshing.set(false);
+            refresher.join(10_000);
         }
+
+        assertThat(refreshFailure.get())
+                .as("refreshing the index must not be broken by the searches either")
+                .isNull();
     }
 }

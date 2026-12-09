@@ -8,12 +8,14 @@ import java.util.Map;
  * <p>{@code grep}, {@code sed} and {@code awk} write a class of characters by name inside a
  * bracket expression: {@code [[:space:]]}, {@code [^[:alnum:]_]}. Java does not know that form. It
  * reads {@code [[:cntrl:]]} as a class of the characters {@code [ : c n t r l}, so a search for
- * control characters matched almost every line of a plain script, and the reader went on to strip
- * carriage returns that were never there. Java has the same classes under other names, such as
+ * control characters matches almost every line of a plain script, and the reader goes on to strip
+ * carriage returns that are not there. Java has the same classes under other names, such as
  * {@code \p{Cntrl}}, and this puts those names in their place.</p>
  *
  * <p>Only a name inside a bracket expression is rewritten, because that is the only place the
  * form means a class. A name the table does not hold is left as it was written.</p>
+ *
+ * <p>Stateless, and safe to use from any thread.</p>
  */
 public final class PosixClasses {
 
@@ -44,22 +46,40 @@ public final class PosixClasses {
                 out.append(c).append(regex.charAt(++at));
                 continue;
             }
-            if (depth > 0 && regex.startsWith("[:", at)) {
-                int    end  = regex.indexOf(":]", at + 2);
-                String name = end < 0 ? null : regex.substring(at + 2, end);
-                if (name != null && JAVA_NAMES.containsKey(name)) {
-                    out.append(JAVA_NAMES.get(name));
-                    at = end + 1;
-                    continue;
-                }
+            String className = depth > 0 ? knownClassNameAt(regex, at) : null;
+            if (className != null) {
+                out.append(JAVA_NAMES.get(className));
+                at += className.length() + 3;
+                continue;
             }
-            if (c == '[') {
-                depth++;
-            } else if (c == ']' && depth > 0) {
-                depth--;
-            }
+            depth = depthAfter(c, depth);
             out.append(c);
         }
         return out.toString();
+    }
+
+    /**
+     * The class name written as {@code [:name:]} starting at {@code at}, when the table holds it.
+     *
+     * @return the name, or {@code null} when no known class name starts there
+     */
+    private static String knownClassNameAt(String regex, int at) {
+        if (!regex.startsWith("[:", at)) {
+            return null;
+        }
+        int end = regex.indexOf(":]", at + 2);
+        if (end < 0) {
+            return null;
+        }
+        String name = regex.substring(at + 2, end);
+        return JAVA_NAMES.containsKey(name) ? name : null;
+    }
+
+    /** How deep inside bracket expressions the scan is once it has read {@code c}. */
+    private static int depthAfter(char c, int depth) {
+        if (c == '[') {
+            return depth + 1;
+        }
+        return c == ']' && depth > 0 ? depth - 1 : depth;
     }
 }

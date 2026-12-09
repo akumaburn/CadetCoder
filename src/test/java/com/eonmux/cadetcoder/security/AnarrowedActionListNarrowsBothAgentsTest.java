@@ -1,28 +1,26 @@
 package com.eonmux.cadetcoder.security;
 
-import com.eonmux.cadetcoder.CommandRegistry;
 import com.eonmux.cadetcoder.ai.parsing.ParsedAction;
 import com.eonmux.cadetcoder.ai.parsing.ParsingContext;
 import com.eonmux.cadetcoder.ai.parsing.SecurityValidator;
-import com.eonmux.cadetcoder.config.ConfigManager;
+import com.eonmux.cadetcoder.commands.CommandRegistry;
+import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.SecurityConfig;
 import com.eonmux.cadetcoder.harness.Json;
 import com.eonmux.cadetcoder.harness.cadet.CommandEnvironment;
 import com.eonmux.cadetcoder.harness.env.StepOutcome;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.harness.run.RunRequest;
+import com.eonmux.cadetcoder.testing.TestServices;
 
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import org.mockito.MockedStatic;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * What {@code security.allowedActions} covers.
@@ -47,147 +45,139 @@ public class AnarrowedActionListNarrowsBothAgentsTest {
     @Rule
     public TemporaryFolder folder = new TemporaryFolder();
 
-    /** Runs {@code body} with {@code security.allowedActions} set to {@code allowed}. */
-    private static void withAllowed(String[] allowed, Runnable body) {
-        Configuration config = new Configuration();
-        config.getSecurity().setAllowedActions(allowed);
-        ConfigManager manager = mock(ConfigManager.class);
-        when(manager.getConfig()).thenReturn(config);
-        try (MockedStatic<ConfigManager> configured = mockStatic(ConfigManager.class)) {
-            configured.when(ConfigManager::getInstance).thenReturn(manager);
-            body.run();
-        }
+    /** Services whose {@code security.allowedActions} is {@code allowed}. */
+    private static TestServices withAllowed(String... allowed) {
+        TestServices services = TestServices.create();
+        services.settings().getSecurity().setAllowedActions(allowed);
+        return services;
+    }
+
+    /** The security settings of services whose {@code security.allowedActions} is {@code allowed}. */
+    private static SecurityConfig allowing(String... allowed) {
+        SecurityConfig security = new Configuration().getSecurity();
+        security.setAllowedActions(allowed);
+        return security;
     }
 
     @Test
     public void anEmptyListPermitsEverything() {
-        withAllowed(new String[]{}, () -> {
-            assertThat(AllowedActions.permits("bash")).isTrue();
-            assertThat(AllowedActions.permits("write")).isTrue();
-            assertThat(AllowedActions.reasonToRefuse("bash")).isNull();
-        });
+        SecurityConfig security = allowing();
+
+        assertThat(AllowedActions.permits(security, "bash")).isTrue();
+        assertThat(AllowedActions.permits(security, "write")).isTrue();
+        assertThat(AllowedActions.reasonToRefuse(security, "bash")).isNull();
     }
 
     @Test
-    public void anUnreadableListMeansNoList() {
-        // A configuration that answers null, rather than an empty array, must not refuse everything.
-        // The shipped default permits everything, so that is what an absent answer means here too.
-        Configuration.SecurityConfig security = mock(Configuration.SecurityConfig.class);
-        when(security.getAllowedActions()).thenReturn(null);
-        Configuration config = mock(Configuration.class);
-        when(config.getSecurity()).thenReturn(security);
-        ConfigManager manager = mock(ConfigManager.class);
-        when(manager.getConfig()).thenReturn(config);
+    public void anAbsentListMeansNoList() {
+        // A configuration that holds null, rather than an empty array, must not refuse everything.
+        // The shipped default permits everything, so that is what an absent list means here too.
+        SecurityConfig security = new Configuration().getSecurity();
+        security.setAllowedActions(null);
 
-        try (MockedStatic<ConfigManager> configured = mockStatic(ConfigManager.class)) {
-            configured.when(ConfigManager::getInstance).thenReturn(manager);
-            assertThat(AllowedActions.permits("bash")).isTrue();
-        }
+        assertThat(AllowedActions.permits(security, "bash")).isTrue();
     }
 
     @Test
     public void anarrowedListPermitsOnlyWhatItNames() {
-        withAllowed(new String[]{"read", "search"}, () -> {
-            assertThat(AllowedActions.permits("read")).isTrue();
-            assertThat(AllowedActions.permits("search")).isTrue();
-            assertThat(AllowedActions.permits("bash")).isFalse();
-            assertThat(AllowedActions.permits("write")).isFalse();
-        });
+        SecurityConfig security = allowing("read", "search");
+
+        assertThat(AllowedActions.permits(security, "read")).isTrue();
+        assertThat(AllowedActions.permits(security, "search")).isTrue();
+        assertThat(AllowedActions.permits(security, "bash")).isFalse();
+        assertThat(AllowedActions.permits(security, "write")).isFalse();
     }
 
     @Test
     public void theNameIsMatchedWithoutRegardToCaseOrSurroundingSpace() {
-        withAllowed(new String[]{"Read"}, () -> {
-            assertThat(AllowedActions.permits("read")).isTrue();
-            assertThat(AllowedActions.permits("  READ  ")).isTrue();
-        });
+        SecurityConfig security = allowing("Read");
+
+        assertThat(AllowedActions.permits(security, "read")).isTrue();
+        assertThat(AllowedActions.permits(security, "  READ  ")).isTrue();
     }
 
     @Test
     public void arefusalNamesTheActionAndTheSetting() {
-        withAllowed(new String[]{"read"}, () ->
-                assertThat(AllowedActions.reasonToRefuse("bash"))
-                        .contains("bash")
-                        .contains("security.allowedActions"));
+        assertThat(AllowedActions.reasonToRefuse(allowing("read"), "bash"))
+                .contains("bash")
+                .contains("security.allowedActions");
     }
 
     @Test
     public void anActionNamingNothingIsRefusedRatherThanPermitted() {
-        withAllowed(new String[]{"read"}, () -> {
-            assertThat(AllowedActions.permits(null)).isFalse();
-            assertThat(AllowedActions.permits("")).isFalse();
-        });
+        SecurityConfig security = allowing("read");
+
+        assertThat(AllowedActions.permits(security, null)).isFalse();
+        assertThat(AllowedActions.permits(security, "")).isFalse();
     }
 
     @Test
     public void theClassicLoopAsksTheSameRule() {
         // SecurityValidator keeps its refusal, and it now comes from the shared rule rather than
         // from a second copy of the list-matching code.
-        withAllowed(new String[]{"read"}, () -> {
-            ParsedAction action = new ParsedAction.Builder("bash")
-                    .addParameter("command", "ls -la")
-                    .setReasoning("Look around")
-                    .build();
-            SecurityValidator.ValidationResult verdict = new SecurityValidator().validateAction(
-                    action,
-                    new ParsingContext.Builder("do some work")
-                            .workingDirectory(System.getProperty("user.dir"))
-                            .build());
+        TestServices services = withAllowed("read");
+        ParsedAction action = new ParsedAction.Builder("bash")
+                .addParameter("command", "ls -la")
+                .setReasoning("Look around")
+                .build();
+        SecurityValidator.ValidationResult verdict =
+                new SecurityValidator(services.services().safeguards()).validateAction(
+                        action,
+                        new ParsingContext.Builder("do some work")
+                                .workingDirectory(System.getProperty("user.dir"))
+                                .build());
 
-            assertThat(verdict.isValid()).isFalse();
-            assertThat(verdict.getViolations())
-                    .anySatisfy(entry -> assertThat(entry).contains("security.allowedActions"));
-        });
+        assertThat(verdict.isValid()).isFalse();
+        assertThat(verdict.getViolations())
+                .anySatisfy(entry -> assertThat(entry).contains("security.allowedActions"));
     }
 
     @Test
     public void theAgentHarnessRefusesWhatTheListLeavesOut() throws Exception {
         AtomicInteger   ran      = new AtomicInteger();
-        CommandRegistry commands = new CommandRegistry();
+        TestServices    services = withAllowed("read");
+        CommandRegistry commands = services.registry();
         commands.register("bash", counting(ran));
 
-        withAllowed(new String[]{"read"}, () -> {
-            StepOutcome happened = world(commands).act(action("bash rm -rf src"));
+        StepOutcome happened = world(commands, services).act(action("bash rm -rf src"));
 
-            assertThat(ran).as("the command must not run at all").hasValue(0);
-            assertThat(Json.at(happened.observation(), "exit")).isEqualTo(1);
-            assertThat((String) Json.at(happened.observation(), "output"))
-                    .contains("security.allowedActions");
-            assertThat(happened.isTerminal())
-                    .as("a refusal costs a step; it does not end the run")
-                    .isFalse();
-        });
+        assertThat(ran).as("the command must not run at all").hasValue(0);
+        assertThat(Json.at(happened.observation(), "exit")).isEqualTo(1);
+        assertThat((String) Json.at(happened.observation(), "output"))
+                .contains("security.allowedActions");
+        assertThat(happened.isTerminal())
+                .as("a refusal costs a step; it does not end the run")
+                .isFalse();
     }
 
     @Test
     public void theAgentHarnessStillRunsWhatTheListNames() throws Exception {
         AtomicInteger   ran      = new AtomicInteger();
-        CommandRegistry commands = new CommandRegistry();
+        TestServices    services = withAllowed("read");
+        CommandRegistry commands = services.registry();
         commands.register("read", counting(ran));
 
-        withAllowed(new String[]{"read"}, () -> {
-            world(commands).act(action("read pom.xml"));
+        world(commands, services).act(action("read pom.xml"));
 
-            assertThat(ran).hasValue(1);
-        });
+        assertThat(ran).hasValue(1);
     }
 
     @Test
     public void theAgentHarnessIsUnchangedWhenNoListIsSet() throws Exception {
         AtomicInteger   ran      = new AtomicInteger();
-        CommandRegistry commands = new CommandRegistry();
+        TestServices    services = withAllowed();
+        CommandRegistry commands = services.registry();
         commands.register("bash", counting(ran));
 
-        withAllowed(new String[]{}, () -> {
-            world(commands).act(action("bash ls"));
+        world(commands, services).act(action("bash ls"));
 
-            assertThat(ran).hasValue(1);
-        });
+        assertThat(ran).hasValue(1);
     }
 
-    /** An environment over an empty workspace. */
-    private CommandEnvironment world(CommandRegistry commands) {
-        return new CommandEnvironment(commands, folder.getRoot().toPath(), "do some work", null);
+    /** An environment over an empty workspace, held to the services' rules. */
+    private CommandEnvironment world(CommandRegistry commands, TestServices services) {
+        return new CommandEnvironment(commands, RunRequest.of("do some work", folder.getRoot().toPath()),
+                                      services.actionRules());
     }
 
     /** An action in the shape the model writes. */

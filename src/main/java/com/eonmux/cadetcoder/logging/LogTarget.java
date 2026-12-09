@@ -1,8 +1,10 @@
 package com.eonmux.cadetcoder.logging;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
+import com.eonmux.cadetcoder.config.ConfigStore;
 import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.LoggingConfig;
 
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Objects;
@@ -11,16 +13,17 @@ import java.util.Objects;
  * Where the log goes and how large it may grow: the whole of the logging destination, as one value.
  *
  * <p>Resolved on the thread that has the configuration in hand, never on the writer thread. The
- * rotation policy used to be fetched from {@link ConfigManager} for every log line from the
- * background writer -- a thread that arrives at an arbitrary moment, so if the singleton happened
- * to be unset when it got there, the LOGGER built the configuration, against whatever the default
- * base directory pointed at just then. Whoever asked for the configuration next got the logger's
- * copy, and a process that only meant to write one line had created a configuration tree in the
- * user's home.</p>
+ * background writer arrives at an arbitrary moment, so fetching the rotation policy from
+ * {@link ConfigStore} there means that, if the singleton happens to be unset when it gets there,
+ * the LOGGER builds the configuration, against whatever the default base directory points at just
+ * then. Whoever asks for the configuration next gets the logger's copy, and a process that only
+ * meant to write one line has created a configuration tree in the user's home.</p>
+ *
+ * <p>Immutable.</p>
  */
 final class LogTarget {
 
-    /** Matches {@code Configuration.LoggingConfig}'s own defaults, used when no config is readable. */
+    /** Matches {@code LoggingConfig}'s own defaults, used when no config is readable. */
     private static final int DEFAULT_MAX_LOG_SIZE_MB = 10;
     private static final int DEFAULT_MAX_LOG_FILES   = 5;
 
@@ -63,23 +66,45 @@ final class LogTarget {
      *         treating it as a path would report the log as broken rather than as switched off.
      */
     static LogTarget fromConfiguration() {
+        return LoggingConfiguration.current().map(LogTarget::named).orElse(null);
+    }
+
+    /**
+     * The destination one configuration names.
+     *
+     * @param config the configuration
+     * @return the target, or {@code null} when it names no usable log file: none at all, a path
+     *         the file system cannot represent, or a relative path with no base directory to
+     *         resolve it against
+     */
+    private static LogTarget named(Configuration config) {
+        LoggingConfig logging = config.getLogging();
+        if (logging == null || logging.getLogFile() == null || logging.getLogFile().trim().isEmpty()) {
+            return null;
+        }
+        Path resolved = resolve(logging.getLogFile().trim(), config.getBaseDir());
+        if (resolved == null) {
+            return null;
+        }
+        return new LogTarget(resolved.normalize(),
+                             Math.max(1L, sizeMegabytes(logging)) * 1024L * 1024L,
+                             Math.max(1, filesOrDefault(logging)),
+                             thresholdFor(logging));
+    }
+
+    /**
+     * @param logFile the configured log file, trimmed
+     * @param baseDir the base directory a relative path is resolved against; may be {@code null}
+     * @return the absolute destination, or {@code null} when there is none to be had
+     */
+    private static Path resolve(String logFile, String baseDir) {
         try {
-            Configuration               config  = ConfigManager.getInstance().getConfig();
-            Configuration.LoggingConfig logging = config.getLogging();
-            if (logging == null || logging.getLogFile() == null || logging.getLogFile().trim().isEmpty()) {
-                return null;
+            Path declared = Paths.get(logFile);
+            if (declared.isAbsolute()) {
+                return declared;
             }
-
-            Path declared = Paths.get(logging.getLogFile().trim());
-            Path resolved = declared.isAbsolute()
-                            ? declared
-                            : Paths.get(config.getBaseDir()).resolve(declared);
-
-            return new LogTarget(resolved.normalize(),
-                                 Math.max(1L, sizeMegabytes(logging)) * 1024L * 1024L,
-                                 Math.max(1, filesOrDefault(logging)),
-                                 thresholdFor(logging));
-        } catch (Exception e) {
+            return baseDir == null ? null : Paths.get(baseDir).resolve(declared);
+        } catch (InvalidPathException unrepresentable) {
             return null;
         }
     }
@@ -95,7 +120,7 @@ final class LogTarget {
      * @param logging the logging settings
      * @return the threshold to hold the log to
      */
-    private static LogLevel thresholdFor(Configuration.LoggingConfig logging) {
+    private static LogLevel thresholdFor(LoggingConfig logging) {
         LogLevel configured = LogLevel.of(logging.getLevel(), DEFAULT_LEVEL);
         if (logging.isDebugEnabled() && !configured.records(LogLevel.DEBUG)) {
             return LogLevel.DEBUG;
@@ -103,12 +128,12 @@ final class LogTarget {
         return configured;
     }
 
-    private static long sizeMegabytes(Configuration.LoggingConfig logging) {
+    private static long sizeMegabytes(LoggingConfig logging) {
         int configured = logging.getMaxLogSize();
         return configured > 0 ? configured : DEFAULT_MAX_LOG_SIZE_MB;
     }
 
-    private static int filesOrDefault(Configuration.LoggingConfig logging) {
+    private static int filesOrDefault(LoggingConfig logging) {
         int configured = logging.getMaxLogFiles();
         return configured > 0 ? configured : DEFAULT_MAX_LOG_FILES;
     }

@@ -1,10 +1,10 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.ai.CommandApproval;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import com.eonmux.cadetcoder.ui.OutputRouter;
+import com.eonmux.cadetcoder.util.ExitCode;
 
 import org.junit.After;
 import org.junit.Before;
@@ -39,8 +39,7 @@ public class AforcePushThroughTheShellIsThePersonsToAllowTest {
     @Rule
     public TemporaryFolder folder = new TemporaryFolder();
 
-    private final Configuration config = new Configuration();
-    private final ConfigManager manager = mock(ConfigManager.class);
+    private TestServices        services;
     private TestOutputCapture   output;
     private String              previousMode;
     private String              forcePush;
@@ -51,9 +50,9 @@ public class AforcePushThroughTheShellIsThePersonsToAllowTest {
         output.startCapture();
         previousMode = System.getProperty(CommandApproval.PROPERTY);
         System.setProperty(CommandApproval.PROPERTY, "auto");
-        config.getSecurity().setAllowRemoteExecution(true);
-        config.getSecurity().setRequireConfirmation(true);
-        when(manager.getConfig()).thenReturn(config);
+        services = TestServices.create();
+        services.settings().getSecurity().setAllowRemoteExecution(true);
+        services.settings().getSecurity().setRequireConfirmation(true);
         forcePush = "git -C " + folder.getRoot().toPath().resolve("missing") + " push --force origin main";
     }
 
@@ -75,12 +74,11 @@ public class AforcePushThroughTheShellIsThePersonsToAllowTest {
     }
 
     private int run(OutputRouter router, boolean asTheModel, String... args) {
-        try (MockedStatic<ConfigManager> configs = mockStatic(ConfigManager.class);
-             MockedStatic<OutputRouter> routers = mockStatic(OutputRouter.class)) {
-            configs.when(ConfigManager::getInstance).thenReturn(manager);
+        BashCommand bash = services.command(BashCommand.class);
+        try (MockedStatic<OutputRouter> routers = mockStatic(OutputRouter.class)) {
             routers.when(OutputRouter::getInstance).thenReturn(router);
-            return asTheModel ? ModelDispatch.run("bash", () -> new BashCommand().execute(args))
-                              : new BashCommand().execute(args);
+            return asTheModel ? ModelDispatch.run("bash", () -> bash.execute(args))
+                              : bash.execute(args);
         }
     }
 
@@ -99,9 +97,12 @@ public class AforcePushThroughTheShellIsThePersonsToAllowTest {
     public void thePersonsBashForceDoesNotSkipTheQuestion() {
         OutputRouter router = aTerminal(true, false);
 
-        run(router, false, "-f", forcePush);
+        int exitCode = run(router, false, "-f", forcePush);
 
         verify(router).getConfirmation(anyString());
+        assertThat(exitCode).isEqualTo(ExitCode.INTERRUPTED);
+        assertThat(output.getAllOutput()).as("the person said no, so it did not run")
+                                         .contains("The user declined this command");
     }
 
     @Test

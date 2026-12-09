@@ -1,15 +1,18 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
-import com.eonmux.cadetcoder.OutputFormatter;
 import com.eonmux.cadetcoder.timers.AgentTimer;
 import com.eonmux.cadetcoder.timers.TimerInterval;
 import com.eonmux.cadetcoder.timers.TimerRegistry;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
+import com.eonmux.cadetcoder.util.Ticker;
 
 import java.time.Duration;
+import java.time.Clock;
 import java.time.Instant;
-import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
+import java.util.OptionalLong;
 import java.util.Set;
 
 /**
@@ -30,10 +33,14 @@ import java.util.Set;
  * calls, asking what to do next and being told to wait -- which is the most expensive way to pass two
  * minutes ever devised. {@code timer wait} spends it in one command instead, and returns as soon as
  * something is actually owed.</p>
+ *
+ * <p>Thread-safety: the interruption context is written by the registry's thread and read by the
+ * command's, so it is volatile; the command holds no other state between calls, and the session's
+ * timers it works on are thread-safe.</p>
  */
 @picocli.CommandLine.Command (name = "timer",
         description = "Set a repeating check-in that fires into a later step")
-public class TimerCommand implements CommandRegistry.InterruptibleCommand {
+public final class TimerCommand implements CommandRegistry.InterruptibleCommand {
 
     /** Flags that take a value, so {@code --every=2m} means the same as {@code --every 2m}. */
     private static final Set<String> VALUE_FLAGS = Set.of("--every", "-e", "--limit", "-l");
@@ -45,6 +52,26 @@ public class TimerCommand implements CommandRegistry.InterruptibleCommand {
     private static final long WAIT_TICK_MILLIS = 200;
 
     private volatile CommandRegistry.InterruptionContext interruptionContext;
+
+    /** The session's timers, which this sets, lists, cancels and waits on. */
+    private final TimerRegistry timers;
+
+    /** What says how long until a timer is due, on the time the timers come due by. */
+    private final Clock clock;
+
+    /** What says when a wait has lasted long enough. */
+    private final Ticker ticker;
+
+    /**
+     * @param timers the session's timers, which this sets, lists, cancels and waits on
+     * @param clock  what says how long until a timer is due, on the time the timers come due by
+     * @param ticker what says when a wait has lasted long enough
+     */
+    public TimerCommand(TimerRegistry timers, Clock clock, Ticker ticker) {
+        this.timers = Objects.requireNonNull(timers, "timers");
+        this.clock  = Objects.requireNonNull(clock, "clock");
+        this.ticker = Objects.requireNonNull(ticker, "ticker");
+    }
 
     @Override
     public void setInterruptionContext(CommandRegistry.InterruptionContext context) {
@@ -62,82 +89,86 @@ public class TimerCommand implements CommandRegistry.InterruptibleCommand {
         if (args == null || args.length == 0) {
             return list();
         }
-        String[] expanded = CommandOptions.expandInlineValues(args, VALUE_FLAGS);
-        switch (expanded[0].toLowerCase()) {
-            case "create":
-            case "add":
-            case "set":
-                return create(rest(expanded));
-            case "list":
-            case "status":
-                return list();
-            case "cancel":
-            case "stop":
-            case "remove":
-                return cancel(rest(expanded));
-            case "wait":
-                return waitForOne(rest(expanded));
+        String[]   expanded   = CommandOptions.expandInlineValues(args, VALUE_FLAGS);
+        String[]   rest       = Arrays.copyOfRange(expanded, 1, expanded.length);
+        Subcommand subcommand = Subcommand.named(expanded[0]);
+        if (subcommand == null) {
+            OutputFormatter.printError("Unknown timer subcommand: " + expanded[0]);
+            OutputFormatter.printInfo(getUsage());
+            return 1;
+        }
+        switch (subcommand) {
+            case CREATE:
+                return create(rest);
+            case CANCEL:
+                return cancel(rest);
+            case WAIT:
+                return waitForOne(rest);
             default:
-                OutputFormatter.printError("Unknown timer subcommand: " + expanded[0]);
-                OutputFormatter.printInfo(getUsage());
-                return 1;
+                return list();
         }
     }
 
-    /** @return {@code args} without its first token */
-    private static String[] rest(String[] args) {
-        return java.util.Arrays.copyOfRange(args, 1, args.length);
+    /** What a {@code timer} invocation can be asked to do, by each word it answers to. */
+    private enum Subcommand {
+        CREATE("create", "add", "set"),
+        LIST("list", "status"),
+        CANCEL("cancel", "stop", "remove"),
+        WAIT("wait");
+
+        private final Set<String> words;
+
+        Subcommand(String... words) {
+            this.words = Set.of(words);
+        }
+
+        /** The subcommand a word names, case aside, or {@code null} when it names none. */
+        static Subcommand named(String word) {
+            String asked = word.toLowerCase();
+            for (Subcommand subcommand : values()) {
+                if (subcommand.words.contains(asked)) {
+                    return subcommand;
+                }
+            }
+            return null;
+        }
     }
 
     /**
      * Sets a timer.
      *
-     * <p>The instruction is every token that is not an option, joined back together. A model that
-     * wrote {@code timer create --every 2m check the build} meant one instruction of four words, and
-     * insisting it quote them would fail the call rather than teach it to.</p>
-     *
-     * @param args everything after {@code create}
+     * @param args everything after {@code create}; see {@link TimerRequest}
      * @return the exit code
      */
     private int create(String[] args) {
-        Duration     every       = null;
-        int          limit       = AgentTimer.UNLIMITED;
-        List<String> instruction = new ArrayList<>();
-
-        for (int i = 0; i < args.length; i++) {
-            String token = args[i];
-            if (("--every".equals(token) || "-e".equals(token)) && i + 1 < args.length) {
-                try {
-                    every = TimerInterval.parse(args[++i]);
-                } catch (IllegalArgumentException e) {
-                    OutputFormatter.printError(e.getMessage());
-                    return 1;
-                }
-            } else if (("--limit".equals(token) || "-l".equals(token)) && i + 1 < args.length) {
-                try {
-                    limit = Math.max(0, Integer.parseInt(args[++i].trim()));
-                } catch (NumberFormatException e) {
-                    OutputFormatter.printError("Not a number of firings: " + args[i]);
-                    return 1;
-                }
-            } else {
-                instruction.add(token);
-            }
+        TimerRequest asked = TimerRequest.read(args);
+        if (asked.error() != null) {
+            OutputFormatter.printError(asked.error());
+            return 1;
         }
-
-        if (every == null) {
+        if (asked.every() == null) {
             OutputFormatter.printError("A timer needs an interval: --every 2m");
             OutputFormatter.printInfo(getUsage());
             return 1;
         }
-        if (instruction.isEmpty()) {
+        if (asked.instruction().isEmpty()) {
             OutputFormatter.printError("A timer needs to say what it is reminding you to do.");
             OutputFormatter.printInfo(getUsage());
             return 1;
         }
+        return set(asked);
+    }
 
+    /**
+     * Registers the timer a readable request asked for.
+     *
+     * @param asked a request with an interval and an instruction
+     * @return the exit code
+     */
+    private int set(TimerRequest asked) {
+        int limit = asked.limit();
         try {
-            AgentTimer timer = TimerRegistry.create(String.join(" ", instruction), every, limit);
+            AgentTimer timer = timers.create(asked.instructionText(), asked.every(), limit);
             OutputFormatter.printSuccess("Timer " + timer.id() + " set, firing every "
                                          + TimerInterval.render(timer.interval())
                                          + (limit == AgentTimer.UNLIMITED
@@ -154,14 +185,14 @@ public class TimerCommand implements CommandRegistry.InterruptibleCommand {
 
     /** Shows what is set and when each one is next owed. */
     private int list() {
-        List<AgentTimer> running = TimerRegistry.active();
+        List<AgentTimer> running = timers.active();
         if (running.isEmpty()) {
             OutputFormatter.printInfo("No timers are set. `timer create --every 2m <what to check>`"
                                       + " sets one.");
             return 0;
         }
         OutputFormatter.printSubheader("Timers");
-        Instant now = Instant.now();
+        Instant now = clock.instant();
         for (AgentTimer timer : running) {
             OutputFormatter.printInfo(String.format("  %-4s every %-7s next in %-7s fired %d, %s left: %s",
                                                     timer.id(),
@@ -192,13 +223,13 @@ public class TimerCommand implements CommandRegistry.InterruptibleCommand {
             return 1;
         }
         if ("all".equalsIgnoreCase(args[0].trim())) {
-            int stopped = TimerRegistry.cancelAll();
+            int stopped = timers.cancelAll();
             OutputFormatter.printSuccess(stopped == 0
                     ? "There were no timers to cancel."
                     : "Cancelled " + stopped + (stopped == 1 ? " timer." : " timers."));
             return 0;
         }
-        if (TimerRegistry.cancel(args[0])) {
+        if (timers.cancel(args[0])) {
             OutputFormatter.printSuccess("Timer " + args[0].trim() + " cancelled.");
             return 0;
         }
@@ -220,27 +251,51 @@ public class TimerCommand implements CommandRegistry.InterruptibleCommand {
      * @return the exit code
      */
     private int waitForOne(String[] args) {
-        if (TimerRegistry.active().isEmpty()) {
+        if (timers.active().isEmpty()) {
             OutputFormatter.printInfo("No timers are set, so there is nothing to wait for.");
             return 0;
         }
-        long capSeconds = MAX_WAIT_SECONDS;
-        if (args.length > 0) {
-            try {
-                capSeconds = Math.min(MAX_WAIT_SECONDS, Math.max(0, Long.parseLong(args[0].trim())));
-            } catch (NumberFormatException e) {
-                OutputFormatter.printError("Not a number of seconds: " + args[0]);
-                return 1;
-            }
+        OptionalLong capSeconds = capSeconds(args);
+        if (capSeconds.isEmpty()) {
+            return 1;
         }
+        return waitUntilDue(capSeconds.getAsLong());
+    }
 
-        Instant deadline = Instant.now().plusSeconds(capSeconds);
-        while (Instant.now().isBefore(deadline)) {
+    /**
+     * How long a wait may last.
+     *
+     * @param args how many seconds at most, if the caller said
+     * @return the bound in seconds, or empty when the caller's could not be read (an error has been
+     *         printed)
+     */
+    private static OptionalLong capSeconds(String[] args) {
+        if (args.length == 0) {
+            return OptionalLong.of(MAX_WAIT_SECONDS);
+        }
+        try {
+            return OptionalLong.of(Math.min(MAX_WAIT_SECONDS, Math.max(0, Long.parseLong(args[0].trim()))));
+        } catch (NumberFormatException e) {
+            OutputFormatter.printError("Not a number of seconds: " + args[0]);
+            return OptionalLong.empty();
+        }
+    }
+
+    /**
+     * Blocks until a timer is due, the wait is taken back, or {@code capSeconds} have passed.
+     *
+     * @param capSeconds how long to wait at most
+     * @return the exit code
+     */
+    private int waitUntilDue(long capSeconds) {
+        long     started = ticker.nanos();
+        Duration cap     = Duration.ofSeconds(capSeconds);
+        while (ticker.since(started).compareTo(cap) < 0) {
             if (interrupted()) {
                 OutputFormatter.printWarning("Stopped waiting.");
                 return 0;
             }
-            if (TimerRegistry.nextDueAt().map(due -> !Instant.now().isBefore(due)).orElse(true)) {
+            if (timers.nextDueAt().map(due -> !clock.instant().isBefore(due)).orElse(true)) {
                 OutputFormatter.printInfo("A timer has come due; it is reported with the next step.");
                 return 0;
             }

@@ -5,6 +5,8 @@ import com.eonmux.cadetcoder.harness.budget.BudgetLimits;
 import com.eonmux.cadetcoder.harness.commit.CommitPolicy;
 import com.eonmux.cadetcoder.harness.env.Corridor;
 import com.eonmux.cadetcoder.harness.tools.ToolSession;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.testing.TestClock;
 
 import org.junit.Before;
 import org.junit.Rule;
@@ -47,12 +49,13 @@ public class SomethingOutsideTheRunSpeaksIntoItTest {
     @Before
     public void open() throws Exception {
         session = ToolSession.open(new Corridor(), folder.newFolder("run").toPath(),
-                                   new Budget(BudgetLimits.unlimited()), CommitPolicy.standard());
+                                   new Budget(BudgetLimits.unlimited(), TestClock.standing(), ManualTicker.standing()),
+                                   CommitPolicy.standard());
     }
 
     private Harness harness(RunSignals signals, Reasoner... reasoners) {
         return new Harness(session, List.of(reasoners), HarnessLimits.standard(),
-                           RunWatch.silent(), RunStop.never(), signals);
+                           Oversight.watchedBy(RunWatch.silent()).hearing(signals));
     }
 
     /** Everything the driver said, which is what the agent reads as coming from the harness. */
@@ -222,8 +225,9 @@ public class SomethingOutsideTheRunSpeaksIntoItTest {
     @Test
     public void arunCannotBeBuiltWithNowhereToTakeSignalsFrom() {
         assertThatThrownBy(() -> new Harness(session, List.of(ScriptedReasoner.saying("DONE: x")),
-                                             HarnessLimits.standard(), RunWatch.silent(),
-                                             RunStop.never(), null))
+                                             HarnessLimits.standard(),
+                                             new Oversight(RunWatch.silent(), RunStop.never(),
+                                                           null)))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 

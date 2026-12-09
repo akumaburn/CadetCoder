@@ -1,23 +1,18 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.ai.CommandApproval;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import com.eonmux.cadetcoder.ui.CapturedRun;
 import com.eonmux.cadetcoder.ui.InteractivePrompts;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.MockedStatic;
 
 import java.util.HashMap;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * The confirmation question {@code edit} skips when it has nobody to ask.
@@ -60,12 +55,17 @@ class AskippedConfirmationIsSaidOutLoudTest {
      * the very thing these cases are about.</p>
      */
     private static String atPreviewStep() {
+        return atPreviewStep(TestServices.create().command(EditCommand.class));
+    }
+
+    /** What the given {@code edit} prints when it reaches the confirmation step. */
+    private static String atPreviewStep(EditCommand edit) {
         Map<String, Object> context = new HashMap<>();
         context.put("step", "preview_changes");
         TestOutputCapture streams = new TestOutputCapture();
         streams.startCapture();
         try {
-            new EditCommand().executeStep(new String[]{"a-file.txt"}, context, null);
+            edit.executeStep(new String[]{"a-file.txt"}, context, null);
             return streams.getAllOutput();
         } finally {
             streams.stopCapture();
@@ -87,8 +87,8 @@ class AskippedConfirmationIsSaidOutLoudTest {
         System.setProperty(CommandApproval.PROPERTY, "manual");
         // The case that matters. asModelDrivenWork turns prompts off for the step, and the notice
         // this produces is captured with the rest of the command's output, so the model reads it.
-        String printed = InteractivePrompts.asModelDrivenWork(
-                AskippedConfirmationIsSaidOutLoudTest::atPreviewStep);
+        EditCommand edit    = TestServices.create().command(EditCommand.class);
+        String      printed = InteractivePrompts.asModelDrivenWork(() -> atPreviewStep(edit));
 
         assertThat(printed)
                 .contains("without confirmation")
@@ -100,14 +100,13 @@ class AskippedConfirmationIsSaidOutLoudTest {
         // Prompts off by preference rather than by circumstance: there is a terminal, and the user
         // asked not to be stopped. Naming the setting tells them what to change to get the question
         // back.
-        Configuration config = new Configuration();
-        config.getUi().setInteractivePrompts(false);
-        ConfigManager manager = mock(ConfigManager.class);
-        when(manager.getConfig()).thenReturn(config);
-
-        try (MockedStatic<ConfigManager> configured = mockStatic(ConfigManager.class)) {
-            configured.when(ConfigManager::getInstance).thenReturn(manager);
-            assertThat(atPreviewStep()).contains("ui.interactivePrompts is off");
+        TestServices services = TestServices.create();
+        services.settings().getUi().setInteractivePrompts(false);
+        try {
+            assertThat(atPreviewStep(services.command(EditCommand.class)))
+                    .contains("ui.interactivePrompts is off");
+        } finally {
+            services.settings().getUi().setInteractivePrompts(true);
         }
     }
 
@@ -115,10 +114,11 @@ class AskippedConfirmationIsSaidOutLoudTest {
     void theReasonGivenDependsOnWhyNobodyCouldBeAsked() {
         System.setProperty(InteractivePrompts.PROPERTY, "false");
 
-        assertThat(atPreviewStep())
+        EditCommand edit = TestServices.create().command(EditCommand.class);
+
+        assertThat(atPreviewStep(edit))
                 .as("the reasons are distinguishable, so the notice is worth reading")
-                .isNotEqualTo(InteractivePrompts.asModelDrivenWork(
-                        AskippedConfirmationIsSaidOutLoudTest::atPreviewStep));
+                .isNotEqualTo(InteractivePrompts.asModelDrivenWork(() -> atPreviewStep(edit)));
     }
 
     @Test
@@ -142,10 +142,11 @@ class AskippedConfirmationIsSaidOutLoudTest {
     void arunWhoseOutputIsCollectedSaysSoToo() {
         System.setProperty(InteractivePrompts.PROPERTY, "true");
 
-        String printed = CapturedRun.of(() -> {
+        EditCommand edit    = TestServices.create().command(EditCommand.class);
+        String      printed = CapturedRun.of(() -> {
             Map<String, Object> context = new HashMap<>();
             context.put("step", "preview_changes");
-            new EditCommand().executeStep(new String[]{"a-file.txt"}, context, null);
+            edit.executeStep(new String[]{"a-file.txt"}, context, null);
             return 0;
         }).output();
 

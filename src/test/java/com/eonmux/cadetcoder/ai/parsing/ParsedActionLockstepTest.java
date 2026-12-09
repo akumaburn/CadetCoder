@@ -1,6 +1,5 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
-import com.eonmux.cadetcoder.commands.ChatCommand;
 import org.junit.Test;
 
 import java.lang.reflect.Field;
@@ -17,14 +16,14 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class ParsedActionLockstepTest {
 
-    private String[] argsOf(ChatCommand.AIAction action) throws Exception {
-        Field f = ChatCommand.AIAction.class.getDeclaredField("arguments");
+    private String[] argsOf(AIAction action) throws Exception {
+        Field f = AIAction.class.getDeclaredField("arguments");
         f.setAccessible(true);
         return (String[]) f.get(action);
     }
 
-    private String commandOf(ChatCommand.AIAction action) throws Exception {
-        Field f = ChatCommand.AIAction.class.getDeclaredField("command");
+    private String commandOf(AIAction action) throws Exception {
+        Field f = AIAction.class.getDeclaredField("command");
         f.setAccessible(true);
         return (String) f.get(action);
     }

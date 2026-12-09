@@ -13,9 +13,10 @@ import java.util.List;
  * word, so a kind added later got a branch copied from whichever one was nearest and the differences
  * between them stopped meaning anything.</p>
  *
- * <p>Said once and applied to a table, adding a kind is a row. The table is a switch over the kinds
- * rather than a map of them, so a kind added without a row does not fall through to a default
- * rendering that nobody looked at -- it fails to compile.</p>
+ * <p>Said once and applied to a table, adding a kind is a row. The table is the
+ * {@link LogEntryType} constants themselves, each of which must name its {@link Shape}, so a kind
+ * added without a row does not fall through to a default rendering that nobody looked at -- it
+ * fails to compile.</p>
  */
 final class SessionLogLine {
 
@@ -26,7 +27,7 @@ final class SessionLogLine {
     }
 
     /** What follows the colon. */
-    private enum Head { MESSAGE, SHORTENED_MESSAGE, SOURCE }
+    enum Head { MESSAGE, SHORTENED_MESSAGE, SOURCE }
 
     /**
      * One thing recorded alongside an entry, and how it is shown.
@@ -35,15 +36,21 @@ final class SessionLogLine {
      * @param name the name it is shown under
      * @param unit what it is measured in, appended to the value; empty if it is not a measurement
      */
-    private record Detail(String key, String name, String unit) {
-        private Detail(String key, String name) {
+    record Detail(String key, String name, String unit) {
+        Detail(String key, String name) {
             this(key, name, "");
         }
     }
 
-    /** How one kind of entry is written. */
-    private record Shape(String label, Head head, List<Detail> details) {
-        private Shape(String label, Head head, Detail... details) {
+    /**
+     * How one kind of entry is written.
+     *
+     * @param label   the name the line starts with
+     * @param head    what follows the colon
+     * @param details what else is shown, in order, when it was recorded
+     */
+    record Shape(String label, Head head, List<Detail> details) {
+        Shape(String label, Head head, Detail... details) {
             this(label, head, List.of(details));
         }
     }
@@ -55,13 +62,13 @@ final class SessionLogLine {
      * @return the line, without its timestamp, which the writer puts in front of it
      */
     static String from(SessionLogEntry entry) {
-        Shape         shape = shapeOf(entry.type);
+        Shape         shape = entry.type().readableShape();
         StringBuilder line  = new StringBuilder(shape.label()).append(": ")
                                                               .append(head(entry, shape.head()));
         for (Detail detail : shape.details()) {
-            if (entry.metadata.containsKey(detail.key())) {
+            if (entry.metadata().containsKey(detail.key())) {
                 line.append(" | ").append(detail.name()).append(": ")
-                    .append(entry.metadata.get(detail.key())).append(detail.unit());
+                    .append(entry.metadata().get(detail.key())).append(detail.unit());
             }
         }
         appendFailure(line, entry);
@@ -70,24 +77,24 @@ final class SessionLogLine {
 
     private static String head(SessionLogEntry entry, Head head) {
         return switch (head) {
-            case MESSAGE           -> entry.message;
-            case SHORTENED_MESSAGE -> shortened(entry.message);
-            case SOURCE            -> entry.source;
+            case MESSAGE           -> entry.message();
+            case SHORTENED_MESSAGE -> shortened(entry.message());
+            case SOURCE            -> entry.source();
         };
     }
 
     /**
      * Adds the failure an entry carries, whatever kind of entry it is.
      *
-     * <p>Only errors carry one today, and only errors used to show one. Tying it to the kind was
-     * the fragile half of that: an exception attached to any other kind was written to the JSON
-     * record and left out of the readable line, so the two files disagreed about the same
-     * event.</p>
+     * <p>Only errors carry one today. Tying it to the kind would be fragile: an exception attached
+     * to any other kind would be written to the JSON record and left out of the readable line, so
+     * the two files would disagree about the same event.</p>
      */
     private static void appendFailure(StringBuilder line, SessionLogEntry entry) {
-        if (entry.failure != null) {
-            line.append(" | Exception: ").append(entry.failure.type).append(": ")
-                .append(entry.failure.message);
+        SessionLogEntry.LoggedFailure failure = entry.failure();
+        if (failure != null) {
+            line.append(" | Exception: ").append(failure.type()).append(": ")
+                .append(failure.message());
         }
     }
 
@@ -107,40 +114,5 @@ final class SessionLogLine {
         return text.substring(0, SHOWN_EITHER_END)
                + " ... [" + (text.length() - SHOWN_EITHER_END * 2) + " chars] ... "
                + text.substring(text.length() - SHOWN_EITHER_END);
-    }
-
-    private static Shape shapeOf(LogEntryType type) {
-        return switch (type) {
-            case USER_INPUT     -> new Shape("USER_INPUT", Head.MESSAGE);
-            case COMMAND_START  -> new Shape("COMMAND_START", Head.MESSAGE,
-                                             new Detail("args", "Args"));
-            case COMMAND_OUTPUT -> new Shape("OUTPUT", Head.SHORTENED_MESSAGE);
-            case COMMAND_END    -> new Shape("COMMAND_END", Head.MESSAGE,
-                                             new Detail("exitCode", "Exit Code"),
-                                             new Detail("duration", "Duration", "ms"));
-            case AI_REQUEST     -> new Shape("AI_REQUEST", Head.SOURCE,
-                                             new Detail("model", "Model"),
-                                             new Detail("promptLength", "Prompt Length"));
-            case AI_RESPONSE    -> new Shape("AI_RESPONSE", Head.SOURCE,
-                                             new Detail("responseLength", "Response Length"),
-                                             new Detail("duration", "Duration", "ms"));
-            case LLM_REQUEST    -> new Shape("LLM_REQUEST", Head.MESSAGE,
-                                             new Detail("model", "Model"),
-                                             new Detail("payloadSize", "Payload Size", " bytes"));
-            case LLM_RESPONSE   -> new Shape("LLM_RESPONSE", Head.MESSAGE,
-                                             new Detail("model", "Model"),
-                                             new Detail("duration", "Duration", "ms"),
-                                             new Detail("responseSize", "Response Size", " bytes"));
-            case FILE_OPERATION -> new Shape("FILE_OP", Head.MESSAGE,
-                                             new Detail("path", "Path"),
-                                             new Detail("success", "Success"));
-            case ERROR          -> new Shape("ERROR", Head.MESSAGE);
-            case SESSION_EVENT  -> new Shape("SESSION", Head.MESSAGE);
-            case SECURITY_EVENT -> new Shape("SECURITY", Head.MESSAGE,
-                                             new Detail("allowed", "Allowed"),
-                                             new Detail("outcome", "Outcome"));
-            case PERFORMANCE    -> new Shape("PERFORMANCE", Head.MESSAGE,
-                                             new Detail("duration", "Duration", "ms"));
-        };
     }
 }

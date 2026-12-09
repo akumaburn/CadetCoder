@@ -1,7 +1,6 @@
 package com.eonmux.cadetcoder.timers;
 
-import org.junit.After;
-import org.junit.Before;
+import com.eonmux.cadetcoder.testing.TestClock;
 import org.junit.Test;
 
 import java.time.Duration;
@@ -28,18 +27,8 @@ public class AfiringIsSpentOnlyWhenTheModelHasSeenItTest {
 
     private static final Duration EVERY_MINUTE = Duration.ofMinutes(1);
 
-    private Instant start;
-
-    @Before
-    public void clearTimers() {
-        TimerRegistry.clearAll();
-        start = Instant.parse("2026-09-13T10:00:00Z");
-    }
-
-    @After
-    public void leaveNothingRunning() {
-        TimerRegistry.clearAll();
-    }
+    private final TimerRegistry timers = new TimerRegistry(TestClock.standing());
+    private final Instant       start  = Instant.parse("2026-09-13T10:00:00Z");
 
     private Instant aMinuteLater() {
         return start.plus(EVERY_MINUTE);
@@ -47,13 +36,13 @@ public class AfiringIsSpentOnlyWhenTheModelHasSeenItTest {
 
     @Test
     public void aturnThatNeverAskedTheModelGivesTheFiringBack() {
-        TimerRegistry.create("check the build", EVERY_MINUTE, AgentTimer.UNLIMITED, start);
+        timers.create("check the build", EVERY_MINUTE, AgentTimer.UNLIMITED, start);
 
-        List<TimerFiring> withdrawn = TimerRegistry.takeDue(aMinuteLater());
+        List<TimerFiring> withdrawn = timers.takeDue(aMinuteLater());
         assertThat(withdrawn).hasSize(1);
-        assertThat(TimerRegistry.returnUndelivered()).isEqualTo(1);
+        assertThat(timers.returnUndelivered()).isEqualTo(1);
 
-        List<TimerFiring> again = TimerRegistry.takeDue(aMinuteLater());
+        List<TimerFiring> again = timers.takeDue(aMinuteLater());
         assertThat(again).hasSize(1);
         assertThat(again.get(0).nonce())
                 .as("the firing that was never seen is still the first one")
@@ -63,13 +52,13 @@ public class AfiringIsSpentOnlyWhenTheModelHasSeenItTest {
 
     @Test
     public void afiringTheModelHasSeenIsNotOfferedAgain() {
-        TimerRegistry.create("check the build", EVERY_MINUTE, AgentTimer.UNLIMITED, start);
+        timers.create("check the build", EVERY_MINUTE, AgentTimer.UNLIMITED, start);
 
-        assertThat(TimerRegistry.takeDue(aMinuteLater())).hasSize(1);
-        TimerRegistry.delivered();
+        assertThat(timers.takeDue(aMinuteLater())).hasSize(1);
+        timers.delivered();
 
-        assertThat(TimerRegistry.takeDue(aMinuteLater())).isEmpty();
-        assertThat(TimerRegistry.returnUndelivered())
+        assertThat(timers.takeDue(aMinuteLater())).isEmpty();
+        assertThat(timers.returnUndelivered())
                 .as("nothing is owed back once it has been delivered")
                 .isZero();
     }
@@ -77,48 +66,48 @@ public class AfiringIsSpentOnlyWhenTheModelHasSeenItTest {
     /** The last firing of a limited timer is the one most worth not losing. */
     @Test
     public void thelastFiringOfAlimitedTimerComesBackToo() {
-        TimerRegistry.create("check the build once", EVERY_MINUTE, 1, start);
+        timers.create("check the build once", EVERY_MINUTE, 1, start);
 
-        assertThat(TimerRegistry.takeDue(aMinuteLater())).hasSize(1);
-        assertThat(TimerRegistry.active())
+        assertThat(timers.takeDue(aMinuteLater())).hasSize(1);
+        assertThat(timers.active())
                 .as("a spent timer is forgotten as it fires")
                 .isEmpty();
 
-        assertThat(TimerRegistry.returnUndelivered()).isEqualTo(1);
-        assertThat(TimerRegistry.active()).hasSize(1);
-        assertThat(TimerRegistry.takeDue(aMinuteLater())).hasSize(1);
+        assertThat(timers.returnUndelivered()).isEqualTo(1);
+        assertThat(timers.active()).hasSize(1);
+        assertThat(timers.takeDue(aMinuteLater())).hasSize(1);
     }
 
     @Test
     public void aturnWithNothingDueHasNothingToGiveBack() {
-        TimerRegistry.create("check the build", EVERY_MINUTE, AgentTimer.UNLIMITED, start);
+        timers.create("check the build", EVERY_MINUTE, AgentTimer.UNLIMITED, start);
 
-        assertThat(TimerRegistry.takeDue(start)).isEmpty();
+        assertThat(timers.takeDue(start)).isEmpty();
 
-        assertThat(TimerRegistry.returnUndelivered()).isZero();
-        assertThat(TimerRegistry.active()).hasSize(1);
+        assertThat(timers.returnUndelivered()).isZero();
+        assertThat(timers.active()).hasSize(1);
     }
 
     /** Confirming delivery twice, or with nothing withdrawn, changes nothing. */
     @Test
     public void confirmingNothingIsHarmless() {
-        TimerRegistry.delivered();
-        TimerRegistry.delivered();
+        timers.delivered();
+        timers.delivered();
 
-        assertThat(TimerRegistry.active()).isEmpty();
+        assertThat(timers.active()).isEmpty();
     }
 
     /** A scope that has ended owes nothing, so nothing can be put back into it. */
     @Test
     public void afinishedScopeCannotBeRefilled() {
-        TimerScope.in("Worker 1", () -> {
-            TimerRegistry.create("check the build", EVERY_MINUTE, AgentTimer.UNLIMITED, start);
-            assertThat(TimerRegistry.takeDue(aMinuteLater())).hasSize(1);
+        TimerScope.in("Worker 1", timers::forget, () -> {
+            timers.create("check the build", EVERY_MINUTE, AgentTimer.UNLIMITED, start);
+            assertThat(timers.takeDue(aMinuteLater())).hasSize(1);
         });
 
-        TimerScope.in("Worker 1", () -> {
-            assertThat(TimerRegistry.returnUndelivered()).isZero();
-            assertThat(TimerRegistry.active()).isEmpty();
+        TimerScope.in("Worker 1", timers::forget, () -> {
+            assertThat(timers.returnUndelivered()).isZero();
+            assertThat(timers.active()).isEmpty();
         });
     }
 }

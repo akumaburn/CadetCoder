@@ -9,7 +9,7 @@ import java.util.HashMap;
  * Represents a parsed AI response with validation results, confidence scores, and extracted actions.
  * This class encapsulates the results of the multi-tier parsing process.
  */
-public class ParsedResponse {
+public final class ParsedResponse {
     
     public enum ParseResult {
         SUCCESS,           // Successfully parsed with high confidence
@@ -46,88 +46,99 @@ public class ParsedResponse {
     private final String originalResponse;
     private final long processingTimeMs;
     
-    public ParsedResponse(ParseResult result, ParsingStrategy strategyUsed, String originalResponse) {
-        this.result = result;
-        this.strategyUsed = strategyUsed;
-        this.originalResponse = originalResponse;
-        this.actions = new ArrayList<>();
-        this.errors = new ArrayList<>();
-        this.warnings = new ArrayList<>();
-        this.metadata = new HashMap<>();
-        this.confidence = 0.0;
-        this.processingTimeMs = 0;
+    private ParsedResponse(Builder builder) {
+        this.result           = builder.result;
+        this.strategyUsed     = builder.strategyUsed;
+        this.actions          = new ArrayList<>(builder.actions);
+        this.confidence       = builder.confidence;
+        this.originalResponse = builder.originalResponse;
+        this.processingTimeMs = builder.processingTimeMs;
+        this.errors           = new ArrayList<>(builder.errors);
+        this.warnings         = new ArrayList<>(builder.warnings);
+        this.metadata         = new HashMap<>(builder.metadata);
     }
-    
-    public ParsedResponse(ParseResult result, ParsingStrategy strategyUsed, List<ParsedAction> actions, 
-                         double confidence, String originalResponse, long processingTimeMs) {
-        this.result = result;
-        this.strategyUsed = strategyUsed;
-        this.actions = new ArrayList<>(actions);
-        this.confidence = confidence;
-        this.originalResponse = originalResponse;
-        this.processingTimeMs = processingTimeMs;
-        this.errors = new ArrayList<>();
-        this.warnings = new ArrayList<>();
-        this.metadata = new HashMap<>();
+
+    /**
+     * What every strategy reports for a reply with nothing in it.
+     *
+     * @param strategy  the strategy that was asked
+     * @param response  the reply, null or blank
+     * @param startTime when the parse began, in epoch milliseconds
+     * @return an {@link ParseResult#EMPTY_RESPONSE} result
+     */
+    static ParsedResponse emptyResponse(ParsingStrategy strategy, String response, long startTime) {
+        return new Builder(ParseResult.EMPTY_RESPONSE, strategy, response)
+            .addError("Empty or null response")
+            .setProcessingTime(System.currentTimeMillis() - startTime)
+            .build();
     }
-    
-    // Builder pattern for complex construction
+
+    /**
+     * Collects a parse's outcome step by step. Not thread-safe; each parse builds its own.
+     */
     public static class Builder {
-        private ParseResult result;
-        private ParsingStrategy strategyUsed;
-        private List<ParsedAction> actions = new ArrayList<>();
-        private double confidence = 0.0;
-        private List<String> errors = new ArrayList<>();
-        private List<String> warnings = new ArrayList<>();
-        private Map<String, Object> metadata = new HashMap<>();
-        private String originalResponse;
-        private long processingTimeMs = 0;
-        
+        private final ParseResult         result;
+        private final ParsingStrategy     strategyUsed;
+        private final List<ParsedAction>  actions  = new ArrayList<>();
+        private       double              confidence;
+        private final List<String>        errors   = new ArrayList<>();
+        private final List<String>        warnings = new ArrayList<>();
+        private final Map<String, Object> metadata = new HashMap<>();
+        private final String              originalResponse;
+        private       long                processingTimeMs;
+
         public Builder(ParseResult result, ParsingStrategy strategyUsed, String originalResponse) {
             this.result = result;
             this.strategyUsed = strategyUsed;
             this.originalResponse = originalResponse;
         }
-        
+
         public Builder addAction(ParsedAction action) {
             this.actions.add(action);
             return this;
         }
-        
+
+        /**
+         * Adds every action, in order.
+         *
+         * @param parsed the actions the parse produced
+         * @return this builder
+         */
+        public Builder addActions(List<ParsedAction> parsed) {
+            this.actions.addAll(parsed);
+            return this;
+        }
+
         public Builder setConfidence(double confidence) {
             this.confidence = confidence;
             return this;
         }
-        
+
         public Builder addError(String error) {
             this.errors.add(error);
             return this;
         }
-        
+
         public Builder addWarning(String warning) {
             this.warnings.add(warning);
             return this;
         }
-        
+
         public Builder addMetadata(String key, Object value) {
             this.metadata.put(key, value);
             return this;
         }
-        
+
         public Builder setProcessingTime(long timeMs) {
             this.processingTimeMs = timeMs;
             return this;
         }
-        
+
         public ParsedResponse build() {
-            ParsedResponse response = new ParsedResponse(result, strategyUsed, actions, confidence, originalResponse, processingTimeMs);
-            response.errors.addAll(this.errors);
-            response.warnings.addAll(this.warnings);
-            response.metadata.putAll(this.metadata);
-            return response;
+            return new ParsedResponse(this);
         }
     }
-    
+
     // Getters
     public ParseResult getResult() {
         return result;
@@ -209,31 +220,27 @@ public class ParsedResponse {
         sb.append("  Confidence: ").append(String.format("%.2f", confidence)).append("\n");
         sb.append("  Actions found: ").append(actions.size()).append("\n");
         sb.append("  Processing time: ").append(processingTimeMs).append("ms\n");
-        
-        if (hasErrors()) {
-            sb.append("  Errors:\n");
-            for (String error : errors) {
-                sb.append("    - ").append(error).append("\n");
-            }
-        }
-        
-        if (hasWarnings()) {
-            sb.append("  Warnings:\n");
-            for (String warning : warnings) {
-                sb.append("    - ").append(warning).append("\n");
-            }
-        }
-        
+        appendListing(sb, "Errors", errors);
+        appendListing(sb, "Warnings", warnings);
         if (!metadata.isEmpty()) {
             sb.append("  Metadata:\n");
             for (Map.Entry<String, Object> entry : metadata.entrySet()) {
                 sb.append("    ").append(entry.getKey()).append(": ").append(entry.getValue()).append("\n");
             }
         }
-        
         return sb.toString();
     }
-    
+
+    private static void appendListing(StringBuilder sb, String heading, List<String> entries) {
+        if (entries.isEmpty()) {
+            return;
+        }
+        sb.append("  ").append(heading).append(":\n");
+        for (String entry : entries) {
+            sb.append("    - ").append(entry).append("\n");
+        }
+    }
+
     @Override
     public String toString() {
         return String.format("ParsedResponse{result=%s, strategy=%s, actions=%d, confidence=%.2f}", 

@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.ai.providers;
 
 import com.eonmux.cadetcoder.net.LLMBackend;
+import com.eonmux.cadetcoder.testing.TestClock;
 import org.junit.Test;
 
 import java.util.Map;
@@ -22,9 +23,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class AproviderThatWasNeverToldWhereItLivesSaysSoTest {
 
     private static LLMBackend backendFor(String providerId, Map<String, String> options) {
-        ProviderConnector connector = ProviderRegistry.getInstance().get(providerId);
+        ProviderConnector connector = new ProviderRegistry().get(providerId);
         assertThat(connector).as(providerId + " is a registered connector").isNotNull();
-        return connector.createBackend("some-model", "a-key", options);
+        return connector.onClock(TestClock.standing()).createBackend("some-model", "a-key", options);
     }
 
     /** True only when the environment is not already carrying the id the option would supply. */

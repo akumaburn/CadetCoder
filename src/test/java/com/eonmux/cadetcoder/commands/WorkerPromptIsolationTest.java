@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.ui.OutputCapture;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -21,7 +22,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class WorkerPromptIsolationTest {
 
     /** An interactive process: the case where prompting would otherwise be allowed. */
-    private final UserAsk ask = new UserAsk(true);
+    private final UserAsk ask = UserAsk.ofPerson(TestServices.create().conversation().standIn());
 
     @Test
     @DisplayName("A thread whose output is collected may not ask the user anything")

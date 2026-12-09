@@ -1,8 +1,8 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.OutputFormatter;
 import com.eonmux.cadetcoder.ui.InteractivePrompts;
 import com.eonmux.cadetcoder.ui.OutputCapture;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
 
 /**
  * The confirmation question a writing command skips when it has nobody to ask.
@@ -10,9 +10,8 @@ import com.eonmux.cadetcoder.ui.OutputCapture;
  * <h2>Why the skip is reported rather than obeyed</h2>
  *
  * <p>{@code edit} and {@code multiedit} work out a change, show it, and ask whether to apply it.
- * Neither can ask when prompts are off. Both used to apply the change anyway and say nothing, so
- * files were written under a setting whose purpose is to hold a write until somebody agrees to
- * it.</p>
+ * Neither can ask when prompts are off. Applying the change anyway and saying nothing would write
+ * files under a setting whose purpose is to hold a write until somebody agrees to it.</p>
  *
  * <p>Refusing instead would make both commands unusable for every agent run, because
  * {@link InteractivePrompts#asModelDrivenWork} turns prompts off for the duration of a step: a
@@ -24,6 +23,8 @@ import com.eonmux.cadetcoder.ui.OutputCapture;
  * <p>Because it is one rule. It was written into {@code edit} alone, and {@code multiedit} -- the
  * same gate, the same three circumstances -- stayed silent. Two copies of one sentence drift, and
  * the copy that drifts is the one nobody reads.</p>
+ *
+ * <p>Thread-safe: it holds no state.</p>
  */
 final class SkippedConsent {
 

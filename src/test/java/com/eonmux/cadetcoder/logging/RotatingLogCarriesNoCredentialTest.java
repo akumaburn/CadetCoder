@@ -1,9 +1,10 @@
 package com.eonmux.cadetcoder.logging;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.testing.Await;
 import com.eonmux.cadetcoder.ui.ThemedOutputFormatter;
+import org.junit.Before;
 import org.junit.Test;
 
 import java.io.IOException;
@@ -36,8 +37,14 @@ public class RotatingLogCarriesNoCredentialTest {
      */
     private final String secret = "sk-live-" + UUID.randomUUID().toString().replace("-", "");
 
+    @Before
+    public void logByTheRunsConfiguration() {
+        TestServices.create();
+        CadetLogger.reopenLogFile();
+    }
+
     private static Path configuredLogFile() {
-        Configuration config = ConfigManager.getInstance().getConfig();
+        Configuration config = LoggingConfiguration.current().orElseThrow();
         Path declared = Paths.get(config.getLogging().getLogFile());
         return declared.isAbsolute() ? declared : Paths.get(config.getBaseDir()).resolve(declared);
     }

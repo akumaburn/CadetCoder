@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -27,7 +28,7 @@ public class AgentBudgetTest {
 
     @Test
     public void theUsageStatesThatThereIsNoDefaultLimit() {
-        String usage = new AgentCommand().getUsage();
+        String usage = TestServices.create().command(AgentCommand.class).getUsage();
 
         assertThat(usage)
                 .contains("--max-steps")

@@ -27,6 +27,7 @@ public record Progress(int deliberation, int certifiedOk, int mismatches, int le
     /** How much of a digest a progress line shows. */
     private static final int DIGEST_SHOWN = 8;
 
+    /** The progress as a plain value, as it is recorded. */
     public Map<String, Object> toValue() {
         Map<String, Object> value = new LinkedHashMap<>();
         value.put("deliberation", deliberation);
@@ -38,6 +39,7 @@ public record Progress(int deliberation, int certifiedOk, int mismatches, int le
         return Map.copyOf(value);
     }
 
+    /** The progress as one line of a report. */
     public String render() {
         return "#" + deliberation + " certified=" + certifiedOk + " wrong=" + mismatches
                + " ledger=" + ledgerLength + " actions=" + actions + " model=" + shortDigest();

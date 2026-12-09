@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.net;
 
-import com.eonmux.cadetcoder.ai.PromptData;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.testing.TestClock;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.After;
 import org.junit.Before;
@@ -27,10 +28,12 @@ public class PromptCacheBreakpointTest {
     private static final String BIG_SYSTEM = "S".repeat(5000);
     private static final String BIG_USER   = "U".repeat(5000);
 
+    /** Which models refused a breakpoint, as a run that has sent nothing yet knows it. */
+    private final PromptCachePolicy policy = new PromptCachePolicy();
+
     @Before
     @After
-    public void clearLatch() {
-        PromptCachePolicy.resetForTesting();
+    public void clearTheSwitch() {
         System.clearProperty(PromptCachePolicy.ENABLED_PROPERTY);
     }
 
@@ -40,9 +43,12 @@ public class PromptCacheBreakpointTest {
     @SuppressWarnings("unchecked")
     public void anthropicMarksTheSystemAndUserBlocksWithEphemeralCacheControl() {
         AnthropicBackend backend =
-                new AnthropicBackend("claude-x", "https://example.invalid/v1", "key");
+                new AnthropicBackend(
+                        settings("claude-x").baseUrl("https://example.invalid/v1")
+                                            .apiKey("key").build());
 
-        Map<String, Object> body = backend.buildBody(BIG_SYSTEM, BIG_USER, 0.2f, 1024, true);
+        Map<String, Object> body = backend.buildBody(new PromptData(BIG_SYSTEM, BIG_USER),
+                0.2f, 1024, CacheBreakpoints.PLACED);
 
         List<Map<String, Object>> system = (List<Map<String, Object>>) body.get("system");
         assertThat(system).hasSize(1);
@@ -57,9 +63,12 @@ public class PromptCacheBreakpointTest {
     @Test
     public void anthropicKeepsPlainStringContentWhenBreakpointsAreOff() {
         AnthropicBackend backend =
-                new AnthropicBackend("claude-x", "https://example.invalid/v1", "key");
+                new AnthropicBackend(
+                        settings("claude-x").baseUrl("https://example.invalid/v1")
+                                            .apiKey("key").build());
 
-        Map<String, Object> body = backend.buildBody(BIG_SYSTEM, BIG_USER, 0.2f, 1024, false);
+        Map<String, Object> body = backend.buildBody(new PromptData(BIG_SYSTEM, BIG_USER),
+                0.2f, 1024, CacheBreakpoints.NONE);
 
         assertThat(body.get("system")).isInstanceOf(String.class);
         assertThat(MAPPER.valueToTree(body).toString()).doesNotContain("cache_control");
@@ -68,10 +77,13 @@ public class PromptCacheBreakpointTest {
     @Test
     public void anthropicUsesAtMostTwoBreakpointsWellInsideTheLimitOfFour() throws Exception {
         AnthropicBackend backend =
-                new AnthropicBackend("claude-x", "https://example.invalid/v1", "key");
+                new AnthropicBackend(
+                        settings("claude-x").baseUrl("https://example.invalid/v1")
+                                            .apiKey("key").build());
 
         String json = MAPPER.writeValueAsString(
-                backend.buildBody(BIG_SYSTEM, BIG_USER, 0.2f, 1024, true));
+                backend.buildBody(new PromptData(BIG_SYSTEM, BIG_USER),
+                        0.2f, 1024, CacheBreakpoints.PLACED));
 
         assertThat(json.split("cache_control", -1).length - 1)
                 .as("Anthropic permits four; two is the whole prompt")
@@ -84,9 +96,11 @@ public class PromptCacheBreakpointTest {
     @SuppressWarnings("unchecked")
     public void bedrockAppendsACachePointBlockAfterEachContentBlock() {
         AmazonBedrockBackend backend =
-                new AmazonBedrockBackend("model-x", null, "us-east-1", "bearer", null);
+                new AmazonBedrockBackend(
+                        settings("model-x").region("us-east-1").apiKey("bearer").build());
 
-        Map<String, Object> body = backend.buildBody(BIG_SYSTEM, BIG_USER, 0.2f, 1024, true);
+        Map<String, Object> body = backend.buildBody(new PromptData(BIG_SYSTEM, BIG_USER),
+                0.2f, 1024, CacheBreakpoints.PLACED);
 
         List<Map<String, Object>> system = (List<Map<String, Object>>) body.get("system");
         assertThat(system).hasSize(2);
@@ -103,9 +117,11 @@ public class PromptCacheBreakpointTest {
     @SuppressWarnings("unchecked")
     public void bedrockEmitsNoCachePointWhenBreakpointsAreOff() {
         AmazonBedrockBackend backend =
-                new AmazonBedrockBackend("model-x", null, "us-east-1", "bearer", null);
+                new AmazonBedrockBackend(
+                        settings("model-x").region("us-east-1").apiKey("bearer").build());
 
-        Map<String, Object> body = backend.buildBody(BIG_SYSTEM, BIG_USER, 0.2f, 1024, false);
+        Map<String, Object> body = backend.buildBody(new PromptData(BIG_SYSTEM, BIG_USER),
+                0.2f, 1024, CacheBreakpoints.NONE);
 
         List<Map<String, Object>> messages = (List<Map<String, Object>>) body.get("messages");
         assertThat((List<?>) messages.get(0).get("content")).hasSize(1);
@@ -116,9 +132,9 @@ public class PromptCacheBreakpointTest {
 
     @Test
     public void breakpointsAreSkippedForPromptsTooSmallToBeCacheable() {
-        assertThat(PromptCachePolicy.shouldMark("anthropic", "claude-x", 100)).isFalse();
-        assertThat(PromptCachePolicy.shouldMark("anthropic", "claude-x",
-                                                PromptCachePolicy.MIN_CACHEABLE_CHARS))
+        assertThat(policy.shouldMark("anthropic", "claude-x", 100)).isFalse();
+        assertThat(policy.shouldMark("anthropic", "claude-x",
+                                     PromptCachePolicy.MIN_CACHEABLE_CHARS))
                 .isTrue();
     }
 
@@ -126,7 +142,7 @@ public class PromptCacheBreakpointTest {
     public void breakpointsCanBeTurnedOffEntirely() {
         System.setProperty(PromptCachePolicy.ENABLED_PROPERTY, "false");
 
-        assertThat(PromptCachePolicy.shouldMark("anthropic", "claude-x", 100_000)).isFalse();
+        assertThat(policy.shouldMark("anthropic", "claude-x", 100_000)).isFalse();
     }
 
     /**
@@ -138,29 +154,49 @@ public class PromptCacheBreakpointTest {
      */
     @Test
     public void aRejectionNamingAcacheFieldLatchesBreakpointsOffForThatModelAlone() {
-        assertThat(PromptCachePolicy.shouldMark("amazon-bedrock", "legacy-model", 100_000)).isTrue();
+        assertThat(policy.shouldMark("amazon-bedrock", "legacy-model", 100_000)).isTrue();
 
         assertThat(PromptCachePolicy.looksLikeCacheRejection(
                 "{\"message\":\"This model doesn't support cachePoint blocks\"}")).isTrue();
-        PromptCachePolicy.disableFor("amazon-bedrock", "legacy-model");
+        policy.disableFor("amazon-bedrock", "legacy-model");
 
-        assertThat(PromptCachePolicy.shouldMark("amazon-bedrock", "legacy-model", 100_000)).isFalse();
-        assertThat(PromptCachePolicy.isDisabledFor("amazon-bedrock", "legacy-model")).isTrue();
-        assertThat(PromptCachePolicy.shouldMark("amazon-bedrock", "claude-sonnet-4-5", 100_000))
+        assertThat(policy.shouldMark("amazon-bedrock", "legacy-model", 100_000)).isFalse();
+        assertThat(policy.isDisabledFor("amazon-bedrock", "legacy-model")).isTrue();
+        assertThat(policy.shouldMark("amazon-bedrock", "claude-sonnet-4-5", 100_000))
                 .as("another model on the same provider is unaffected")
                 .isTrue();
-        assertThat(PromptCachePolicy.shouldMark("anthropic", "legacy-model", 100_000))
+        assertThat(policy.shouldMark("anthropic", "legacy-model", 100_000))
                 .as("one provider's rejection must not disable another's")
                 .isTrue();
     }
 
     @Test
     public void themodelNameIsMatchedWithoutRegardToCase() {
-        PromptCachePolicy.disableFor("anthropic", "Claude-Sonnet-4-5");
+        policy.disableFor("anthropic", "Claude-Sonnet-4-5");
 
-        assertThat(PromptCachePolicy.isDisabledFor("anthropic", "claude-sonnet-4-5"))
+        assertThat(policy.isDisabledFor("anthropic", "claude-sonnet-4-5"))
                 .as("a model id comes from whatever the user typed")
                 .isTrue();
+    }
+
+    /**
+     * Latches are kept for a bounded number of models. Asking about a latch counts as using it, so
+     * a model still being asked keeps its latch over one nobody asks about.
+     */
+    @Test
+    public void pastTheMostLatchedTheLatchLeastRecentlyAskedAboutIsGivenUp() {
+        policy.disableFor("anthropic", "legacy-model");
+        for (int other = 1; other < PromptCachePolicy.MOST_LATCHED; other++) {
+            policy.disableFor("anthropic", "other-" + other);
+        }
+        assertThat(policy.isDisabledFor("anthropic", "legacy-model")).isTrue();
+
+        policy.disableFor("anthropic", "other-" + PromptCachePolicy.MOST_LATCHED);
+
+        assertThat(policy.isDisabledFor("anthropic", "other-1"))
+                .as("the latch nobody asked about since is given up, and costs one more rejection")
+                .isFalse();
+        assertThat(policy.isDisabledFor("anthropic", "legacy-model")).isTrue();
     }
 
     @Test
@@ -189,9 +225,9 @@ public class PromptCacheBreakpointTest {
     @Test
     public void plainOpenAiSendsNoBreakpointBecauseItCachesPrefixesAutomatically() throws Exception {
         OpenAICompatibleBackend backend = new OpenAICompatibleBackend(
-                "gpt-x", "https://example.invalid/v1", "key",
-                com.eonmux.cadetcoder.ai.providers.AuthScheme.BEARER, Map.of(), Map.of());
-        backend.setProviderId("openai");
+                settings("gpt-x").providerId("openai").baseUrl("https://example.invalid/v1")
+                                 .apiKey("key").authScheme(com.eonmux.cadetcoder.net.AuthScheme.BEARER)
+                                 .build());
 
         String json = renderMessages(backend);
 
@@ -203,9 +239,10 @@ public class PromptCacheBreakpointTest {
     @Test
     public void openRouterSendsABreakpointBecauseItForwardsOneToAnthropicModels() throws Exception {
         OpenAICompatibleBackend backend = new OpenAICompatibleBackend(
-                "anthropic/claude-x", "https://example.invalid/v1", "key",
-                com.eonmux.cadetcoder.ai.providers.AuthScheme.BEARER, Map.of(), Map.of());
-        backend.setProviderId("openrouter");
+                settings("anthropic/claude-x").providerId("openrouter")
+                                              .baseUrl("https://example.invalid/v1").apiKey("key")
+                                              .authScheme(com.eonmux.cadetcoder.net.AuthScheme.BEARER)
+                                              .build());
 
         String json = renderMessages(backend);
 
@@ -213,12 +250,18 @@ public class PromptCacheBreakpointTest {
     }
 
     /** Renders just the messages array a backend would send for a large prompt. */
-    private static String renderMessages(OpenAICompatibleBackend backend) throws Exception {
+    private String renderMessages(OpenAICompatibleBackend backend) throws Exception {
         PromptData promptData = new PromptData(BIG_SYSTEM, BIG_USER, "plain");
-        boolean marks = backend.supportsInlineCacheBreakpoints()
-                && PromptCachePolicy.shouldMark(backend.providerId(), backend.getModelName(),
-                                                BIG_SYSTEM.length() + BIG_USER.length());
+        boolean marked = backend.supportsInlineCacheBreakpoints()
+                && policy.shouldMark(backend.providerId(), backend.getModelName(),
+                                     BIG_SYSTEM.length() + BIG_USER.length());
+        InlineCacheMarker marks = marked ? InlineCacheMarker.CACHE_CONTROL : InlineCacheMarker.NONE;
 
         return MAPPER.writeValueAsString(backend.buildMessages(promptData, marks));
+    }
+
+    /** @return the settings of a backend for {@code model}, on a clock that stands still */
+    private static BackendSettings.Builder settings(String model) {
+        return BackendSettings.builder(model).clock(TestClock.standing());
     }
 }

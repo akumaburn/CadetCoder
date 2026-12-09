@@ -4,8 +4,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
-import static com.eonmux.cadetcoder.ai.parsing.ActionArguments.flagTrue;
-import static com.eonmux.cadetcoder.ai.parsing.ParsedAction.asString;
+import static com.eonmux.cadetcoder.ai.parsing.ParameterValues.asString;
+import static com.eonmux.cadetcoder.ai.parsing.ParameterValues.firstString;
+import static com.eonmux.cadetcoder.ai.parsing.ParameterValues.flagTrue;
 
 /**
  * How the commands that look things up want to be asked: the two searchers, the globber, and the
@@ -20,7 +21,54 @@ import static com.eonmux.cadetcoder.ai.parsing.ParsedAction.asString;
  */
 final class SearchActionArguments {
 
+    /** The grep switches that follow the path, in the order they are written. */
+    private static final List<Switch> GREP_SWITCHES = List.of(
+            Switch.of("--ignore-case", "ignore_case", "ignore-case", "case_insensitive", "caseInsensitive"),
+            Switch.of("--line-number", "line_number", "line-number", "line_numbers", "lineNumber"),
+            Switch.of("--count", "count"),
+            Switch.of("--files-with-matches", "files_with_matches", "files-with-matches"),
+            Switch.of("--invert-match", "invert", "invert_match", "invert-match"),
+            Switch.of("--word", "word", "whole_word", "whole-word"),
+            Switch.of("--line", "line", "whole_line", "whole-line"),
+            Switch.of("--case-sensitive", "case_sensitive", "case-sensitive"));
+
+    /** The grep switches written after the context options. */
+    private static final List<Switch> GREP_OUTPUT_SWITCHES = List.of(
+            Switch.of("--column", "column"),
+            Switch.of("--no-line-number", "no-line-number", "no_line_number"));
+
+    /** The glob switches, written after its options. */
+    private static final List<Switch> GLOB_SWITCHES = List.of(
+            Switch.of("--reverse", "reverse"),
+            Switch.of("--include-dirs", "include-dirs", "include_dirs", "includeDirs"),
+            Switch.of("--full-path", "full-path", "full_path", "fullPath"));
+
     private SearchActionArguments() {}
+
+    /**
+     * One flag that takes no value, and the parameter spellings that ask for it.
+     *
+     * @param option the flag as the command takes it
+     * @param keys   the parameter spellings a model may use for it
+     */
+    private record Switch(String option, List<String> keys) {
+
+        static Switch of(String option, String... keys) {
+            return new Switch(option, List.of(keys));
+        }
+
+        void addTo(List<String> args, Map<String, Object> parameters) {
+            if (flagTrue(parameters, keys.toArray(String[]::new))) {
+                args.add(option);
+            }
+        }
+    }
+
+    private static void addSwitches(List<String> args, Map<String, Object> parameters, List<Switch> switches) {
+        for (Switch flag : switches) {
+            flag.addTo(args, parameters);
+        }
+    }
 
     /**
      * {@code search <query>} and nothing else -- no path, no flags.
@@ -33,10 +81,7 @@ final class SearchActionArguments {
     static ActionArgv search(ParsedAction action) {
         Map<String, Object> parameters = action.parameters();
         List<String>        args       = new ArrayList<>();
-        String query = asString(parameters.get("query"));
-        if (query == null) {
-            query = asString(parameters.get("pattern"));
-        }
+        String query = firstString(parameters, "query", "pattern");
         if (query != null) {
             args.add(query);
         }
@@ -56,46 +101,14 @@ final class SearchActionArguments {
         addOption(args, "--include", asString(parameters.get("include")));
         addOption(args, "--exclude", asString(parameters.get("exclude")));
         addOption(args, "--path", asString(parameters.get("path")));
-        if (flagTrue(parameters, "ignore_case", "ignore-case", "case_insensitive", "caseInsensitive")) {
-            args.add("--ignore-case");
-        }
-        if (flagTrue(parameters, "line_number", "line-number", "line_numbers", "lineNumber")) {
-            args.add("--line-number");
-        }
-        if (flagTrue(parameters, "count")) {
-            args.add("--count");
-        }
-        if (flagTrue(parameters, "files_with_matches", "files-with-matches")) {
-            args.add("--files-with-matches");
-        }
-        if (flagTrue(parameters, "invert", "invert_match", "invert-match")) {
-            args.add("--invert-match");
-        }
-        if (flagTrue(parameters, "word", "whole_word", "whole-word")) {
-            args.add("--word");
-        }
-        if (flagTrue(parameters, "line", "whole_line", "whole-line")) {
-            args.add("--line");
-        }
-        if (flagTrue(parameters, "case_sensitive", "case-sensitive")) {
-            args.add("--case-sensitive");
-        }
-        String maxDepth = asString(parameters.get("max-depth"));
-        if (maxDepth == null) {
-            maxDepth = asString(parameters.get("max_depth"));
-        }
-        addOption(args, "--max-depth", maxDepth);
+        addSwitches(args, parameters, GREP_SWITCHES);
+        addOption(args, "--max-depth", firstString(parameters, "max-depth", "max_depth"));
         // The lines around a match. Advertised in the catalogue and implemented by the command, so
         // an action that asks for them has to arrive carrying them.
         addOption(args, "--after-context", asString(parameters.get("after")));
         addOption(args, "--before-context", asString(parameters.get("before")));
         addOption(args, "--context", asString(parameters.get("context")));
-        if (flagTrue(parameters, "column")) {
-            args.add("--column");
-        }
-        if (flagTrue(parameters, "no-line-number", "no_line_number")) {
-            args.add("--no-line-number");
-        }
+        addSwitches(args, parameters, GREP_OUTPUT_SWITCHES);
         putPatternIn(args, pattern);
         return new ActionArgv("grep", args);
     }
@@ -114,15 +127,7 @@ final class SearchActionArguments {
         addOption(args, "--limit", asString(parameters.get("limit")));
         addOption(args, "--sort", asString(parameters.get("sort")));
         addOption(args, "--max-depth", asString(parameters.get("max-depth")));
-        if (flagTrue(parameters, "reverse")) {
-            args.add("--reverse");
-        }
-        if (flagTrue(parameters, "include-dirs", "include_dirs", "includeDirs")) {
-            args.add("--include-dirs");
-        }
-        if (flagTrue(parameters, "full-path", "full_path", "fullPath")) {
-            args.add("--full-path");
-        }
+        addSwitches(args, parameters, GLOB_SWITCHES);
         putPatternIn(args, pattern);
         return new ActionArgv("glob", args);
     }
@@ -159,17 +164,11 @@ final class SearchActionArguments {
     static ActionArgv webfetch(ParsedAction action) {
         Map<String, Object> parameters = action.parameters();
         List<String>        args       = new ArrayList<>();
-        String url = asString(parameters.get("url"));
-        if (url == null) {
-            url = asString(parameters.get("uri"));
-        }
+        String url = firstString(parameters, "url", "uri");
         if (url != null) {
             args.add(url);
         }
-        String prompt = asString(parameters.get("prompt"));
-        if (prompt == null) {
-            prompt = asString(parameters.get("question"));
-        }
+        String prompt = firstString(parameters, "prompt", "question");
         if (prompt != null) {
             args.add(prompt);
         }
@@ -182,10 +181,7 @@ final class SearchActionArguments {
     static ActionArgv websearch(ParsedAction action) {
         Map<String, Object> parameters = action.parameters();
         List<String>        args       = new ArrayList<>();
-        String query = asString(parameters.get("query"));
-        if (query == null) {
-            query = asString(parameters.get("q"));
-        }
+        String query = firstString(parameters, "query", "q");
         if (query != null) {
             args.add(query);
         }

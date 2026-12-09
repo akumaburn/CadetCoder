@@ -1,25 +1,19 @@
 package com.eonmux.cadetcoder.ai;
 
 import com.eonmux.cadetcoder.ai.metrics.ReportedUsage;
-import com.eonmux.cadetcoder.ai.metrics.RequestMetricsRecorder;
 import com.eonmux.cadetcoder.ai.metrics.TokenUsage;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
-import com.eonmux.cadetcoder.session.SessionManager;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.config.AiConfig;
+import com.eonmux.cadetcoder.test.StubbedProvider;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.mockito.MockedStatic;
 
 import java.util.HashMap;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyMap;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * What a provider reports must reach the figures the user is shown.
@@ -30,36 +24,16 @@ import static org.mockito.Mockito.when;
  */
 class ProviderUsageReachesMetricsTest {
 
-    private AIClientFactory originalFactory;
-
     @BeforeEach
-    void setUp() throws Exception {
-        System.setProperty(AIManager.RETRY_BACKOFF_PROPERTY, "0");
-        resetManager();
-        RequestMetricsRecorder.getInstance().resetAll();
+    void setUp() {
+        System.setProperty(CompletionService.RETRY_BACKOFF_PROPERTY, "0");
         ReportedUsage.clear();
     }
 
     @AfterEach
-    void tearDown() throws Exception {
-        System.clearProperty(AIManager.RETRY_BACKOFF_PROPERTY);
-        resetManager();
-        if (originalFactory != null) {
-            AIManager.setClientFactory(originalFactory);
-        }
-        RequestMetricsRecorder.getInstance().resetAll();
+    void tearDown() {
+        System.clearProperty(CompletionService.RETRY_BACKOFF_PROPERTY);
         ReportedUsage.clear();
-    }
-
-    private void resetManager() throws Exception {
-        java.lang.reflect.Field instance = AIManager.class.getDeclaredField("instance");
-        instance.setAccessible(true);
-        instance.set(null, null);
-        java.lang.reflect.Field factoryField = AIManager.class.getDeclaredField("clientFactory");
-        factoryField.setAccessible(true);
-        if (originalFactory == null) {
-            originalFactory = (AIClientFactory) factoryField.get(null);
-        }
     }
 
     /**
@@ -67,45 +41,26 @@ class ProviderUsageReachesMetricsTest {
      *
      * @param usage what the "provider" reported, or {@code null} to report nothing
      */
-    private String summaryAfterOneCompletion(TokenUsage usage) throws Exception {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class);
-             MockedStatic<SessionManager> sessionMock = mockStatic(SessionManager.class)) {
+    private String summaryAfterOneCompletion(TokenUsage usage) {
+        // The backend publishes usage as a side effect of parsing the response, exactly as the
+        // real ones do, and on the same thread.
+        TestServices services = TestServices.answeredBy(StubbedProvider.answeringWith(asked -> {
+            ReportedUsage.report(usage);
+            return "an answer";
+        }));
 
-            ConfigManager          configManager = mock(ConfigManager.class);
-            Configuration          config        = mock(Configuration.class);
-            Configuration.AiConfig aiConfig      = mock(Configuration.AiConfig.class);
-            when(aiConfig.getApiEndpoint()).thenReturn("http://localhost:8012");
-            when(aiConfig.getModel()).thenReturn("test-model");
-            when(config.getAi()).thenReturn(aiConfig);
-            when(configManager.getConfig()).thenReturn(config);
-            configMock.when(ConfigManager::getInstance).thenReturn(configManager);
-            sessionMock.when(SessionManager::getInstance).thenReturn(mock(SessionManager.class));
+        AiConfig aiConfig = services.settings().getAi();
+        aiConfig.setApiEndpoint("http://localhost:8012");
+        aiConfig.setModel("test-model");
 
-            AIClientFactory factory = mock(AIClientFactory.class);
-            LocalAIClient   local   = mock(LocalAIClient.class);
-            APIClient       api     = mock(APIClient.class);
-            when(factory.createLocalAIClient()).thenReturn(local);
-            when(factory.createAPIClient()).thenReturn(api);
-            when(local.isAvailable()).thenReturn(false);
-            when(api.isAvailable()).thenReturn(true);
-            when(api.getModelName()).thenReturn("test-api-model");
-            // The backend publishes usage as a side effect of parsing the response, exactly as the
-            // real ones now do, and on the same thread.
-            when(api.complete(any(PromptData.class), anyMap())).thenAnswer(invocation -> {
-                ReportedUsage.report(usage);
-                return "an answer";
-            });
+        services.completions().complete(new PromptData("system", "user"), new HashMap<>());
 
-            AIManager.setClientFactory(factory);
-            AIManager.getInstance().complete(new PromptData("system", "user"), new HashMap<>());
-
-            return RequestMetricsRecorder.getInstance().sessionSummary();
-        }
+        return services.completions().metrics().sessionSummary();
     }
 
     @Test
     @DisplayName("Provider-reported counts are used verbatim and are not marked as estimates")
-    void reportedUsageIsUsedAndNotMarkedApproximate() throws Exception {
+    void reportedUsageIsUsedAndNotMarkedApproximate() {
         String summary = summaryAfterOneCompletion(new TokenUsage(800, 200, 55));
 
         assertThat(summary).contains("1,000 in");
@@ -117,7 +72,7 @@ class ProviderUsageReachesMetricsTest {
 
     @Test
     @DisplayName("A provider that reports nothing still yields an estimate, marked as one")
-    void absentUsageFallsBackToAMarkedEstimate() throws Exception {
+    void absentUsageFallsBackToAMarkedEstimate() {
         String summary = summaryAfterOneCompletion(null);
 
         assertThat(summary).contains("~");

@@ -1,18 +1,15 @@
 package com.eonmux.cadetcoder.agents;
 
-import com.eonmux.cadetcoder.commands.AgentCommand;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.PerformanceConfig;
+import com.eonmux.cadetcoder.logging.DebugLogger;
 import com.eonmux.cadetcoder.timers.TimerScope;
 import com.eonmux.cadetcoder.ui.OutputCapture;
 
-import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.Callable;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -32,15 +29,17 @@ import java.util.concurrent.atomic.AtomicInteger;
  * <p>{@code AgentCommand} guards against recursion with a thread-local depth, which a new thread
  * does not inherit — so without an explicit check here, a worker could start its own pool and each
  * of those another, multiplying without bound and with no single place to notice. The guard is a
- * process-wide flag inherited deliberately: inside a worker, spawning is refused outright.</p>
+ * flag on each worker's own thread: inside a worker, spawning is refused outright.</p>
+ *
+ * <p>Thread-safe: it holds settings it only reads, and each run's state is the run's own.</p>
  */
 public final class WorkerPool {
 
     /** Workers allowed to run at once by default; the shipped value of {@code performance.threads}. */
-    public static final int DEFAULT_CONCURRENCY = Configuration.PerformanceConfig.DEFAULT_THREADS;
+    public static final int DEFAULT_CONCURRENCY = PerformanceConfig.DEFAULT_THREADS;
 
-    /** Ceiling on the concurrency, however it is asked for; above it, workers only starve each other. */
-    public static final int MAX_CONCURRENCY = 8;
+    /** Ceiling on the concurrency, however it is asked for; the most {@code performance.threads} takes. */
+    public static final int MAX_CONCURRENCY = PerformanceConfig.MAX_THREADS;
 
     /** Most workers one call may start. */
     public static final int MAX_WORKERS = 8;
@@ -49,12 +48,16 @@ public final class WorkerPool {
      * A one-run override of {@code performance.threads}, for a launcher script or a test.
      *
      * <p>The configuration is the setting a user is shown and told about; this is a way past it for
-     * one process without writing to their file. It used to be the ONLY way, which made the
-     * documented setting a lie and the working one unfindable.</p>
+     * one process without writing to their file.</p>
      */
     public static final String CONCURRENCY_PROPERTY = "cadet.workers.concurrency";
 
-    /** Set while this thread IS a worker, so nested spawning can be refused. */
+    /**
+     * Set while this thread IS a worker, so nested spawning can be refused.
+     *
+     * <p>Per-thread context, not shared state: each worker's thread sets it for itself while its
+     * task runs and clears it before the pooled thread is reused.</p>
+     */
     private static final ThreadLocal<Boolean> INSIDE_WORKER = ThreadLocal.withInitial(() -> false);
 
     /**
@@ -75,16 +78,20 @@ public final class WorkerPool {
         int run(WorkerTask task, int maxSteps);
     }
 
-    /** The real worker: a fresh agent per task, so no two workers share run state. */
-    private static final WorkerRunner AGENT_RUNNER =
-            (task, maxSteps) -> new AgentCommand().execute(arguments(task, maxSteps));
+    /** The performance settings, read whenever a run starts so a change applies to the next. */
+    private final PerformanceConfig performance;
 
-    /** @return the real worker body: a fresh agent per task */
-    public static WorkerRunner agentRunner() {
-        return AGENT_RUNNER;
-    }
+    /** Told when a worker's timer scope ends, so what the worker left behind is disposed of. */
+    private final TimerScope.Ending               ending;
 
-    private WorkerPool() {
+    /**
+     * @param performance the performance settings, which set how many workers run at once
+     * @param ending      told when a worker's timer scope ends, so the timers it set are forgotten
+     *                    and the jobs it left running are handed to the session
+     */
+    public WorkerPool(PerformanceConfig performance, TimerScope.Ending ending) {
+        this.performance = Objects.requireNonNull(performance, "performance");
+        this.ending      = Objects.requireNonNull(ending, "ending");
     }
 
     /** @return whether the calling thread is itself a worker */
@@ -93,7 +100,7 @@ public final class WorkerPool {
     }
 
     /** @return how many workers may run at once */
-    public static int concurrency() {
+    public int concurrency() {
         String override = System.getProperty(CONCURRENCY_PROPERTY);
         if (override != null) {
             try {
@@ -105,7 +112,7 @@ public final class WorkerPool {
                 // fall through to what the user's configuration says
             }
         }
-        return fromConfiguration();
+        return fromConfiguration(performance);
     }
 
     /**
@@ -117,19 +124,10 @@ public final class WorkerPool {
      * starting a run and the run is what the user asked for -- {@code config} is where an impossible
      * value is rejected, and it is, at the moment it is set.</p>
      *
+     * @param performance the performance settings
      * @return a workable concurrency, never below 1 nor above {@link #MAX_CONCURRENCY}
      */
-    private static int fromConfiguration() {
-        Configuration.PerformanceConfig performance;
-        try {
-            performance = ConfigManager.getInstance().getConfig().getPerformance();
-        } catch (RuntimeException unreadable) {
-            // Concurrency is not worth failing a run over; the shipped value is a safe answer.
-            return DEFAULT_CONCURRENCY;
-        }
-        if (performance == null) {
-            return DEFAULT_CONCURRENCY;
-        }
+    private static int fromConfiguration(PerformanceConfig performance) {
         if (!performance.isParallelProcessing()) {
             return 1;
         }
@@ -145,19 +143,10 @@ public final class WorkerPool {
      * @param tasks    what to run; at most {@link #MAX_WORKERS}
      * @param maxSteps per-worker step budget, or {@code 0} for the agent's own default
      * @param progress notified as each worker finishes, on the calling thread's behalf; may be null
+     * @param runner   what each worker does; see {@link WorkerRunner}
      * @return one result per task, in the order the tasks were given
      */
-    public static List<WorkerResult> run(List<WorkerTask> tasks, int maxSteps,
-                                         java.util.function.Consumer<WorkerResult> progress) {
-        return run(tasks, maxSteps, progress, AGENT_RUNNER);
-    }
-
-    /**
-     * As {@link #run(List, int, java.util.function.Consumer)}, with the worker body supplied.
-     *
-     * @param runner what each worker does; see {@link WorkerRunner}
-     */
-    public static List<WorkerResult> run(List<WorkerTask> tasks, int maxSteps,
+    public List<WorkerResult> run(List<WorkerTask> tasks, int maxSteps,
                                          java.util.function.Consumer<WorkerResult> progress,
                                          WorkerRunner runner) {
         if (tasks == null || tasks.isEmpty()) {
@@ -181,9 +170,21 @@ public final class WorkerPool {
      * @param runner   what each worker does
      * @return a handle on the run
      */
-    public static WorkerRun start(List<WorkerTask> tasks, int maxSteps,
+    public WorkerRun start(List<WorkerTask> tasks, int maxSteps,
                                   java.util.function.Consumer<WorkerResult> progress,
                                   WorkerRunner runner) {
+        requireStartable(tasks);
+        ExecutorService pool = Executors.newFixedThreadPool(
+                Math.min(concurrency(), tasks.size()) + 1, namedThreads());
+        WorkerRun run = new WorkerRun(tasks, pool, System.currentTimeMillis());
+
+        run.bind(pool.submit(new WorkerCoordinator(run, pool, progress,
+                                                   task -> worker(task, maxSteps, runner, run))));
+        return run;
+    }
+
+    /** Refuses a run that cannot be started: none, too many, or from inside a worker. */
+    private static void requireStartable(List<WorkerTask> tasks) {
         if (tasks == null || tasks.isEmpty()) {
             throw new IllegalArgumentException("a run needs at least one task");
         }
@@ -193,167 +194,83 @@ public final class WorkerPool {
         if (insideWorker()) {
             throw new IllegalStateException("a worker cannot start more workers");
         }
-
-        ExecutorService pool = Executors.newFixedThreadPool(
-                Math.min(concurrency(), tasks.size()) + 1, namedThreads());
-        WorkerRun run = new WorkerRun(tasks, pool, System.currentTimeMillis());
-
-        // Workers collect their own output, so the transcript stays silent while they run and the
-        // shell has nothing to show. This is what it shows instead.
-        WorkerActivity.begin(tasks.size());
-
-        // One coordinating task owns the run, so start() can return without leaving the caller
-        // responsible for draining futures it never asked for.
-        run.bind(pool.submit(() -> {
-            // EVERYTHING the coordinator does is inside this try, submission included. It used to
-            // submit outside it, which meant a rejected submission -- the pool having been shut down
-            // by a concurrent `workers stop` -- escaped before the finally: the latch was never
-            // counted down, so anyone waiting on the run waited forever, the status line kept
-            // claiming workers were running, and the exception went nowhere because nothing ever
-            // calls get() on this future. A stall with no diagnostic is the worst of the outcomes
-            // available here, and it was the reachable one.
-            List<Future<WorkerResult>> futures = new ArrayList<>(tasks.size());
-            try {
-                // Taken in the order the workers finish rather than the order they were started.
-                // Waited on by index, worker 2's result is not recorded until worker 1 has been
-                // waited for, however long ago 2 actually finished -- so the count the shell shows,
-                // the list of which workers are still running, and the moment each progress
-                // callback fires all describe the slowest worker so far rather than what has
-                // happened. The results are sorted by worker number when they are read back, so
-                // nothing downstream depends on the order they arrive in.
-                java.util.concurrent.ExecutorCompletionService<WorkerResult> asTheyFinish =
-                        new java.util.concurrent.ExecutorCompletionService<>(pool);
-                java.util.Map<Future<WorkerResult>, WorkerTask> whose = new java.util.IdentityHashMap<>();
-                for (WorkerTask task : tasks) {
-                    Future<WorkerResult> started = asTheyFinish.submit(worker(task, maxSteps, runner, run));
-                    futures.add(started);
-                    whose.put(started, task);
-                }
-                for (int reported = 0; reported < futures.size(); reported++) {
-                    if (run.isCancelled()) {
-                        break;
-                    }
-                    Future<WorkerResult> next   = asTheyFinish.take();
-                    WorkerResult         result = await(next, whose.get(next));
-                    run.record(result);
-                    WorkerActivity.finished();
-                    if (progress != null) {
-                        progress.accept(result);
-                    }
-                }
-            } catch (InterruptedException stopped) {
-                // Waiting for the next worker to finish was interrupted, which is how this run is
-                // taken back. The flag is re-raised and the run ends where it stands; whatever has
-                // already been recorded stays recorded.
-                Thread.currentThread().interrupt();
-            } catch (RuntimeException | Error e) {
-                // Attributed to the workers that never got to run, so the failure is visible as a
-                // result rather than only as a count that does not add up.
-                recordUnstarted(run, tasks, futures.size(), e);
-            } finally {
-                // complete() clears the activity counter; see WorkerRun#complete for why it lives
-                // there and not here.
-                run.complete();
-                pool.shutdown();
-            }
-        }));
-        return run;
     }
 
     /**
-     * Gives every task that was never submitted a result saying why.
+     * How a failure is described in a worker's result.
      *
-     * <p>Only reachable when the coordinator itself fails — a pool shut down mid-submission, or an
-     * {@link Error}. Without it those workers would simply be missing, and a run that reported "1 of
-     * 4 finished" with no explanation for the other three is indistinguishable from one still going.
-     * </p>
-     *
-     * @param submitted how many tasks were successfully submitted before the failure
+     * @param failure what went wrong
+     * @return its message, or the failure itself when it carries none
      */
-    private static void recordUnstarted(WorkerRun run, List<WorkerTask> tasks, int submitted,
-                                        Throwable cause) {
-        String reason = "the run failed before this worker started: "
-                + (cause.getMessage() == null ? cause.toString() : cause.getMessage());
-        for (int i = submitted; i < tasks.size(); i++) {
-            run.record(new WorkerResult(tasks.get(i), WorkerResult.Status.FAILED, List.of(), 0, reason));
-            WorkerActivity.finished();
-        }
-    }
-
-    /** Waits for one worker, turning any way it can fail into a result rather than an exception. */
-    private static WorkerResult await(Future<WorkerResult> future, WorkerTask task) {
-        try {
-            return future.get();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            future.cancel(true);
-            return new WorkerResult(task, WorkerResult.Status.INTERRUPTED, List.of(), 0,
-                                    "stopped before finishing");
-        } catch (ExecutionException e) {
-            Throwable cause = e.getCause() != null ? e.getCause() : e;
-            return new WorkerResult(task, WorkerResult.Status.FAILED, List.of(), 0,
-                                    cause.getMessage() == null ? cause.toString() : cause.getMessage());
-        }
+    static String describe(Throwable failure) {
+        return failure.getMessage() == null ? failure.toString() : failure.getMessage();
     }
 
     /** One worker: its own agent, its own output, and nothing shared with its siblings but the briefing. */
-    private static Callable<WorkerResult> worker(WorkerTask task, int maxSteps, WorkerRunner runner,
-                                                 WorkerRun run) {
-        return () -> {
-            long start = System.currentTimeMillis();
-            INSIDE_WORKER.set(true);
-            int[] exit = {1};
-            try {
-                // Collected into the run's own buffer rather than a private list, so the shell can
-                // show what this worker is doing while it is still doing it.
-                List<String> output = run.transcriptFor(task.index());
-                // Its own timer scope, for the same reason it gets its own output buffer: a
-                // check-in one worker sets itself is a note about the task only that worker has,
-                // and delivered from a shared list it would arrive in whichever agent's prompt was
-                // built next. The scope is given up when the task ends because these threads are
-                // pooled and reused by the workers that follow.
-                OutputCapture.collectInto(output::add,
-                        () -> TimerScope.in(task.name(), () -> exit[0] = runner.run(task, maxSteps)));
-                output = run.outputSoFar(task.index());
-                long elapsed = System.currentTimeMillis() - start;
-                if (Thread.currentThread().isInterrupted()) {
-                    return new WorkerResult(task, WorkerResult.Status.INTERRUPTED, output, elapsed,
-                                            "stopped before finishing");
-                }
-                return new WorkerResult(task,
-                                        exit[0] == 0 ? WorkerResult.Status.COMPLETED
-                                                     : WorkerResult.Status.FAILED,
-                                        output, elapsed,
-                                        exit[0] == 0 ? null : "the agent reported exit code " + exit[0]);
-            } catch (RuntimeException e) {
-                // What the worker had already said before it failed, not an empty list. The lines
-                // are collected into the run as they are produced, so they exist whether or not the
-                // worker got to the end -- and a failure is the case where reading them matters
-                // most, since they are the only account of what it was doing when it broke.
-                return new WorkerResult(task, WorkerResult.Status.FAILED,
-                                        run.outputSoFar(task.index()),
-                                        System.currentTimeMillis() - start,
-                                        e.getMessage() == null ? e.toString() : e.getMessage());
-            } finally {
-                INSIDE_WORKER.remove();
-            }
-        };
+    private Callable<WorkerResult> worker(WorkerTask task, int maxSteps, WorkerRunner runner,
+                                          WorkerRun run) {
+        return () -> runWorker(task, maxSteps, runner, run);
     }
 
     /**
-     * The argv one worker's agent is started with.
+     * Runs one worker on the calling pool thread and says how it ended.
      *
-     * <p>{@code -y} states that the user already consented: they asked for these workers, by name
-     * and by task. The agent's own "shall I proceed?" is written for someone typing {@code agent} at
-     * a shell, and a worker has nobody to ask -- its copy of the question goes into its own
-     * collected output, where it is never seen. Left to answer that itself, a worker took the safe
-     * default for an unanswerable confirmation, which is "no", and cancelled before doing anything.</p>
+     * <p>A worker that throws is answered with a result, not an exception: this is the entry point
+     * of the worker's thread, and one worker's failure must not end its siblings' run. The result
+     * carries what the worker had already said, not an empty list. The lines are collected into the
+     * run as they are produced, so they exist whether or not the worker got to the end -- and a
+     * failure is the case where reading them matters most, since they are the only account of what
+     * it was doing when it broke.</p>
      */
-    private static String[] arguments(WorkerTask task, int maxSteps) {
-        if (maxSteps > 0) {
-            return new String[]{task.prompt(), "-y", "-m", Integer.toString(maxSteps)};
+    private WorkerResult runWorker(WorkerTask task, int maxSteps, WorkerRunner runner,
+                                   WorkerRun run) {
+        long start = System.currentTimeMillis();
+        INSIDE_WORKER.set(true);
+        try {
+            int exit = runCollected(task, maxSteps, runner, run);
+            return ended(task, exit, run.outputSoFar(task.index()),
+                         System.currentTimeMillis() - start);
+        } catch (RuntimeException e) {
+            DebugLogger.getInstance().error("WorkerPool", "Worker " + task.index() + " failed", e);
+            return new WorkerResult(task, WorkerResult.Status.FAILED,
+                                    run.outputSoFar(task.index()),
+                                    System.currentTimeMillis() - start, describe(e));
+        } finally {
+            INSIDE_WORKER.remove();
         }
-        return new String[]{task.prompt(), "-y"};
+    }
+
+    /**
+     * Runs the worker's body with its output collected into the run and its own timer scope.
+     *
+     * <p>Collected into the run's own buffer rather than a private list, so the shell can show what
+     * this worker is doing while it is still doing it. Its own timer scope, for the same reason it
+     * gets its own output buffer: a check-in one worker sets itself is a note about the task only
+     * that worker has, and delivered from a shared list it would arrive in whichever agent's prompt
+     * was built next. The scope is given up when the task ends because these threads are pooled and
+     * reused by the workers that follow.</p>
+     *
+     * @return the worker's exit code
+     */
+    private int runCollected(WorkerTask task, int maxSteps, WorkerRunner runner, WorkerRun run) {
+        int[] exit = {1};
+        OutputCapture.collectInto(run.transcriptFor(task.index())::add,
+                () -> TimerScope.in(task.name(), ending,
+                                    () -> exit[0] = runner.run(task, maxSteps)));
+        return exit[0];
+    }
+
+    /** The result of a worker whose body returned, given its exit code. */
+    private static WorkerResult ended(WorkerTask task, int exit, List<String> output, long elapsed) {
+        if (Thread.currentThread().isInterrupted()) {
+            return new WorkerResult(task, WorkerResult.Status.INTERRUPTED, output, elapsed,
+                                    "stopped before finishing");
+        }
+        if (exit == 0) {
+            return new WorkerResult(task, WorkerResult.Status.COMPLETED, output, elapsed, null);
+        }
+        return new WorkerResult(task, WorkerResult.Status.FAILED, output, elapsed,
+                                "the agent reported exit code " + exit);
     }
 
     /** Named daemon threads, so a stuck worker is identifiable in a stack dump and never blocks exit. */

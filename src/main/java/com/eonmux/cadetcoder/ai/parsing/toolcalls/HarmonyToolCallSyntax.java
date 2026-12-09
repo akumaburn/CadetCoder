@@ -54,7 +54,7 @@ final class HarmonyToolCallSyntax implements ToolCallSyntax {
         List<ToolCall> calls = new ArrayList<>();
         Matcher        call  = CALL.matcher(text);
         while (call.find()) {
-            Map<String, Object> arguments = JsonText.objectIn(call.group(2).trim());
+            Map<String, Object> arguments = JsonText.objectIn(call.group(2).trim()).orElse(Map.of());
             ToolCall            read      = ToolCall.of(call.group(1), arguments, name());
             if (read != null) {
                 calls.add(read);

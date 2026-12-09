@@ -36,18 +36,18 @@ public class ALabelIsCutToTheColumnsItHasTest {
 
     @Test
     public void aShortCommandIsLeftAlone() {
-        assertThat(ShellWidgets.shortenCommand("chat describe", ELLIPSIS))
+        assertThat(ShellLabels.shortenCommand("chat describe", ELLIPSIS))
                 .isEqualTo("chat describe");
     }
 
     @Test
     public void aCommandWithNothingInItIsEmpty() {
-        assertThat(ShellWidgets.shortenCommand(null, ELLIPSIS)).isEmpty();
+        assertThat(ShellLabels.shortenCommand(null, ELLIPSIS)).isEmpty();
     }
 
     @Test
     public void aLongCommandEndsInTheEllipsis() {
-        String shortened = ShellWidgets.shortenCommand(
+        String shortened = ShellLabels.shortenCommand(
                 "agent refactor the whole of the parsing package", ELLIPSIS);
 
         assertThat(shortened).endsWith(ELLIPSIS);
@@ -58,23 +58,23 @@ public class ALabelIsCutToTheColumnsItHasTest {
     @Test
     public void aMissingTitleReadsAsInput() {
         // The heading is drawn either way, so the alternative is a heading that says "null".
-        assertThat(ShellWidgets.safeTitle(null, ELLIPSIS)).isEqualTo("Input");
+        assertThat(ShellLabels.safeTitle(null, ELLIPSIS)).isEqualTo("Input");
     }
 
     @Test
     public void aTitleLosesItsTrailingColonAndItsSurroundingSpace() {
-        assertThat(ShellWidgets.safeTitle("  Which file? :  ", ELLIPSIS)).isEqualTo("Which file?");
+        assertThat(ShellLabels.safeTitle("  Which file? :  ", ELLIPSIS)).isEqualTo("Which file?");
     }
 
     @Test
     public void aTitleShortEnoughIsLeftAlone() {
-        assertThat(ShellWidgets.safeTitle("Resumed conversation", ELLIPSIS))
+        assertThat(ShellLabels.safeTitle("Resumed conversation", ELLIPSIS))
                 .isEqualTo("Resumed conversation");
     }
 
     @Test
     public void aLongTitleIsCutToItsBudget() {
-        String cut = ShellWidgets.safeTitle(
+        String cut = ShellLabels.safeTitle(
                 "a title that runs on well past the forty columns it is given", ELLIPSIS);
 
         assertThat(cut).endsWith(ELLIPSIS);
@@ -85,7 +85,7 @@ public class ALabelIsCutToTheColumnsItHasTest {
     public void aCommandOfWideCharactersIsMeasuredInColumns() {
         // Twelve characters, twenty-four columns: counting them said it fitted a budget of
         // twenty-four, and the heading then ran a full line over.
-        String shortened = ShellWidgets.shortenCommand(WIDE + WIDE, ELLIPSIS);
+        String shortened = ShellLabels.shortenCommand(WIDE + WIDE, ELLIPSIS);
 
         assertThat(CharWidth.of(shortened)).isLessThanOrEqualTo(24);
         assertThat(shortened).endsWith(ELLIPSIS);
@@ -93,7 +93,7 @@ public class ALabelIsCutToTheColumnsItHasTest {
 
     @Test
     public void aTitleOfWideCharactersIsMeasuredInColumns() {
-        String cut = ShellWidgets.safeTitle(WIDE + WIDE + WIDE, ELLIPSIS);
+        String cut = ShellLabels.safeTitle(WIDE + WIDE + WIDE, ELLIPSIS);
 
         assertThat(CharWidth.of(cut)).isLessThanOrEqualTo(40);
         assertThat(cut).endsWith(ELLIPSIS);
@@ -104,7 +104,7 @@ public class ALabelIsCutToTheColumnsItHasTest {
         // A wide ellipsis takes a column the text no longer has; spending it on the ellipsis is the
         // whole point of subtracting it first.
         String wideEllipsis = "……";
-        String cut = ShellWidgets.safeTitle(
+        String cut = ShellLabels.safeTitle(
                 "a title that runs on well past the forty columns it is given", wideEllipsis);
 
         assertThat(CharWidth.of(cut)).isLessThanOrEqualTo(40);
@@ -112,7 +112,7 @@ public class ALabelIsCutToTheColumnsItHasTest {
 
     @Test
     public void theInputHeadingNamesWhereCommandsWillRun() {
-        assertThat(ShellInputLine.heading(false, null, "~/work/cadet", Glyphs.ASCII, 80))
+        assertThat(ShellInputLine.commandHeading("~/work/cadet", Glyphs.ASCII))
                 .contains("Command")
                 .contains("~/work/cadet");
     }
@@ -120,9 +120,9 @@ public class ALabelIsCutToTheColumnsItHasTest {
     @Test
     public void theInputHeadingDropsTheDirectoryWhenThereIsNoneToShow() {
         // Rather than a heading trailing a separator with nothing after it.
-        assertThat(ShellInputLine.heading(false, null, "", Glyphs.ASCII, 80))
+        assertThat(ShellInputLine.commandHeading("", Glyphs.ASCII))
                 .isEqualTo("  Command ");
-        assertThat(ShellInputLine.heading(false, null, null, Glyphs.ASCII, 80))
+        assertThat(ShellInputLine.commandHeading(null, Glyphs.ASCII))
                 .isEqualTo("  Command ");
     }
 
@@ -130,8 +130,8 @@ public class ALabelIsCutToTheColumnsItHasTest {
     public void theInputHeadingBecomesTheQuestionWhileOneIsWaiting() {
         // The field itself cannot say which of the two things it is for: it holds the answer either
         // way. So the heading carries it.
-        String heading = ShellInputLine.heading(true, "Overwrite src/Main.java?", "~/work",
-                                                Glyphs.ASCII, 80);
+        String heading = ShellInputLine.questionHeading("Overwrite src/Main.java?", Glyphs.ASCII,
+                                                        80);
 
         assertThat(heading).contains("Overwrite src/Main.java?");
         assertThat(heading).doesNotContain("Command");
@@ -146,9 +146,9 @@ public class ALabelIsCutToTheColumnsItHasTest {
         String question =
                 "Use zai-coding-plan as the active provider and pick a model now? (y/n): ";
 
-        assertThat(ShellInputLine.heading(true, question, "~/work", Glyphs.ASCII, 100))
+        assertThat(ShellInputLine.questionHeading(question, Glyphs.ASCII, 100))
                 .contains("pick a model now? (y/n)");
-        assertThat(CharWidth.of(ShellInputLine.heading(true, question, "~/work", Glyphs.ASCII, 30)))
+        assertThat(CharWidth.of(ShellInputLine.questionHeading(question, Glyphs.ASCII, 30)))
                 .as("still cut to the line it is drawn on")
                 .isLessThanOrEqualTo(30);
     }

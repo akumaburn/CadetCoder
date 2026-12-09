@@ -2,23 +2,17 @@ package com.eonmux.cadetcoder.session;
 
 import com.eonmux.cadetcoder.commands.ModelDispatch;
 import com.eonmux.cadetcoder.commands.SessionCommand;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
-import org.junit.After;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import org.mockito.MockedStatic;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * Ending one session and opening another.
@@ -33,46 +27,29 @@ public class SessionSwitchingTest {
     @Rule
     public TemporaryFolder tempFolder = new TemporaryFolder();
 
-    private MockedStatic<ConfigManager> configMock;
     private Path                        baseDir;
+    private TestServices                services;
 
     @Before
     public void setUp() throws Exception {
-        resetSessionManager();
         baseDir = tempFolder.getRoot().toPath();
         Files.createDirectories(baseDir.resolve("sessions"));
 
-        ConfigManager mockConfigManager = mock(ConfigManager.class);
-        Configuration mockConfig        = new Configuration();
-        mockConfig.setBaseDir(baseDir.toString());
-        when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-
-        configMock = mockStatic(ConfigManager.class);
-        configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
+        services = TestServices.create(baseDir);
     }
 
-    @After
-    public void tearDown() throws Exception {
-        SessionManager.getInstance().setTranscriptSource(null);
-        if (configMock != null) {
-            configMock.close();
-        }
-        resetSessionManager();
-    }
-
-    private void resetSessionManager() throws Exception {
-        java.lang.reflect.Field instance = SessionManager.class.getDeclaredField("instance");
-        instance.setAccessible(true);
-        instance.set(null, null);
+    private SessionCommand sessionCommand() {
+        return new SessionCommand(services.services().session(), services.clock());
     }
 
     private static TranscriptEntry region(String title, String line) {
-        return new TranscriptEntry("COMMAND", 0, title, "OK", List.of(line));
+        return TranscriptEntry.of(new TranscriptEntry.Region("COMMAND", 0, title, "OK"),
+                                  List.of(line));
     }
 
     @Test
     public void aNewSessionStartsEmptyAndLeavesTheOldOneWhereItWas() {
-        SessionManager sessions = SessionManager.getInstance();
+        SessionStore sessions = services.session();
         sessions.addUserRequest("the first conversation");
         String first = sessions.getCurrentSessionId();
 
@@ -92,7 +69,7 @@ public class SessionSwitchingTest {
 
     @Test
     public void theSessionBeingLeftKeepsItsScrollback() {
-        SessionManager sessions = SessionManager.getInstance();
+        SessionStore sessions = services.session();
         sessions.setTranscriptSource(() -> List.of(region("ls src", "Session.java")));
         sessions.addUserRequest("what is in src");
         String first = sessions.getCurrentSessionId();
@@ -107,7 +84,7 @@ public class SessionSwitchingTest {
 
     @Test
     public void reopeningASessionDoesNotWriteTheCurrentScreenIntoIt() {
-        SessionManager sessions = SessionManager.getInstance();
+        SessionStore sessions = services.session();
 
         // A session with a scrollback of its own, then left.
         sessions.setTranscriptSource(() -> List.of(region("grep TODO", "found 3")));
@@ -140,7 +117,7 @@ public class SessionSwitchingTest {
         // once per install; it stopped being enough the moment a person could ask for one.
         // The session the run began with holds nothing and was never switched to, so it is never
         // written; every one started by `session new` is.
-        SessionManager sessions = SessionManager.getInstance();
+        SessionStore sessions = services.session();
         List<String>   ids      = new java.util.ArrayList<>();
         for (int i = 0; i < 25; i++) {
             ids.add(sessions.startNewSession());
@@ -156,7 +133,7 @@ public class SessionSwitchingTest {
 
     @Test
     public void theListingMarksTheSessionYouAreIn() {
-        SessionManager sessions = SessionManager.getInstance();
+        SessionStore sessions = services.session();
         sessions.addUserRequest("older work");
         String older = sessions.getCurrentSessionId();
         String now   = sessions.startNewSession();
@@ -169,12 +146,12 @@ public class SessionSwitchingTest {
 
     @Test
     public void statusAndListAreReadOnly() {
-        SessionManager sessions = SessionManager.getInstance();
+        SessionStore sessions = services.session();
         sessions.addUserRequest("keep me");
         String before = sessions.getCurrentSessionId();
 
-        assertThat(new SessionCommand().execute(new String[0])).isZero();
-        assertThat(new SessionCommand().execute(new String[]{"list"})).isZero();
+        assertThat(sessionCommand().execute(new String[0])).isZero();
+        assertThat(sessionCommand().execute(new String[]{"list"})).isZero();
 
         assertThat(sessions.getCurrentSessionId()).isEqualTo(before);
         assertThat(sessions.getConversationHistory()).containsExactly("User: keep me");
@@ -182,15 +159,16 @@ public class SessionSwitchingTest {
 
     @Test
     public void aModelCannotEndTheUsersSession() {
-        SessionManager sessions = SessionManager.getInstance();
+        SessionStore sessions = services.session();
         sessions.addUserRequest("the user's conversation");
         String before = sessions.getCurrentSessionId();
 
         // The same class of decision as `quit`: about the session rather than about the work, and
         // the model discarding it would discard its own context and the user's with it.
-        int newCode    = ModelDispatch.run("session", () -> new SessionCommand().execute(new String[]{"new"}));
+        int newCode    = ModelDispatch.run("session",
+                () -> sessionCommand().execute(new String[]{"new"}));
         int resumeCode = ModelDispatch.run("session",
-                () -> new SessionCommand().execute(new String[]{"resume", before}));
+                () -> sessionCommand().execute(new String[]{"resume", before}));
 
         assertThat(newCode).isNotZero();
         assertThat(resumeCode).isNotZero();
@@ -200,15 +178,15 @@ public class SessionSwitchingTest {
 
     @Test
     public void resumingWithoutAnIdentifierSaysSoRatherThanGuessing() {
-        assertThat(new SessionCommand().execute(new String[]{"resume"})).isNotZero();
-        assertThat(new SessionCommand().execute(new String[]{"resume", "  "})).isNotZero();
-        assertThat(new SessionCommand().execute(new String[]{"resume", "no-such-session"}))
+        assertThat(sessionCommand().execute(new String[]{"resume"})).isNotZero();
+        assertThat(sessionCommand().execute(new String[]{"resume", "  "})).isNotZero();
+        assertThat(sessionCommand().execute(new String[]{"resume", "no-such-session"}))
                 .isNotZero();
     }
 
     @Test
     public void anUnknownActionIsRejected() {
-        assertThat(new SessionCommand().execute(new String[]{"destroy"})).isNotZero();
-        assertThat(new SessionCommand().execute(new String[]{"list", "not-a-number"})).isNotZero();
+        assertThat(sessionCommand().execute(new String[]{"destroy"})).isNotZero();
+        assertThat(sessionCommand().execute(new String[]{"list", "not-a-number"})).isNotZero();
     }
 }

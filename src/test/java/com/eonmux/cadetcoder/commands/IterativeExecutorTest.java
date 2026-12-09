@@ -1,6 +1,8 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.ai.StandInAnswer;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.*;
 
 import java.util.HashMap;
@@ -21,7 +23,7 @@ public class IterativeExecutorTest {
     @Before
     public void setUp() {
         outputCapture = new TestOutputCapture();
-        executor      = new IterativeExecutor();
+        executor      = newExecutor();
         mockCommand   = mock(IterativeCommand.class);
     }
 
@@ -56,9 +58,7 @@ public class IterativeExecutorTest {
             when(mockCommand.getInitialPrompt(args)).thenReturn(null);
 
             // Step completes immediately
-            IterativeCommand.StepResult step = new IterativeCommand.StepResult(
-                    true, "Completed", new HashMap<>(), null
-            );
+            IterativeCommand.StepResult step = IterativeCommand.StepResult.completed("Completed", new HashMap<>());
 
             when(mockCommand.executeStep(eq(args), any(Map.class), isNull())).thenReturn(step);
 
@@ -87,9 +87,7 @@ public class IterativeExecutorTest {
             when(mockCommand.getInitialPrompt(args)).thenReturn("");
 
             // Step completes immediately
-            IterativeCommand.StepResult step = new IterativeCommand.StepResult(
-                    true, "Interactive completed", new HashMap<>(), null
-            );
+            IterativeCommand.StepResult step = IterativeCommand.StepResult.completed("Interactive completed", new HashMap<>());
 
             when(mockCommand.executeStep(eq(args), any(Map.class), isNull())).thenReturn(step);
 
@@ -144,14 +142,13 @@ public class IterativeExecutorTest {
         System.setProperty("cadet.iterative.maxIterations", "3");
 
         try {
-            IterativeExecutor cappedExecutor = new IterativeExecutor();
+            IterativeExecutor cappedExecutor = newExecutor();
 
             when(mockCommand.supportsIterativeExecution(args)).thenReturn(true);
             when(mockCommand.getInitialPrompt(args)).thenReturn(null);
 
             // Always return incomplete step
-            IterativeCommand.StepResult incompleteStep = new IterativeCommand.StepResult(
-                    false, "Still working", new HashMap<>(), "Continue?"
+            IterativeCommand.StepResult incompleteStep = IterativeCommand.StepResult.continuing("Still working", new HashMap<>(), "Continue?"
             );
 
             when(mockCommand.executeStep(any(), any(), any())).thenReturn(incompleteStep);
@@ -172,7 +169,7 @@ public class IterativeExecutorTest {
         String[] args = {"test"};
 
         when(mockCommand.supportsIterativeExecution(args)).thenReturn(true);
-        when(mockCommand.getInitialPrompt(args)).thenThrow(new RuntimeException("Test exception"));
+        when(mockCommand.getInitialPrompt(args)).thenThrow(new IllegalStateException("Test exception"));
 
         int result = executor.execute(mockCommand, args);
 
@@ -188,7 +185,7 @@ public class IterativeExecutorTest {
 
     @Test
     public void testExecutor_Construction() {
-        IterativeExecutor testExecutor = new IterativeExecutor();
+        IterativeExecutor testExecutor = newExecutor();
         assertThat(testExecutor).isNotNull();
     }
 
@@ -199,8 +196,7 @@ public class IterativeExecutorTest {
      */
     @Test
     public void testStepResult_benignOutputWithErrorWordIsNotAnError() {
-        IterativeCommand.StepResult benign = new IterativeCommand.StepResult(
-                false, "grep result: the file mentions Error handling and a not found case",
+        IterativeCommand.StepResult benign = IterativeCommand.StepResult.continuing("grep result: the file mentions Error handling and a not found case",
                 new HashMap<>(), "next?");
         assertThat(benign.isError()).isFalse();
         assertThat(benign.hasExplicitErrorState()).isFalse();
@@ -209,8 +205,7 @@ public class IterativeExecutorTest {
     /** Finding 21: a structured leading ERROR: sentinel is still treated as a failure. */
     @Test
     public void testStepResult_errorSentinelIsAnError() {
-        IterativeCommand.StepResult sentinel = new IterativeCommand.StepResult(
-                false, "ERROR: the action could not be completed", new HashMap<>(), "next?");
+        IterativeCommand.StepResult sentinel = IterativeCommand.StepResult.continuing("ERROR: the action could not be completed", new HashMap<>(), "next?");
         assertThat(sentinel.isError()).isTrue();
     }
 
@@ -231,12 +226,10 @@ public class IterativeExecutorTest {
     public void testRequiresUserInput_confirmationPromptIsUserInput() {
         // A step that does not declare its audience falls back to reading the prompt, which is what
         // the commands asking these questions still rely on.
-        assertThat(new UserAsk(true).requiresUserInput(new IterativeCommand.StepResult(
-                false, "", new HashMap<>(), "Do you want to continue? (yes/no)")))
+        assertThat(UserAsk.ofPerson(standIn()).requiresUserInput(IterativeCommand.StepResult.continuing("", new HashMap<>(), "Do you want to continue? (yes/no)")))
                 .as("(yes/no) confirmation must require direct user input, not an LLM answer")
                 .isTrue();
-        assertThat(new UserAsk(true).requiresUserInput(new IterativeCommand.StepResult(
-                false, "", new HashMap<>(), "Proceed? (y/n)"))).isTrue();
+        assertThat(UserAsk.ofPerson(standIn()).requiresUserInput(IterativeCommand.StepResult.continuing("", new HashMap<>(), "Proceed? (y/n)"))).isTrue();
     }
 
     /**
@@ -245,7 +238,7 @@ public class IterativeExecutorTest {
      */
     @Test
     public void testGetDefaultUserInput_confirmationDefaultsToDenial() throws Exception {
-        UserAsk ask = new UserAsk(false);
+        UserAsk ask = UserAsk.ofNobody(standIn());
         assertThat(ask.getDefaultUserInput("Do you want to continue? (yes/no)", ""))
                 .as("non-interactive confirmation must default to a safe denial, not auto-yes")
                 .isEqualTo("no");
@@ -271,7 +264,7 @@ public class IterativeExecutorTest {
     @Test
     public void testMaxIterations_isUnlimitedByDefault() throws Exception {
         System.clearProperty("cadet.iterative.maxIterations");
-        assertThat(readMaxIterations(new IterativeExecutor())).isEqualTo(Integer.MAX_VALUE);
+        assertThat(readMaxIterations(newExecutor())).isEqualTo(Integer.MAX_VALUE);
     }
 
     /** An explicit ceiling can still be imposed for callers that want one. */
@@ -279,7 +272,7 @@ public class IterativeExecutorTest {
     public void testMaxIterations_honorsSystemProperty() throws Exception {
         System.setProperty("cadet.iterative.maxIterations", "40");
         try {
-            assertThat(readMaxIterations(new IterativeExecutor())).isEqualTo(40);
+            assertThat(readMaxIterations(newExecutor())).isEqualTo(40);
         } finally {
             System.clearProperty("cadet.iterative.maxIterations");
         }
@@ -290,7 +283,7 @@ public class IterativeExecutorTest {
     public void testMaxIterations_largeExplicitValueIsHonored() throws Exception {
         System.setProperty("cadet.iterative.maxIterations", "99999");
         try {
-            assertThat(readMaxIterations(new IterativeExecutor())).isEqualTo(99999);
+            assertThat(readMaxIterations(newExecutor())).isEqualTo(99999);
         } finally {
             System.clearProperty("cadet.iterative.maxIterations");
         }
@@ -302,7 +295,7 @@ public class IterativeExecutorTest {
         for (String value : new String[] {"0", "-1", "not-a-number"}) {
             System.setProperty("cadet.iterative.maxIterations", value);
             try {
-                assertThat(readMaxIterations(new IterativeExecutor()))
+                assertThat(readMaxIterations(newExecutor()))
                         .as("'%s' must mean unlimited", value)
                         .isEqualTo(Integer.MAX_VALUE);
             } finally {
@@ -327,7 +320,7 @@ public class IterativeExecutorTest {
     public static class TestIterativeCommand implements IterativeCommand {
         @Override
         public StepResult executeStep(String[] args, Map<String, Object> context, String llmResponse) {
-            return new StepResult(true, "Done", context, null);
+            return StepResult.completed("Done", context);
         }
 
         @Override
@@ -354,5 +347,13 @@ public class IterativeExecutorTest {
         public String getUsage() {
             return "test [args]";
         }
+    }
+
+    private static IterativeExecutor newExecutor() {
+        return new IterativeExecutor(TestServices.create().conversation());
+    }
+
+    private static StandInAnswer standIn() {
+        return TestServices.create().conversation().standIn();
     }
 }

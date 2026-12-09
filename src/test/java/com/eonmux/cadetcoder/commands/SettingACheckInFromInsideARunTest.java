@@ -1,14 +1,15 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.testing.TestClock;
 import com.eonmux.cadetcoder.timers.AgentTimer;
 import com.eonmux.cadetcoder.timers.TimerRegistry;
+import com.eonmux.cadetcoder.ui.OutputCapture;
 
-import org.junit.After;
-import org.junit.Before;
 import org.junit.Test;
 
 import java.time.Duration;
-import java.time.Instant;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -29,18 +30,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class SettingACheckInFromInsideARunTest {
 
-    private TimerCommand timer;
-
-    @Before
-    public void clearTimers() {
-        TimerRegistry.clearAll();
-        timer = new TimerCommand();
-    }
-
-    @After
-    public void leaveNothingRunning() {
-        TimerRegistry.clearAll();
-    }
+    private final TestClock     clock  = TestClock.standing();
+    private final TimerRegistry timers = new TimerRegistry(clock);
+    private final TimerCommand  timer  = new TimerCommand(timers, clock, ManualTicker.standing());
 
     /** What a model actually writes: the instruction is not quoted and is not one word. */
     @Test
@@ -49,10 +41,10 @@ public class SettingACheckInFromInsideARunTest {
                                                "check", "whether", "the", "build", "finished"}))
                 .isZero();
 
-        assertThat(TimerRegistry.active()).hasSize(1);
-        assertThat(TimerRegistry.active().get(0).instruction())
+        assertThat(timers.active()).hasSize(1);
+        assertThat(timers.active().get(0).instruction())
                 .isEqualTo("check whether the build finished");
-        assertThat(TimerRegistry.active().get(0).interval()).isEqualTo(Duration.ofMinutes(2));
+        assertThat(timers.active().get(0).interval()).isEqualTo(Duration.ofMinutes(2));
     }
 
     /** The catalog promises {@code --flag=value} works everywhere, so it has to work here. */
@@ -61,7 +53,7 @@ public class SettingACheckInFromInsideARunTest {
         assertThat(timer.execute(new String[] {"create", "--every=90s", "--limit=3", "look again"}))
                 .isZero();
 
-        AgentTimer set = TimerRegistry.active().get(0);
+        AgentTimer set = timers.active().get(0);
         assertThat(set.interval()).isEqualTo(Duration.ofSeconds(90));
         assertThat(set.limit()).isEqualTo(3);
         assertThat(set.remaining()).isEqualTo("3");
@@ -70,13 +62,13 @@ public class SettingACheckInFromInsideARunTest {
     @Test
     public void acallWithNoIntervalIsRefusedAndLeavesNothingBehind() {
         assertThat(timer.execute(new String[] {"create", "check the build"})).isEqualTo(1);
-        assertThat(TimerRegistry.active()).isEmpty();
+        assertThat(timers.active()).isEmpty();
     }
 
     @Test
     public void acallWithNothingToBeRemindedOfIsRefused() {
         assertThat(timer.execute(new String[] {"create", "--every", "2m"})).isEqualTo(1);
-        assertThat(TimerRegistry.active()).isEmpty();
+        assertThat(timers.active()).isEmpty();
     }
 
     @Test
@@ -85,7 +77,7 @@ public class SettingACheckInFromInsideARunTest {
                 .isEqualTo(1);
         assertThat(timer.execute(new String[] {"create", "--every", "1s", "check the build"}))
                 .isEqualTo(1);
-        assertThat(TimerRegistry.active()).isEmpty();
+        assertThat(timers.active()).isEmpty();
     }
 
     @Test
@@ -99,13 +91,13 @@ public class SettingACheckInFromInsideARunTest {
     @Test
     public void cancellingNamesWhatItCouldNotFind() {
         timer.execute(new String[] {"create", "--every", "2m", "check the build"});
-        String id = TimerRegistry.active().get(0).id();
+        String id = timers.active().get(0).id();
 
         assertThat(timer.execute(new String[] {"cancel", "t999"})).isEqualTo(1);
-        assertThat(TimerRegistry.active()).hasSize(1);
+        assertThat(timers.active()).hasSize(1);
 
         assertThat(timer.execute(new String[] {"cancel", id})).isZero();
-        assertThat(TimerRegistry.active()).isEmpty();
+        assertThat(timers.active()).isEmpty();
 
         assertThat(timer.execute(new String[] {"cancel"})).isEqualTo(1);
     }
@@ -116,7 +108,7 @@ public class SettingACheckInFromInsideARunTest {
         timer.execute(new String[] {"create", "--every", "2m", "one"});
         timer.execute(new String[] {"create", "--every", "2m", "two"});
         assertThat(timer.execute(new String[] {"cancel", "all"})).isZero();
-        assertThat(TimerRegistry.active()).isEmpty();
+        assertThat(timers.active()).isEmpty();
     }
 
     /** Waiting for nothing must return at once rather than block the run for ten minutes. */
@@ -130,8 +122,8 @@ public class SettingACheckInFromInsideARunTest {
     /** Something already owed is not something to wait for; the step that follows reports it. */
     @Test
     public void waitingWhenSomethingIsAlreadyDueReturnsAtOnce() {
-        TimerRegistry.create("check the build", Duration.ofMinutes(1), AgentTimer.UNLIMITED,
-                             Instant.now().minusSeconds(120));
+        timers.create("check the build", Duration.ofMinutes(1), AgentTimer.UNLIMITED,
+                      clock.instant().minusSeconds(120));
 
         long started = System.currentTimeMillis();
         assertThat(timer.execute(new String[] {"wait"})).isZero();
@@ -144,33 +136,41 @@ public class SettingACheckInFromInsideARunTest {
      */
     @Test
     public void awaitIsBoundedByWhatWasAskedForAndRefusesWhatIsNotSeconds() {
-        timer.execute(new String[] {"create", "--every", "5m", "check the build"});
+        ManualTicker  ticking = ManualTicker.ticking(Duration.ofMillis(250));
+        TimerRegistry set     = new TimerRegistry(clock);
+        TimerCommand  waiting = new TimerCommand(set, clock, ticking);
+        waiting.execute(new String[] {"create", "--every", "5m", "check the build"});
+        long asked = ticking.nanos();
 
-        long started = System.currentTimeMillis();
-        assertThat(timer.execute(new String[] {"wait", "1"})).isZero();
-        long elapsed = System.currentTimeMillis() - started;
-        assertThat(elapsed).isBetween(900L, 5_000L);
+        List<String> said = OutputCapture.collect(
+                () -> assertThat(waiting.execute(new String[] {"wait", "1"})).isZero());
 
-        assertThat(timer.execute(new String[] {"wait", "soon"})).isEqualTo(1);
+        assertThat(String.join("\n", said))
+                .contains("Waited 1s; the next timer is still not due.");
+        assertThat(ticking.since(asked))
+                .as("the wait gave up a second in, minutes before the timer was due")
+                .isLessThan(Duration.ofSeconds(5));
+
+        assertThat(waiting.execute(new String[] {"wait", "soon"})).isEqualTo(1);
     }
 
     /** A timer already owed is listed as due now rather than as due in a negative amount of time. */
     @Test
     public void listingSaysWhenEachIsNextDueIncludingOneThatAlreadyIs() {
-        TimerRegistry.create("check the build", Duration.ofMinutes(1), 3,
-                             Instant.now().minusSeconds(120));
-        TimerRegistry.create("and again later", Duration.ofMinutes(5), AgentTimer.UNLIMITED,
-                             Instant.now());
+        timers.create("check the build", Duration.ofMinutes(1), 3,
+                      clock.instant().minusSeconds(120));
+        timers.create("and again later", Duration.ofMinutes(5), AgentTimer.UNLIMITED,
+                      clock.instant());
 
         assertThat(timer.execute(new String[] {"list"})).isZero();
-        assertThat(TimerRegistry.active()).hasSize(2);
+        assertThat(timers.active()).hasSize(2);
     }
 
     @Test
     public void alimitThatIsNotANumberIsRefused() {
         assertThat(timer.execute(new String[] {"create", "--every", "2m", "--limit", "lots",
                                                "check the build"})).isEqualTo(1);
-        assertThat(TimerRegistry.active()).isEmpty();
+        assertThat(timers.active()).isEmpty();
     }
 
     /** Past the ceiling the command has to say what to do about it, not just fail. */
@@ -182,7 +182,7 @@ public class SettingACheckInFromInsideARunTest {
         }
         assertThat(timer.execute(new String[] {"create", "--every", "2m", "one too many"}))
                 .isEqualTo(1);
-        assertThat(TimerRegistry.active()).hasSize(TimerRegistry.MAX_PER_SCOPE);
+        assertThat(timers.active()).hasSize(TimerRegistry.MAX_PER_SCOPE);
     }
 
     @Test

@@ -1,10 +1,8 @@
 package com.eonmux.cadetcoder.commands;
 
 import com.eonmux.cadetcoder.ai.UberMode;
-import com.eonmux.cadetcoder.config.ConfigManager;
+import com.eonmux.cadetcoder.config.AiConfig;
 import com.eonmux.cadetcoder.config.Configuration;
-import org.junit.After;
-import org.junit.Before;
 import org.junit.Test;
 
 import java.util.HashMap;
@@ -32,7 +30,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class ThePlanIsFrozenAndQuotedTest {
 
-    private boolean wasOn;
+    private final AiConfig ai = new Configuration().getAi();
 
     private static final String REPLY_WITH_PLAN =
             "I understand the request. My plan:\n"
@@ -41,18 +39,8 @@ public class ThePlanIsFrozenAndQuotedTest {
             + "\n"
             + "ACTION_START\nCOMMAND: ls\nARGS: src\nREASON: see the tree\nACTION_END";
 
-    @Before
-    public void rememberTheSetting() {
-        wasOn = ConfigManager.getInstance().getConfig().getAi().isUberMode();
-    }
-
-    @After
-    public void restoreTheSetting() {
-        ConfigManager.getInstance().getConfig().getAi().setUberMode(wasOn);
-    }
-
-    private static void turn(boolean on) {
-        ConfigManager.getInstance().getConfig().getAi().setUberMode(on);
+    private void turn(boolean on) {
+        ai.setUberMode(on);
     }
 
     @Test
@@ -60,7 +48,7 @@ public class ThePlanIsFrozenAndQuotedTest {
         turn(true);
         ChatContext context = new ChatContext();
 
-        CompletionChallenge.capturePlan(context, REPLY_WITH_PLAN);
+        CompletionChallenge.capturePlan(context, REPLY_WITH_PLAN, ai);
 
         assertThat(context.getPlan())
                 .isEqualTo("I understand the request. My plan:\n"
@@ -72,11 +60,11 @@ public class ThePlanIsFrozenAndQuotedTest {
     public void thePlanIsNeverReplaced() {
         turn(true);
         ChatContext context = new ChatContext();
-        CompletionChallenge.capturePlan(context, REPLY_WITH_PLAN);
+        CompletionChallenge.capturePlan(context, REPLY_WITH_PLAN, ai);
 
         CompletionChallenge.capturePlan(context,
                 "A completely different plan I just thought of.\n\nACTION_START\n"
-                + "COMMAND: ls\nARGS: src\nREASON: r\nACTION_END");
+                + "COMMAND: ls\nARGS: src\nREASON: r\nACTION_END", ai);
 
         assertThat(context.getPlan())
                 .as("a plan that can be replaced at claim time is a rationalisation, not a plan")
@@ -89,7 +77,7 @@ public class ThePlanIsFrozenAndQuotedTest {
         turn(true);
         ChatContext context = new ChatContext();
 
-        CompletionChallenge.capturePlan(context, "SUCCESS: nothing to do.");
+        CompletionChallenge.capturePlan(context, "SUCCESS: nothing to do.", ai);
 
         assertThat(context.getPlan()).isNull();
     }
@@ -99,7 +87,7 @@ public class ThePlanIsFrozenAndQuotedTest {
         turn(false);
         ChatContext context = new ChatContext();
 
-        CompletionChallenge.capturePlan(context, REPLY_WITH_PLAN);
+        CompletionChallenge.capturePlan(context, REPLY_WITH_PLAN, ai);
 
         assertThat(context.getPlan()).isNull();
     }
@@ -108,7 +96,7 @@ public class ThePlanIsFrozenAndQuotedTest {
     public void thePlanSurvivesTheStepBoundary() {
         turn(true);
         ChatContext context = new ChatContext();
-        CompletionChallenge.capturePlan(context, REPLY_WITH_PLAN);
+        CompletionChallenge.capturePlan(context, REPLY_WITH_PLAN, ai);
 
         ChatContext rebuilt = ChatContext.fromMap(context.toMap(), null);
 
@@ -120,8 +108,10 @@ public class ThePlanIsFrozenAndQuotedTest {
     @Test
     public void theChallengeQuotesThePlanBetweenTheRequestAndTheClaim() {
         String plan   = "1. Map the structure.\n2. Improve the retry path.";
-        String prompt = UberMode.challenge(1, "understand and improve the project",
-                                           "SUCCESS: done", "reply SUCCESS: again", plan);
+        String prompt = UberMode.challenge(1, new UberMode.Claim(
+                                                   "understand and improve the project", plan,
+                                                   "SUCCESS: done"),
+                                           "reply SUCCESS: again");
 
         assertThat(prompt).contains("The plan this run filed before any work");
         assertThat(prompt).contains("1. Map the structure.");
@@ -145,11 +135,13 @@ public class ThePlanIsFrozenAndQuotedTest {
 
     @Test
     public void aRunThatFiledNoPlanIsNotShownAPlanSection() {
-        String withNone = UberMode.challenge(1, "the request", "SUCCESS: done", "finish", null);
-        String fourArg  = UberMode.challenge(1, "the request", "SUCCESS: done", "finish");
+        String withNone  = UberMode.challenge(
+                1, new UberMode.Claim("the request", null, "SUCCESS: done"), "finish");
+        String unplanned = UberMode.challenge(
+                1, UberMode.Claim.unplanned("the request", "SUCCESS: done"), "finish");
 
         assertThat(withNone).doesNotContain("The plan this run filed");
-        assertThat(withNone).isEqualTo(fourArg);
+        assertThat(withNone).isEqualTo(unplanned);
     }
 
     @Test

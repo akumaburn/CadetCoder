@@ -9,6 +9,8 @@ import java.util.Set;
  * <p>A force push, a deleted or pruned branch and a mirror all remove commits from the remote that
  * may exist nowhere else. {@code push --force} asks the person for each one, and a push written as
  * a shell command has to be caught as well, or {@code bash "git push --force"} would go round it.</p>
+ *
+ * <p>Stateless and thread-safe.</p>
  */
 final class GitPushes {
 

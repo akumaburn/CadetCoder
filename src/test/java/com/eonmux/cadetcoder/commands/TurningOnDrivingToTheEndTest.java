@@ -1,10 +1,11 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.agents.WorkerPool;
 import com.eonmux.cadetcoder.ai.UberMode;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.CadetHome;
+import com.eonmux.cadetcoder.config.ConfigStore;
+import com.eonmux.cadetcoder.ui.ConsoleNotices;
 
-import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -33,56 +34,39 @@ public class TurningOnDrivingToTheEndTest {
     @Rule
     public TemporaryFolder folder = new TemporaryFolder();
 
-    private String originalBaseDir;
-    private Path   configFile;
-
-    /** The manager is a singleton, so a test that names its own file has to unmake the last one. */
-    private static void resetSingleton() throws Exception {
-        java.lang.reflect.Field instance = ConfigManager.class.getDeclaredField("instance");
-        instance.setAccessible(true);
-        instance.set(null, null);
-        java.lang.reflect.Field chosen = ConfigManager.class.getDeclaredField("chosen");
-        chosen.setAccessible(true);
-        chosen.set(null, null);
-    }
+    private Path        configFile;
+    private ConfigStore store;
 
     @Before
-    public void useAConfigFileOfOurOwn() throws Exception {
-        originalBaseDir = Configuration.defaultBaseDir;
-        Configuration.defaultBaseDir = folder.getRoot().toPath().resolve("home").toString();
-        resetSingleton();
+    public void useAConfigFileOfOurOwn() {
         configFile = folder.getRoot().toPath().resolve("profile").resolve("config.json");
-        ConfigManager.useConfigFile(configFile.toString());
+        store      = ConfigStore.openNamed(configFile,
+                                           new CadetHome(folder.getRoot().toPath().resolve("home")),
+                                           new ConsoleNotices());
     }
 
-    @After
-    public void putItBack() throws Exception {
-        Configuration.defaultBaseDir = originalBaseDir;
-        resetSingleton();
-    }
-
-    private static boolean inForce() {
-        return ConfigManager.getInstance().getConfig().getAi().isUberMode();
+    private boolean inForce() {
+        return store.getConfig().getAi().isUberMode();
     }
 
     @Test
     public void itIsOffUntilItIsTurnedOn() {
         assertThat(inForce()).isFalse();
-        assertThat(UberMode.isOn()).isFalse();
+        assertThat(UberMode.isOn(store.getConfig().getAi())).isFalse();
     }
 
     @Test
     public void turningItOnPutsItInForceAndInTheFile() throws Exception {
-        assertThat(new UberModeCommand().execute(new String[] {"on"})).isZero();
+        assertThat(new UberModeCommand(store).execute(new String[] {"on"})).isZero();
 
         assertThat(inForce()).isTrue();
-        assertThat(UberMode.isOn()).isTrue();
+        assertThat(UberMode.isOn(store.getConfig().getAi())).isTrue();
         assertThat(Files.readString(configFile)).contains("uberMode");
     }
 
     @Test
     public void abareInvocationFlipsWhateverIsInForce() {
-        UberModeCommand command = new UberModeCommand();
+        UberModeCommand command = new UberModeCommand(store);
 
         assertThat(command.execute(new String[0])).isZero();
         assertThat(inForce()).isTrue();
@@ -93,7 +77,7 @@ public class TurningOnDrivingToTheEndTest {
 
     @Test
     public void turningItOffAgainIsAlsoRemembered() throws Exception {
-        UberModeCommand command = new UberModeCommand();
+        UberModeCommand command = new UberModeCommand(store);
         command.execute(new String[] {"on"});
 
         assertThat(command.execute(new String[] {"off"})).isZero();
@@ -103,25 +87,25 @@ public class TurningOnDrivingToTheEndTest {
 
     @Test
     public void askingWhatItIsDoingChangesNothing() {
-        new UberModeCommand().execute(new String[] {"on"});
+        new UberModeCommand(store).execute(new String[] {"on"});
 
-        assertThat(new UberModeCommand().execute(new String[] {"status"})).isZero();
+        assertThat(new UberModeCommand(store).execute(new String[] {"status"})).isZero();
         assertThat(inForce()).isTrue();
     }
 
     /** Read as "off", a typo would quietly undo the thing the user was asking for. */
     @Test
     public void awordThatIsNotOneOfTheCommandsIsRefused() {
-        new UberModeCommand().execute(new String[] {"on"});
+        new UberModeCommand(store).execute(new String[] {"on"});
 
-        assertThat(new UberModeCommand().execute(new String[] {"maybe"})).isEqualTo(1);
+        assertThat(new UberModeCommand(store).execute(new String[] {"maybe"})).isEqualTo(1);
         assertThat(inForce()).isTrue();
     }
 
     /** The model must not be able to turn off the thing that makes it finish. */
     @Test
     public void itIsNotOfferedToTheModelAsSomethingItCanRun() {
-        assertThat(CommandCatalog.coreCommands()).doesNotContain("ubermode");
+        assertThat(CommandCatalog.coreCommands(WorkerPool.DEFAULT_CONCURRENCY)).doesNotContain("ubermode");
         assertThat(CommandCatalog.workerCommands()).doesNotContain("ubermode");
     }
 }

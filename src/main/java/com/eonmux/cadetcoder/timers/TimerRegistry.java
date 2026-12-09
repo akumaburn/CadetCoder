@@ -1,30 +1,31 @@
 package com.eonmux.cadetcoder.timers;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
  * Every standing timer, and the one place they are advanced.
  *
- * <h2>Why the state is process-global</h2>
+ * <h2>Who owns it</h2>
  *
  * <p>A timer is set by a command -- the model's, run through the registry like any other -- and read
- * by whichever loop is about to build the next prompt. Those two are not connected by any object
- * either of them could be handed: commands are discovered reflectively and constructed with no
- * arguments, and the loop building the prompt is several frames away from the step that ran the
- * command. Passing a registry between them would mean threading it through every command in the
- * tool so that one of them could use it.</p>
+ * by whichever loop is about to build the next prompt, by the shell's header, and by the session when
+ * it saves where a run stopped. The program builds one register for the process and hands it to
+ * each of them, so they all see the same timers; nothing else creates one.</p>
  *
- * <p>The global is kept honest the way this project keeps the other one honest: every read and write
- * goes through one monitor, the timers themselves are immutable and are replaced rather than
- * changed, and the maps handed out are copies. {@link TimerScope} is what stops it being one shared
- * list -- concurrent agents each see their own.</p>
+ * <p>Shared between threads, so it is kept honest: every read and write goes through one monitor,
+ * the timers themselves are immutable and are replaced rather than changed, and the maps handed out
+ * are copies. {@link TimerScope} is what stops it being one shared list -- concurrent agents each see
+ * their own.</p>
  *
  * <h2>Why firings are taken rather than looked at</h2>
  *
@@ -32,6 +33,8 @@ import java.util.Optional;
  * reader that could ask what is due without consuming it would hand the same firing to two prompts
  * whenever anything read twice before the next tick, and the count the model was given would stop
  * meaning how many times the thing had actually happened.</p>
+ *
+ * <p>Thread-safe.</p>
  */
 public final class TimerRegistry {
 
@@ -44,10 +47,13 @@ public final class TimerRegistry {
      */
     public static final int MAX_PER_SCOPE = 8;
 
-    private static final Object LOCK = new Object();
+    private final Object lock = new Object();
+
+    /** What a timer set or asked about "now" is set or asked about at. */
+    private final Clock clock;
 
     /** Scope name to that scope's timers, replaced wholesale rather than edited. */
-    private static Map<String, List<AgentTimer>> timers = Map.of();
+    private Map<String, List<AgentTimer>> timers = Map.of();
 
     /**
      * What one scope's timers looked like before the firings now in flight were taken from them.
@@ -56,7 +62,7 @@ public final class TimerRegistry {
      * {@link #returnUndelivered} follows it. At most one entry per scope, because a scope builds one
      * prompt at a time.</p>
      */
-    private static Map<String, Withdrawal> inFlight = Map.of();
+    private Map<String, Withdrawal> inFlight = Map.of();
 
     /**
      * Firings taken for a prompt that has not been sent yet.
@@ -68,9 +74,11 @@ public final class TimerRegistry {
     }
 
     /** Ids are unique across scopes, so one printed anywhere means one timer. */
-    private static int nextId = 1;
+    private int nextId = 1;
 
-    private TimerRegistry() {
+    /** @param clock what a timer set or asked about "now" is set or asked about at */
+    public TimerRegistry(Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock");
     }
 
     /**
@@ -83,8 +91,8 @@ public final class TimerRegistry {
      * @return the timer as set
      * @throws IllegalStateException when the scope already holds {@link #MAX_PER_SCOPE} of them
      */
-    public static AgentTimer create(String instruction, Duration interval, int limit, Instant now) {
-        synchronized (LOCK) {
+    public AgentTimer create(String instruction, Duration interval, int limit, Instant now) {
+        synchronized (lock) {
             String           scope = TimerScope.current();
             List<AgentTimer> held  = timers.getOrDefault(scope, List.of());
             if (held.size() >= MAX_PER_SCOPE) {
@@ -92,15 +100,16 @@ public final class TimerRegistry {
                         "there are already " + MAX_PER_SCOPE + " timers running, which is as many as"
                         + " one run may have; cancel one before setting another");
             }
-            AgentTimer timer = AgentTimer.starting("t" + nextId++, instruction, interval, limit, now);
+            AgentTimer timer = AgentTimer.starting(
+                    "t" + nextId++, new AgentTimer.Reminder(instruction, interval, limit), now);
             replace(scope, append(held, timer));
             return timer;
         }
     }
 
-    /** As {@link #create(String, Duration, int, Instant)}, set now. */
-    public static AgentTimer create(String instruction, Duration interval, int limit) {
-        return create(instruction, interval, limit, Instant.now());
+    /** As {@link #create(String, Duration, int, Instant)}, set now by this registry's clock. */
+    public AgentTimer create(String instruction, Duration interval, int limit) {
+        return create(instruction, interval, limit, clock.instant());
     }
 
     /**
@@ -108,8 +117,8 @@ public final class TimerRegistry {
      *
      * @return them, soonest due first; empty when none are set
      */
-    public static List<AgentTimer> active() {
-        synchronized (LOCK) {
+    public List<AgentTimer> active() {
+        synchronized (lock) {
             List<AgentTimer> held   = timers.getOrDefault(TimerScope.current(), List.of());
             List<AgentTimer> sorted = new ArrayList<>(held);
             sorted.sort(Comparator.comparing(AgentTimer::dueAt));
@@ -126,8 +135,8 @@ public final class TimerRegistry {
      *
      * @return them, soonest due first; empty when none are set
      */
-    public static List<AgentTimer> inSession() {
-        synchronized (LOCK) {
+    public List<AgentTimer> inSession() {
+        synchronized (lock) {
             List<AgentTimer> sorted = new ArrayList<>(timers.getOrDefault(TimerScope.SESSION,
                                                                           List.of()));
             sorted.sort(Comparator.comparing(AgentTimer::dueAt));
@@ -141,12 +150,12 @@ public final class TimerRegistry {
      * @param id the id it was given when it was set
      * @return whether there was such a timer in this scope to stop
      */
-    public static boolean cancel(String id) {
+    public boolean cancel(String id) {
         if (id == null || id.isBlank()) {
             return false;
         }
         String wanted = id.trim();
-        synchronized (LOCK) {
+        synchronized (lock) {
             String           scope = TimerScope.current();
             List<AgentTimer> held  = timers.getOrDefault(scope, List.of());
             List<AgentTimer> kept  = new ArrayList<>(held.size());
@@ -168,13 +177,31 @@ public final class TimerRegistry {
      *
      * @return how many were stopped
      */
-    public static int cancelAll() {
-        synchronized (LOCK) {
+    public int cancelAll() {
+        synchronized (lock) {
             String scope   = TimerScope.current();
             int    stopped = timers.getOrDefault(scope, List.of()).size();
             replace(scope, List.of());
             return stopped;
         }
+    }
+
+    /**
+     * The zone this registry's clock keeps, which a firing's time is written in for the model.
+     *
+     * @return the zone
+     */
+    public ZoneId zone() {
+        return clock.getZone();
+    }
+
+    /**
+     * As {@link #takeDue(Instant)}, asked now by this registry's clock.
+     *
+     * @return the firings, oldest-due first; empty when nothing is owed
+     */
+    public List<TimerFiring> takeDue() {
+        return takeDue(clock.instant());
     }
 
     /**
@@ -187,35 +214,59 @@ public final class TimerRegistry {
      * @param now the moment being asked about
      * @return the firings, oldest-due first; empty when nothing is owed
      */
-    public static List<TimerFiring> takeDue(Instant now) {
-        synchronized (LOCK) {
+    public List<TimerFiring> takeDue(Instant now) {
+        synchronized (lock) {
             String           scope = TimerScope.current();
             List<AgentTimer> held  = timers.getOrDefault(scope, List.of());
             if (held.isEmpty()) {
                 return List.of();
             }
-
-            List<TimerFiring> fired = new ArrayList<>();
-            List<AgentTimer>  kept  = new ArrayList<>(held.size());
-            for (AgentTimer timer : soonestFirst(held)) {
-                if (!timer.isDue(now)) {
-                    kept.add(timer);
-                    continue;
-                }
-                AgentTimer advanced = timer.fired(now);
-                fired.add(TimerFiring.of(advanced, now));
-                // A spent timer is forgotten here rather than left to be skipped forever: its last
-                // firing is still reported, and what it leaves behind is nothing.
-                if (!advanced.isSpent()) {
-                    kept.add(advanced);
-                }
+            Advance advance = advance(held, now);
+            if (!advance.fired().isEmpty()) {
+                withdraw(scope, held, advance.fired().size());
+                replace(scope, advance.kept());
             }
-            if (!fired.isEmpty()) {
-                withdraw(scope, held, fired.size());
-                replace(scope, List.copyOf(kept));
-            }
-            return List.copyOf(fired);
+            return advance.fired();
         }
+    }
+
+    /**
+     * One scope's timers moved on to a moment.
+     *
+     * @param fired the firings owed, oldest-due first
+     * @param kept  the timers that stand afterwards
+     */
+    private record Advance(List<TimerFiring> fired, List<AgentTimer> kept) {
+        Advance {
+            fired = List.copyOf(fired);
+            kept  = List.copyOf(kept);
+        }
+    }
+
+    /**
+     * Fires every timer of {@code held} that is due, without recording anything.
+     *
+     * @param held the scope's timers
+     * @param now  the moment being asked about
+     * @return the firings, and the timers left standing
+     */
+    private static Advance advance(List<AgentTimer> held, Instant now) {
+        List<TimerFiring> fired = new ArrayList<>();
+        List<AgentTimer>  kept  = new ArrayList<>(held.size());
+        for (AgentTimer timer : soonestFirst(held)) {
+            if (!timer.isDue(now)) {
+                kept.add(timer);
+                continue;
+            }
+            AgentTimer advanced = timer.fired(now);
+            fired.add(TimerFiring.of(advanced, now));
+            // A spent timer is forgotten here rather than left to be skipped forever: its last
+            // firing is still reported, and what it leaves behind is nothing.
+            if (!advanced.isSpent()) {
+                kept.add(advanced);
+            }
+        }
+        return new Advance(fired, kept);
     }
 
     /**
@@ -225,7 +276,7 @@ public final class TimerRegistry {
      * @param before  that scope's timers as they stood before the firings were taken
      * @param firings how many were taken
      */
-    private static void withdraw(String scope, List<AgentTimer> before, int firings) {
+    private void withdraw(String scope, List<AgentTimer> before, int firings) {
         Map<String, Withdrawal> next = new LinkedHashMap<>(inFlight);
         next.put(scope, new Withdrawal(List.copyOf(before), firings));
         inFlight = Map.copyOf(next);
@@ -237,8 +288,8 @@ public final class TimerRegistry {
      * <p>Idempotent, and harmless when nothing was withdrawn: a turn that had no firing to carry
      * still says it sent its prompt, and saying so must not be a special case at the call site.</p>
      */
-    public static void delivered() {
-        synchronized (LOCK) {
+    public void delivered() {
+        synchronized (lock) {
             drop(TimerScope.current());
         }
     }
@@ -255,8 +306,8 @@ public final class TimerRegistry {
      *
      * @return how many firings were put back; zero when none were in flight
      */
-    public static int returnUndelivered() {
-        synchronized (LOCK) {
+    public int returnUndelivered() {
+        synchronized (lock) {
             String     scope = TimerScope.current();
             Withdrawal held  = inFlight.get(scope);
             if (held == null) {
@@ -269,7 +320,7 @@ public final class TimerRegistry {
     }
 
     /** Forgets what one scope had in flight, whatever became of it. */
-    private static void drop(String scope) {
+    private void drop(String scope) {
         if (!inFlight.containsKey(scope)) {
             return;
         }
@@ -283,32 +334,24 @@ public final class TimerRegistry {
      *
      * @return the moment, or empty when no timer is set
      */
-    public static Optional<Instant> nextDueAt() {
+    public Optional<Instant> nextDueAt() {
         return active().stream().map(AgentTimer::dueAt).min(Comparator.naturalOrder());
     }
 
     /**
      * Forgets one scope's timers, because the scope itself is over.
      *
-     * <p>Not public, and not a cancel: cancelling is something a run asks for and is told about,
-     * while this is the disposal of a run that has ended and can no longer be told anything.
-     * {@link TimerScope} is the only thing that knows when that has happened, and is the only
-     * caller -- so a scope is a name it has already resolved, never null.</p>
+     * <p>Not a cancel: cancelling is something a run asks for and is told about, while this is the
+     * disposal of a run that has ended and can no longer be told anything. It is called when
+     * {@link TimerScope#in} closes a named scope -- so a scope is a name it has already resolved,
+     * never null.</p>
      *
      * @param scope the name the timers were set under
      */
-    static void forget(String scope) {
-        synchronized (LOCK) {
+    public void forget(String scope) {
+        synchronized (lock) {
             drop(scope);
             replace(scope, List.of());
-        }
-    }
-
-    /** Forgets every timer in every scope, in flight or standing. */
-    public static void clearAll() {
-        synchronized (LOCK) {
-            timers   = Map.of();
-            inFlight = Map.of();
         }
     }
 
@@ -327,7 +370,7 @@ public final class TimerRegistry {
     }
 
     /** Swaps one scope's timers for {@code replacement}, leaving every other scope alone. */
-    private static void replace(String scope, List<AgentTimer> replacement) {
+    private void replace(String scope, List<AgentTimer> replacement) {
         Map<String, List<AgentTimer>> next = new LinkedHashMap<>(timers);
         if (replacement.isEmpty()) {
             next.remove(scope);

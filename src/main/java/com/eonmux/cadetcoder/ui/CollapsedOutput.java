@@ -1,5 +1,7 @@
 package com.eonmux.cadetcoder.ui;
 
+import com.eonmux.cadetcoder.logging.SessionLogger;
+
 import java.util.ArrayList;
 import java.util.List;
 
@@ -9,9 +11,9 @@ import java.util.List;
  * <h2>Why the output is marked rather than cut</h2>
  *
  * <p>An agentic turn runs a dozen commands and each one's output can be hundreds of lines, so the
- * console hides it by default. Hiding used to mean CUTTING: four lines were printed, the rest was
- * replaced by a count, and the text was gone -- there was nothing left on screen to open, and the
- * only way to see what a command had actually said was to turn the setting on and run it again.</p>
+ * console hides it by default. Hiding by CUTTING -- printing four lines and replacing the rest by
+ * a count -- leaves nothing on screen to open, and the only way to see what a command actually
+ * said is to turn the setting on and run it again.</p>
  *
  * <p>So the text is sent to the shell whole, wrapped in two marker lines. The live console skips
  * what is between them; the shell already focuses one result when it is clicked, and a focused
@@ -160,6 +162,16 @@ public final class CollapsedOutput {
             }
         }
         return shown;
+    }
+
+    /**
+     * Records what a command printed in the session log, without the display markers, which are
+     * instructions to the shell rather than part of what the command said.
+     *
+     * @param printed the text as it was printed
+     */
+    static void logAsSaid(String printed) {
+        SessionLogger.getInstance().logCommandOutput(strip(printed));
     }
 
     /**

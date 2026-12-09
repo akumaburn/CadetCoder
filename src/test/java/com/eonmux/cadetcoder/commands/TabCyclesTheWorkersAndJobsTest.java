@@ -1,5 +1,9 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.agents.WorkerRegistry;
+import com.eonmux.cadetcoder.jobs.JobRegistry;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+
 import org.junit.Test;
 
 import java.util.List;
@@ -38,7 +42,8 @@ public class TabCyclesTheWorkersAndJobsTest {
             List.of(BackgroundPane.worker(1), BackgroundPane.worker(2),
                     BackgroundPane.job("j1"), BackgroundPane.job("j2"));
 
-    private final ShellConsoleView console = new ShellConsoleView();
+    private final ShellConsoleView console =
+            new ShellConsoleView(new BackgroundPanes(new WorkerRegistry(), new JobRegistry(ManualTicker.standing())));
 
     @Test
     public void withNoWorkersTabRefusesAndChangesNothing() {
@@ -139,7 +144,7 @@ public class TabCyclesTheWorkersAndJobsTest {
 
     @Test
     public void focusingAWorkerForgetsAnyFocusedResult() {
-        console.publish(List.of("a", "b"), new int[] {5, 5}, 0, 0, 20, 2, 0);
+        console.publish(new ShellHitMap(List.of("a", "b"), new int[] {5, 5}, 0, 0, 20, 2, 0));
         console.focusSegmentAt(0, 0);
         assertThat(console.focusedSegment()).isEqualTo(5);
 
@@ -151,7 +156,7 @@ public class TabCyclesTheWorkersAndJobsTest {
 
     @Test
     public void aClickedResultStartsAtItsFirstLine() {
-        console.publish(List.of("a", "b"), new int[] {5, 5}, 0, 0, 20, 2, 0);
+        console.publish(new ShellHitMap(List.of("a", "b"), new int[] {5, 5}, 0, 0, 20, 2, 0));
 
         console.focusSegmentAt(0, 1);
 
@@ -240,7 +245,7 @@ public class TabCyclesTheWorkersAndJobsTest {
 
     @Test
     public void aFocusedSegmentThatVanishedGivesUpFocus() {
-        console.publish(List.of("a"), new int[] {5}, 0, 0, 20, 1, 0);
+        console.publish(new ShellHitMap(List.of("a"), new int[] {5}, 0, 0, 20, 1, 0));
         console.focusSegmentAt(0, 0);
 
         console.loseFocus();

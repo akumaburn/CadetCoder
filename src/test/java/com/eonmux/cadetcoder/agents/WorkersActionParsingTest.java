@@ -1,9 +1,9 @@
 package com.eonmux.cadetcoder.agents;
 
+import com.eonmux.cadetcoder.ai.parsing.AIAction;
 import com.eonmux.cadetcoder.ai.parsing.ActionBlockParser;
 import com.eonmux.cadetcoder.ai.parsing.ParsedResponse;
 import com.eonmux.cadetcoder.ai.parsing.ParsingContext;
-import com.eonmux.cadetcoder.commands.ChatCommand;
 import org.junit.Test;
 
 import java.lang.reflect.Field;
@@ -24,8 +24,8 @@ public class WorkersActionParsingTest {
         ParsedResponse response = new ActionBlockParser()
                 .parse(block, new ParsingContext.Builder("review this").build());
         assertThat(response.getActions()).isNotEmpty();
-        ChatCommand.AIAction legacy = response.getActions().get(0).toLegacyAction();
-        Field f = ChatCommand.AIAction.class.getDeclaredField("arguments");
+        AIAction legacy = response.getActions().get(0).toLegacyAction();
+        Field f = AIAction.class.getDeclaredField("arguments");
         f.setAccessible(true);
         return Arrays.asList((String[]) f.get(legacy));
     }

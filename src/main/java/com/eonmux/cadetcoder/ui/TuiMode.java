@@ -40,10 +40,11 @@ public final class TuiMode {
         }
         try {
             return OutputRouter.getInstance().isRouting();
-        } catch (RuntimeException e) {
-            // Asked on every line of output, including the lines that report a failure. If the
-            // router cannot say, there is no TUI to protect and colour is the safe answer; throwing
-            // from here would turn a rendering detail into a lost error message.
+        } catch (SecurityException refused) {
+            // Building the router registers a shutdown hook, which a security policy may refuse.
+            // Asked on every line of output, including the lines that report a failure: a router
+            // that could not be built has no TUI to protect, and colour is the safe answer, where
+            // throwing from here would turn a rendering detail into a lost error message.
             return false;
         }
     }

@@ -1,13 +1,16 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.session.SessionManager;
 import com.eonmux.cadetcoder.session.SessionState;
+import com.eonmux.cadetcoder.session.SessionStore;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.ui.CommandUsage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.MockedStatic;
 
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -19,10 +22,12 @@ import static org.mockito.Mockito.*;
  */
 class SessionCommandTest {
 
-    private SessionCommand              command;
-    private TestOutputCapture           output;
-    private MockedStatic<SessionManager> sessions;
-    private SessionManager              manager;
+    /** A zone that is not UTC, so a time written in any other zone is told apart. */
+    private static final Clock TOKYO = Clock.fixed(Instant.EPOCH, ZoneId.of("Asia/Tokyo"));
+
+    private SessionCommand    command;
+    private TestOutputCapture output;
+    private SessionStore      manager;
 
     private static SessionState session(String id, String... history) {
         SessionState state = new SessionState();
@@ -35,11 +40,9 @@ class SessionCommandTest {
 
     @BeforeEach
     void setUp() {
-        command  = new SessionCommand();
-        output   = new TestOutputCapture();
-        manager  = mock(SessionManager.class);
-        sessions = mockStatic(SessionManager.class);
-        sessions.when(SessionManager::getInstance).thenReturn(manager);
+        manager = mock(SessionStore.class);
+        command = new SessionCommand(() -> manager, TOKYO);
+        output  = new TestOutputCapture();
 
         when(manager.getSessionState()).thenReturn(session("session-1"));
         when(manager.getConversationHistory()).thenReturn(new java.util.ArrayList<>());
@@ -50,7 +53,6 @@ class SessionCommandTest {
 
     @AfterEach
     void tearDown() {
-        sessions.close();
         output.restore();
     }
 
@@ -58,6 +60,15 @@ class SessionCommandTest {
     void noArgumentMeansStatus() {
         assertThat(command.execute(new String[0])).isZero();
         assertThat(output.getAllOutput()).contains("Current Session").contains("session-1");
+    }
+
+    @Test
+    void whenTheSessionStartedIsWrittenInTheClocksZone() {
+        assertThat(command.execute(new String[] {"status"})).isZero();
+
+        assertThat(output.getAllOutput())
+                .as("started at 2023-11-14 22:13 UTC, which is the next morning in Tokyo")
+                .contains("2023-11-15 07:13");
     }
 
     @Test

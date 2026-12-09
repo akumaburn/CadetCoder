@@ -38,9 +38,9 @@ public class HeaderBarLayoutTest {
 
     @Test
     public void theWorkingDirectoryIsShownHomeRelative() {
-        assertThat(ShellWidgets.shortPath("/home/dev/Projects/CadetCoder", "/home/dev", 80))
+        assertThat(ShellLabels.shortPath("/home/dev/Projects/CadetCoder", "/home/dev", 80))
                 .isEqualTo("~/Projects/CadetCoder");
-        assertThat(ShellWidgets.shortPath("/opt/build/thing", "/home/dev", 80))
+        assertThat(ShellLabels.shortPath("/opt/build/thing", "/home/dev", 80))
                 .isEqualTo("/opt/build/thing");
     }
 
@@ -48,7 +48,7 @@ public class HeaderBarLayoutTest {
     public void anOverlongPathIsElidedFromTheLeftSoTheProjectStaysReadable() {
         // Truncating the other way leaves every project under one source root looking identical,
         // which is the opposite of what a path in a title bar is for.
-        String elided = ShellWidgets.shortPath(
+        String elided = ShellLabels.shortPath(
                 "/home/dev/very/deeply/nested/source/root/CadetCoder", "/home/dev", 20);
 
         assertThat(elided).hasSize(20);
@@ -58,8 +58,8 @@ public class HeaderBarLayoutTest {
 
     @Test
     public void aMissingWorkingDirectoryYieldsNothingRatherThanTheWordNull() {
-        assertThat(ShellWidgets.shortPath(null, "/home/dev", 20)).isEmpty();
-        assertThat(ShellWidgets.shortPath("", "/home/dev", 20)).isEmpty();
-        assertThat(ShellWidgets.shortPath("/a/b", null, 20)).isEqualTo("/a/b");
+        assertThat(ShellLabels.shortPath(null, "/home/dev", 20)).isEmpty();
+        assertThat(ShellLabels.shortPath("", "/home/dev", 20)).isEmpty();
+        assertThat(ShellLabels.shortPath("/a/b", null, 20)).isEqualTo("/a/b");
     }
 }

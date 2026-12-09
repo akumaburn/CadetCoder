@@ -1,14 +1,11 @@
 package com.eonmux.cadetcoder.harness.cadet;
 
 import com.eonmux.cadetcoder.ai.AIClient;
-import com.eonmux.cadetcoder.ai.AIManager;
-import com.eonmux.cadetcoder.ai.ConnectorAIClient;
+import com.eonmux.cadetcoder.ai.CompletionService;
+import com.eonmux.cadetcoder.config.AiConfig;
 import com.eonmux.cadetcoder.harness.loop.Reasoner;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
-import com.eonmux.cadetcoder.OutputFormatter;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -39,45 +36,60 @@ public final class Reasoners {
     /**
      * The reasoners this tool's configuration calls for.
      *
+     * @param ai     the AI configuration, which names what the run escalates to; {@code null} when
+     *               there is none
+     * @param models what answers the reasoners' questions, and reaches the stronger model with the
+     *               same account
      * @return whichever model this tool is connected to, then whatever {@code ai.escalateTo} names
      */
-    public static List<Reasoner> configured() {
-        return from(ConfigManager.getInstance().getConfig().getAi(), AIManager.getInstance(),
-                    OutputFormatter::printWarning);
+    public static List<Reasoner> configured(AiConfig ai, CompletionService models) {
+        return from(ai, models, OutputFormatter::printWarning);
     }
 
     /**
-     * The same list, decided from a configuration and a manager the caller already has.
+     * The same list, telling a caller of its own why a hand-over is not in it.
      *
      * @param ai     the AI configuration, or {@code null} when there is none
      * @param models what answers the reasoners' questions
      * @param report told why a configured hand-over is not in the list
      * @return the reasoners, weakest first, never empty
      */
-    static List<Reasoner> from(Configuration.AiConfig ai, AIManager models, Consumer<String> report) {
-        List<Reasoner> chain = new ArrayList<>();
-        chain.add(ModelReasoner.active(models));
-
-        String stronger = ai == null || ai.getEscalateTo() == null ? "" : ai.getEscalateTo().trim();
-        if (stronger.isEmpty()) {
-            return List.copyOf(chain);
+    static List<Reasoner> from(AiConfig ai, CompletionService models,
+                               Consumer<String> report) {
+        Reasoner active   = ModelReasoner.active(models);
+        String   stronger = escalationTarget(ai, report);
+        if (stronger == null) {
+            return List.of(active);
         }
-        if (stronger.equals(ai.getModel())) {
-            report.accept("ai.escalateTo names " + stronger + ", which is the model already in use."
-                          + " Handing a stalled run back to the model that stalled is not an"
-                          + " escalation, so this run has one reasoner.");
-            return List.copyOf(chain);
-        }
-        AIClient client = ConnectorAIClient.forModel(ai, stronger);
+        AIClient client = models.clientFor(stronger);
         if (client == null) {
             report.accept("ai.escalateTo names " + stronger + ", but ai.provider is "
                           + (ai.getProvider() == null || ai.getProvider().isBlank()
                              ? "not set" : "'" + ai.getProvider() + "', which is not a provider this"
                                            + " tool knows")
                           + ", so there is nowhere to ask it. This run cannot escalate.");
-            return List.copyOf(chain);
+            return List.of(active);
         }
-        chain.add(new ModelReasoner(client.getModelName(), models, client));
-        return List.copyOf(chain);
+        return List.of(active, new ModelReasoner(client.getModelName(), models, client));
+    }
+
+    /**
+     * The model {@code ai.escalateTo} names, when it is one a stalled run can be handed to.
+     *
+     * @return the model, or {@code null} when none is named or it is the model already in use,
+     *         which is told to {@code report}
+     */
+    private static String escalationTarget(AiConfig ai, Consumer<String> report) {
+        String stronger = ai == null || ai.getEscalateTo() == null ? "" : ai.getEscalateTo().trim();
+        if (stronger.isEmpty()) {
+            return null;
+        }
+        if (stronger.equals(ai.getModel())) {
+            report.accept("ai.escalateTo names " + stronger + ", which is the model already in use."
+                          + " Handing a stalled run back to the model that stalled is not an"
+                          + " escalation, so this run has one reasoner.");
+            return null;
+        }
+        return stronger;
     }
 }

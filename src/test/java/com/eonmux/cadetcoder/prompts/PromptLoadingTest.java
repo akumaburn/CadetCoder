@@ -1,6 +1,9 @@
 package com.eonmux.cadetcoder.prompts;
 
+import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -9,10 +12,19 @@ import static org.junit.Assert.*;
 
 public class PromptLoadingTest {
 
+    @Rule
+    public TemporaryFolder home = new TemporaryFolder();
+
+    /** An engine over a base directory of its own, which it reads its templates under. */
+    private PromptTemplateEngine engine;
+
+    @Before
+    public void createTheEngine() {
+        engine = new PromptTemplateEngine(home.getRoot().toPath());
+    }
+
     @Test
     public void testAllPromptsLoadSuccessfully() {
-        PromptTemplateEngine engine = PromptTemplateEngine.getInstance();
-
         String[] promptNames = {
                 "chat", "edit", "analyze", "explain", "suggest",
                 "refactor", "agent", "webfetch", "websearch"
@@ -33,8 +45,6 @@ public class PromptLoadingTest {
 
     @Test
     public void testPromptWithVariableSubstitution() {
-        PromptTemplateEngine engine = PromptTemplateEngine.getInstance();
-
         Map<String, String> variables = new HashMap<>();
         variables.put("code_content", "public class Test {}");
         variables.put("analysis_request", "Check for bugs");

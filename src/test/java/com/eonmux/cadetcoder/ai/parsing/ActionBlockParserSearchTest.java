@@ -1,6 +1,5 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
-import com.eonmux.cadetcoder.commands.ChatCommand;
 import org.junit.Test;
 
 import java.lang.reflect.Field;
@@ -20,7 +19,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class ActionBlockParserSearchTest {
 
-    private static ChatCommand.AIAction dispatched(String command, String argsLine) {
+    private static AIAction dispatched(String command, String argsLine) {
         String block = "ACTION_START\n" +
                        "COMMAND: " + command + "\n" +
                        "ARGS: " + argsLine + "\n" +
@@ -34,21 +33,21 @@ public class ActionBlockParserSearchTest {
         return response.getActions().get(0).toLegacyAction();
     }
 
-    private static List<String> argsOf(ChatCommand.AIAction action) throws Exception {
-        Field f = ChatCommand.AIAction.class.getDeclaredField("arguments");
+    private static List<String> argsOf(AIAction action) throws Exception {
+        Field f = AIAction.class.getDeclaredField("arguments");
         f.setAccessible(true);
         return Arrays.asList((String[]) f.get(action));
     }
 
-    private static String nameOf(ChatCommand.AIAction action) throws Exception {
-        Field f = ChatCommand.AIAction.class.getDeclaredField("command");
+    private static String nameOf(AIAction action) throws Exception {
+        Field f = AIAction.class.getDeclaredField("command");
         f.setAccessible(true);
         return (String) f.get(action);
     }
 
     @Test
     public void anUnquotedMultiWordQuerySurvivesWhole() throws Exception {
-        ChatCommand.AIAction action = dispatched("search", "where the retry backoff is computed");
+        AIAction action = dispatched("search", "where the retry backoff is computed");
 
         assertThat(argsOf(action))
                 .as("the query is one free-text argument, not a pattern plus a path plus dropped words")
@@ -57,14 +56,14 @@ public class ActionBlockParserSearchTest {
 
     @Test
     public void aQuotedMultiWordQuerySurvivesWhole() throws Exception {
-        ChatCommand.AIAction action = dispatched("search", "\"where the retry backoff is computed\"");
+        AIAction action = dispatched("search", "\"where the retry backoff is computed\"");
 
         assertThat(argsOf(action)).containsExactly("where the retry backoff is computed");
     }
 
     @Test
     public void noWordOfTheQueryBecomesAPathFlag() throws Exception {
-        ChatCommand.AIAction action = dispatched("search", "how tokens are estimated");
+        AIAction action = dispatched("search", "how tokens are estimated");
 
         assertThat(argsOf(action))
                 .as("SearchCommand joins its arguments into the query, so a stray --path= would be "

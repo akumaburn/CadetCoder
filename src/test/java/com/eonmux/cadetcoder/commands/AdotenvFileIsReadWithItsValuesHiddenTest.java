@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.security.SecurityValidator;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import org.junit.After;
@@ -31,6 +32,7 @@ public class AdotenvFileIsReadWithItsValuesHiddenTest {
     private TestOutputCapture output;
     private String            originalUserDir;
     private String            originalInteractive;
+    private TestServices      services;
 
     @Before
     public void setUp() {
@@ -38,7 +40,8 @@ public class AdotenvFileIsReadWithItsValuesHiddenTest {
         originalInteractive = System.getProperty("cadet.interactive");
         System.setProperty("user.dir", tempFolder.getRoot().getAbsolutePath());
         System.setProperty("cadet.interactive", "false");
-        output = new TestOutputCapture();
+        services = TestServices.create();
+        output   = new TestOutputCapture();
     }
 
     @After
@@ -75,7 +78,7 @@ public class AdotenvFileIsReadWithItsValuesHiddenTest {
     public void theNamesAreShownAndNoValueIs() throws Exception {
         write(".env", envFile());
 
-        int exit = new ReadCommand().execute(new String[] {".env"});
+        int exit = services.command(ReadCommand.class).execute(new String[] {".env"});
 
         String shown = output.getAllOutput();
         assertThat(exit).isZero();
@@ -97,7 +100,7 @@ public class AdotenvFileIsReadWithItsValuesHiddenTest {
         write(".env.local", envFile());
         write("a.txt", "AAA\n");
 
-        int exit = new MultiReadCommand().execute(new String[] {"a.txt", ".env.local"});
+        int exit = services.command(MultiReadCommand.class).execute(new String[] {"a.txt", ".env.local"});
 
         assertThat(exit).isZero();
         assertThat(output.getAllOutput()).contains("AAA")
@@ -115,7 +118,7 @@ public class AdotenvFileIsReadWithItsValuesHiddenTest {
             Assume.assumeNoException(noLinks);
         }
 
-        new ReadCommand().execute(new String[] {".env"});
+        services.command(ReadCommand.class).execute(new String[] {".env"});
 
         assertThat(output.getAllOutput()).doesNotContain(SECRET).doesNotContain("<hidden");
     }
@@ -123,7 +126,7 @@ public class AdotenvFileIsReadWithItsValuesHiddenTest {
     @Test
     public void onlyReadingIsLetThrough() throws Exception {
         write(".env", envFile());
-        SecurityValidator validator = new SecurityValidator();
+        SecurityValidator validator = services.services().safeguards().rules();
 
         assertThat(validator.whyReadIsRefused(".env")).isNull();
         assertThat(validator.whyFileIsRefused(".env")).contains("credential file");
@@ -134,8 +137,8 @@ public class AdotenvFileIsReadWithItsValuesHiddenTest {
     public void anotherCredentialFileIsNotShownAtAll() throws Exception {
         write("id_rsa", SECRET + "\n");
 
-        assertThat(new SecurityValidator().isReadMasked("id_rsa")).isFalse();
-        new ReadCommand().execute(new String[] {"id_rsa"});
+        assertThat(services.services().safeguards().rules().isReadMasked("id_rsa")).isFalse();
+        services.command(ReadCommand.class).execute(new String[] {"id_rsa"});
 
         assertThat(output.getAllOutput()).doesNotContain(SECRET);
     }
@@ -143,9 +146,13 @@ public class AdotenvFileIsReadWithItsValuesHiddenTest {
     @Test
     public void aModelsReadOfEnvIsNotRefusedBeforeItRuns() throws Exception {
         write(".env", envFile());
-        assertThat(FileQuestion.whyPathIsRefused("read", ".env")).isNull();
-        assertThat(FileQuestion.whyPathIsRefused("multiread", ".env")).isNull();
-        assertThat(FileQuestion.whyPathIsRefused("write", ".env")).contains("credential file");
-        assertThat(FileQuestion.whyPathIsRefused("edit", ".env")).contains("credential file");
+        assertThat(questions().whyPathIsRefused("read", ".env")).isNull();
+        assertThat(questions().whyPathIsRefused("multiread", ".env")).isNull();
+        assertThat(questions().whyPathIsRefused("write", ".env")).contains("credential file");
+        assertThat(questions().whyPathIsRefused("edit", ".env")).contains("credential file");
+    }
+
+    private FileQuestion questions() {
+        return new FileQuestion(services.services().safeguards());
     }
 }

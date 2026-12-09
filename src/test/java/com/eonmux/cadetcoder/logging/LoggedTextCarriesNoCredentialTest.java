@@ -1,28 +1,26 @@
 package com.eonmux.cadetcoder.logging;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.LoggingConfig;
+import com.eonmux.cadetcoder.config.UiConfig;
 import com.eonmux.cadetcoder.testing.Await;
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
-import org.mockito.MockedStatic;
 import org.mockito.junit.MockitoJUnitRunner;
 
-import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
-import java.util.Comparator;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 /**
@@ -46,23 +44,21 @@ public class LoggedTextCarriesNoCredentialTest {
     /** Shaped like a real key so {@link com.eonmux.cadetcoder.security.SecretRedactor} recognises it. */
     private static final String SECRET = "sk-live-abcdef0123456789ABCDEF";
 
-    @Mock private ConfigManager               mockConfigManager;
+    @Rule
+    public TemporaryFolder folder = new TemporaryFolder();
+
     @Mock private Configuration               mockConfiguration;
-    @Mock private Configuration.LoggingConfig mockLoggingConfig;
-    @Mock private Configuration.UiConfig      mockUiConfig;
+    @Mock private LoggingConfig mockLoggingConfig;
+    @Mock private UiConfig      mockUiConfig;
 
     private Path                        testLogDir;
-    private MockedStatic<ConfigManager> configManagerMock;
+    private Configuration previousConfiguration;
 
     @Before
     public void setUp() throws Exception {
-        testLogDir = Paths.get(System.getProperty("java.io.tmpdir"),
-                               "cadet-log-redaction-test-" + System.nanoTime());
-        Files.createDirectories(testLogDir);
+        testLogDir = folder.getRoot().toPath();
 
-        configManagerMock = mockStatic(ConfigManager.class);
-        configManagerMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-        when(mockConfigManager.getConfig()).thenReturn(mockConfiguration);
+        previousConfiguration = AdoptedConfiguration.replaceWith(mockConfiguration);
         when(mockConfiguration.getLogging()).thenReturn(mockLoggingConfig);
         when(mockConfiguration.getUi()).thenReturn(mockUiConfig);
         when(mockConfiguration.getBaseDir()).thenReturn(testLogDir.toString());
@@ -82,14 +78,7 @@ public class LoggedTextCarriesNoCredentialTest {
             shutdown.invoke(instance);
         }
         resetDebugLogger();
-        if (configManagerMock != null) {
-            configManagerMock.close();
-        }
-        if (Files.exists(testLogDir)) {
-            try (Stream<Path> paths = Files.walk(testLogDir)) {
-                paths.sorted(Comparator.reverseOrder()).map(Path::toFile).forEach(File::delete);
-            }
-        }
+        AdoptedConfiguration.restore(previousConfiguration);
     }
 
     private static void resetDebugLogger() throws Exception {

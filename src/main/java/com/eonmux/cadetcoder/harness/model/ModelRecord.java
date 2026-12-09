@@ -48,13 +48,11 @@ public record ModelRecord(String digest, String parent, int ledgerLength,
      * @return the record it denotes
      * @throws ModelStoreException if the line is not a record
      */
-    static ModelRecord fromValue(Map<String, Object> value) {
-        Object complexity = value.get("complexity");
-        if (!(value.get("digest") instanceof String digest) || !(complexity instanceof Map)) {
+    static ModelRecord fromValue(Map<?, ?> value) {
+        if (!(value.get("digest") instanceof String digest)
+            || !(value.get("complexity") instanceof Map<?, ?> measured)) {
             throw new ModelStoreException("a model index entry needs a digest and a complexity");
         }
-        @SuppressWarnings ("unchecked")
-        Map<String, Object> measured = (Map<String, Object>) complexity;
         return new ModelRecord(digest, (String) value.get("parent"),
                                count(value.get("ledger")),
                                new ModelComplexity(count(measured.get("nodes")),

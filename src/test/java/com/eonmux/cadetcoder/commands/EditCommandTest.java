@@ -1,23 +1,20 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.ai.AIManager;
-import com.eonmux.cadetcoder.ai.PromptData;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.testing.TestServices;
+import com.eonmux.cadetcoder.ai.PromptSettings;
 import com.eonmux.cadetcoder.context.ContextEngine;
-import com.eonmux.cadetcoder.error.ErrorHandler;
+import com.eonmux.cadetcoder.context.ProjectKnowledge;
+import com.eonmux.cadetcoder.error.FailureReporter;
 import com.eonmux.cadetcoder.git.GitIntegration;
-import com.eonmux.cadetcoder.git.GitIntegrationManager;
-import com.eonmux.cadetcoder.session.SessionManager;
+import com.eonmux.cadetcoder.test.StubbedProvider;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
 import com.eonmux.cadetcoder.test.ProjectFolder;
-import org.mockito.MockedStatic;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
@@ -30,13 +27,16 @@ public class EditCommandTest {
     @Rule
     public TemporaryFolder outside = new TemporaryFolder();
 
-    private EditCommand       editCommand;
-    private TestOutputCapture outputCapture;
-    private Path              testFile;
+    private final GitIntegration      git        = mock(GitIntegration.class);
+    private final ContextEngine       index      = mock(ContextEngine.class);
+    /** The repository the project lives in, or {@code null} when it is in none. */
+    private GitIntegration            repository;
+    private TestServices              services;
+    private TestOutputCapture         outputCapture;
+    private Path                      testFile;
 
     @Before
     public void setUp() throws Exception {
-        editCommand   = new EditCommand();
         outputCapture = new TestOutputCapture();
 
         // Create test file
@@ -55,92 +55,46 @@ public class EditCommandTest {
         outputCapture.restore();
         // Clear system property
         System.clearProperty("cadet.interactive");
-        System.clearProperty("cadet.test.mode");
-        resetSingletons();
     }
 
-    private void resetSingletons() {
-        try {
-            // Reset all singletons
-            resetSingleton(AIManager.class);
-            resetSingleton(SessionManager.class);
-            resetSingleton(ConfigManager.class);
-            resetSingleton(ContextEngine.class);
-            resetSingleton(GitIntegrationManager.class);
-            resetSingleton(ErrorHandler.class);
-        } catch (Exception e) {
-            // Ignore
-        }
-    }
-
-    private void resetSingleton(Class<?> clazz) throws Exception {
-        java.lang.reflect.Field instance = clazz.getDeclaredField("instance");
-        instance.setAccessible(true);
-        instance.set(null, null);
+    /**
+     * An edit command over services of its own, whose every request to the model {@code model}
+     * answers, with auto-commit off and the search index returning no snippets.
+     */
+    private EditCommand editCommandAnsweredBy(StubbedProvider model) {
+        services = TestServices.answeredBy(model);
+        services.settings().getGit().setAutoCommitEnabled(false);
+        TaskSettings tasks = new TaskSettings(services.conversation(), services.services().safeguards(),
+                                              services.services().treeWalk(),
+                                              mock(FailureReporter.class));
+        ProjectKnowledge project = new ProjectKnowledge(services.services().projectContext(),
+                                                        services.services().repositoryContext(),
+                                                        () -> index);
+        PromptSettings prompts = new PromptSettings(services.model(),
+                                                    services.settings().getContext(), project);
+        return new EditCommand(tasks, prompts,
+                               new AutoCommit(services.settings().getGit(), () -> Optional.ofNullable(repository),
+                                              services.clock()),
+                               services.reads());
     }
 
     @Test
     public void testExecute_NoArguments() {
-        // Mock AIManager for iterative execution
-        try (MockedStatic<AIManager> aiMock = mockStatic(AIManager.class);
-             MockedStatic<SessionManager> sessionMock = mockStatic(SessionManager.class);
-             MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class);
-             MockedStatic<ContextEngine> contextMock = mockStatic(ContextEngine.class);
-             MockedStatic<GitIntegrationManager> gitMock = mockStatic(GitIntegrationManager.class);
-             MockedStatic<ErrorHandler> errorMock = mockStatic(ErrorHandler.class)) {
+        // Nobody is there to say what to edit, so the run ends before anything is put to the model.
+        StubbedProvider model       = StubbedProvider.answering("No change is needed.");
+        EditCommand     editCommand = editCommandAnsweredBy(model);
 
-            // Mock basic dependencies
-            setupBasicMocks(aiMock, sessionMock, contextMock);
+        // Reset output capture just before executing to avoid initialization messages
+        outputCapture.reset();
 
-            // Mock ConfigManager
-            ConfigManager mockConfigManager = mock(ConfigManager.class);
-            Configuration mockConfig        = new Configuration();
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
+        int result = editCommand.execute(new String[0]);
 
-            // Mock GitIntegrationManager
-            GitIntegrationManager mockGitManager = mock(GitIntegrationManager.class);
-            when(mockGitManager.isAvailable()).thenReturn(false);
-            gitMock.when(GitIntegrationManager::getInstance).thenReturn(mockGitManager);
-
-            // Mock ErrorHandler
-            ErrorHandler mockErrorHandler = mock(ErrorHandler.class);
-            errorMock.when(ErrorHandler::getInstance).thenReturn(mockErrorHandler);
-
-            // Mock AIManager to return empty response (user cancels)
-            AIManager mockAIManager = mock(AIManager.class);
-            aiMock.when(AIManager::getInstance).thenReturn(mockAIManager);
-            when(mockAIManager.complete(any(PromptData.class), anyMap())).thenReturn("");
-
-            // Reset output capture just before executing to avoid initialization messages
-            outputCapture.reset();
-
-            int result = editCommand.execute(new String[0]);
-
-            assertThat(result).isEqualTo(1);
-            // Check both stdout and stderr since error messages go to stderr
-            String allOutput = outputCapture.getStdout() + outputCapture.getStderr();
-            assertThat(allOutput).contains("No edit request provided");
-            assertThat(allOutput).contains("cancelled");
-        }
-    }
-
-    private void setupBasicMocks(MockedStatic<AIManager> aiMock,
-                                 MockedStatic<SessionManager> sessionMock,
-                                 MockedStatic<ContextEngine> contextMock) {
-
-        // Mock SessionManager
-        SessionManager mockSessionManager = mock(SessionManager.class);
-        sessionMock.when(SessionManager::getInstance).thenReturn(mockSessionManager);
-
-        // Mock ContextEngine
-        ContextEngine mockContextEngine = mock(ContextEngine.class);
-        try {
-            when(mockContextEngine.searchRelevantSnippets(anyString())).thenReturn(new ArrayList<>());
-        } catch (Exception e) {
-            // Won't happen with mock
-        }
-        contextMock.when(ContextEngine::getInstance).thenReturn(mockContextEngine);
+        assertThat(result).isEqualTo(1);
+        // Check both stdout and stderr since error messages go to stderr
+        String allOutput = outputCapture.getStdout() + outputCapture.getStderr();
+        assertThat(allOutput).contains("No edit request provided");
+        assertThat(allOutput).contains("cancelled");
+        assertThat(model.asked()).isEmpty();
     }
 
     @Test
@@ -149,255 +103,133 @@ public class EditCommandTest {
         // Create test file
         Path testFile2 = tempFolder.newFile("UserFile.java").toPath();
         Files.write(testFile2, "public class UserFile {}".getBytes());
+        EditCommand editCommand = editCommandAnsweredBy(StubbedProvider.answering("No change is needed."));
 
-        try (MockedStatic<AIManager> aiMock = mockStatic(AIManager.class);
-             MockedStatic<SessionManager> sessionMock = mockStatic(SessionManager.class);
-             MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class);
-             MockedStatic<ContextEngine> contextMock = mockStatic(ContextEngine.class);
-             MockedStatic<GitIntegrationManager> gitMock = mockStatic(GitIntegrationManager.class);
-             MockedStatic<ErrorHandler> errorMock = mockStatic(ErrorHandler.class)) {
+        // Execute without arguments in non-interactive mode
+        int result = editCommand.execute(new String[0]);
 
-            // Mock dependencies
-            setupMocks(aiMock, sessionMock, configMock, contextMock, gitMock);
-
-            // Mock ErrorHandler
-            ErrorHandler mockErrorHandler = mock(ErrorHandler.class);
-            errorMock.when(ErrorHandler::getInstance).thenReturn(mockErrorHandler);
-
-            // Execute without arguments in non-interactive mode
-            int result = editCommand.execute(new String[0]);
-
-            // In non-interactive mode with no arguments, command should fail
-            assertThat(result).isEqualTo(1);
-            // Check both stdout and stderr since error messages go to stderr
-            String allOutput = outputCapture.getStdout() + outputCapture.getStderr();
-            assertThat(allOutput).contains("No edit request provided");
-            assertThat(allOutput).contains("cancelled");
-        }
-    }
-
-    // Helper methods
-    private void setupMocks(MockedStatic<AIManager> aiMock,
-                            MockedStatic<SessionManager> sessionMock,
-                            MockedStatic<ConfigManager> configMock,
-                            MockedStatic<ContextEngine> contextMock,
-                            MockedStatic<GitIntegrationManager> gitMock) {
-
-        // Mock ErrorHandler
-        ErrorHandler mockErrorHandler = mock(ErrorHandler.class);
-        ErrorHandler.class.getDeclaredFields(); // Force class loading
-
-        setupBasicMocks(aiMock, sessionMock, contextMock);
-
-        // Mock ConfigManager with real Configuration object
-        ConfigManager mockConfigManager = mock(ConfigManager.class);
-        Configuration mockConfig        = new Configuration();
-        mockConfig.getGit().setAutoCommitEnabled(false);
-        when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-        configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-
-        // Mock GitIntegrationManager
-        GitIntegrationManager mockGitManager = mock(GitIntegrationManager.class);
-        when(mockGitManager.isAvailable()).thenReturn(false);
-        gitMock.when(GitIntegrationManager::getInstance).thenReturn(mockGitManager);
+        // In non-interactive mode with no arguments, command should fail
+        assertThat(result).isEqualTo(1);
+        // Check both stdout and stderr since error messages go to stderr
+        String allOutput = outputCapture.getStdout() + outputCapture.getStderr();
+        assertThat(allOutput).contains("No edit request provided");
+        assertThat(allOutput).contains("cancelled");
     }
 
     @Test
     public void testExecute_SimpleEdit() throws Exception {
-        try (MockedStatic<AIManager> aiMock = mockStatic(AIManager.class);
-             MockedStatic<SessionManager> sessionMock = mockStatic(SessionManager.class);
-             MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class);
-             MockedStatic<ContextEngine> contextMock = mockStatic(ContextEngine.class);
-             MockedStatic<GitIntegrationManager> gitMock = mockStatic(GitIntegrationManager.class);
-             MockedStatic<ErrorHandler> errorMock = mockStatic(ErrorHandler.class)) {
+        // The model's reply, with the file's new content
+        String aiResponse = "File: " + testFile.toString() + "\n```java\n" +
+                            "public class TestClass {\n" +
+                            "    public void test() {\n" +
+                            "        System.out.println(\"Hello, World!\");\n" +
+                            "    }\n" +
+                            "}\n```";
+        EditCommand editCommand = editCommandAnsweredBy(StubbedProvider.answering(aiResponse));
 
-            // Mock dependencies
-            setupMocks(aiMock, sessionMock, configMock, contextMock, gitMock);
+        // Execute
+        int result = editCommand.execute(new String[] {"add hello world to test method"});
 
-            // Mock ErrorHandler
-            ErrorHandler mockErrorHandler = mock(ErrorHandler.class);
-            errorMock.when(ErrorHandler::getInstance).thenReturn(mockErrorHandler);
+        // Verify
+        assertThat(result).isEqualTo(0);
+        assertThat(outputCapture.getOutput()).contains("Changes applied successfully");
 
-            // Mock AI response with file content
-            AIManager mockAIManager = mock(AIManager.class);
-            aiMock.when(AIManager::getInstance).thenReturn(mockAIManager);
-
-            String aiResponse = "File: " + testFile.toString() + "\n```java\n" +
-                                "public class TestClass {\n" +
-                                "    public void test() {\n" +
-                                "        System.out.println(\"Hello, World!\");\n" +
-                                "    }\n" +
-                                "}\n```";
-            when(mockAIManager.complete(any(PromptData.class), anyMap())).thenReturn(aiResponse);
-
-            // Execute
-            int result = editCommand.execute(new String[] {"add hello world to test method"});
-
-            // Verify
-            assertThat(result).isEqualTo(0);
-            assertThat(outputCapture.getOutput()).contains("Changes applied successfully");
-
-            // Check file was modified
-            String content = Files.readString(testFile);
-            assertThat(content).contains("System.out.println(\"Hello, World!\");");
-        }
+        // Check file was modified
+        String content = Files.readString(testFile);
+        assertThat(content).contains("System.out.println(\"Hello, World!\");");
     }
 
     @Test
     public void testExecute_SearchReplaceBlock_appliesTargetedEditWithoutCorruption() throws Exception {
-        try (MockedStatic<AIManager> aiMock = mockStatic(AIManager.class);
-             MockedStatic<SessionManager> sessionMock = mockStatic(SessionManager.class);
-             MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class);
-             MockedStatic<ContextEngine> contextMock = mockStatic(ContextEngine.class);
-             MockedStatic<GitIntegrationManager> gitMock = mockStatic(GitIntegrationManager.class);
-             MockedStatic<ErrorHandler> errorMock = mockStatic(ErrorHandler.class)) {
+        // A COMPLIANT response in the format the system prompt demands. Previously this
+        // wrote the marker lines verbatim and discarded the rest of the file.
+        String aiResponse = "File: " + testFile.toString() + "\n```java\n" +
+                            "<<<<<<< SEARCH\n" +
+                            "    public void test() {}\n" +
+                            "=======\n" +
+                            "    public void test() {\n" +
+                            "        System.out.println(\"Hello, World!\");\n" +
+                            "    }\n" +
+                            ">>>>>>> REPLACE\n" +
+                            "```";
+        EditCommand editCommand = editCommandAnsweredBy(StubbedProvider.answering(aiResponse));
 
-            setupMocks(aiMock, sessionMock, configMock, contextMock, gitMock);
+        int result = editCommand.execute(new String[] {"add hello world to test method"});
 
-            ErrorHandler mockErrorHandler = mock(ErrorHandler.class);
-            errorMock.when(ErrorHandler::getInstance).thenReturn(mockErrorHandler);
-
-            AIManager mockAIManager = mock(AIManager.class);
-            aiMock.when(AIManager::getInstance).thenReturn(mockAIManager);
-
-            // A COMPLIANT response in the format the system prompt demands. Previously this
-            // wrote the marker lines verbatim and discarded the rest of the file.
-            String aiResponse = "File: " + testFile.toString() + "\n```java\n" +
-                                "<<<<<<< SEARCH\n" +
-                                "    public void test() {}\n" +
-                                "=======\n" +
-                                "    public void test() {\n" +
-                                "        System.out.println(\"Hello, World!\");\n" +
-                                "    }\n" +
-                                ">>>>>>> REPLACE\n" +
-                                "```";
-            when(mockAIManager.complete(any(PromptData.class), anyMap())).thenReturn(aiResponse);
-
-            int result = editCommand.execute(new String[] {"add hello world to test method"});
-
-            assertThat(result).isEqualTo(0);
-            String content = Files.readString(testFile);
-            // The targeted change is applied ...
-            assertThat(content).contains("System.out.println(\"Hello, World!\");");
-            // ... the surrounding original content is preserved ...
-            assertThat(content).contains("public class TestClass {");
-            assertThat(content.trim()).endsWith("}");
-            // ... and the SEARCH/REPLACE scaffolding is NOT persisted into the file.
-            assertThat(content).doesNotContain("<<<<<<<")
-                               .doesNotContain("=======")
-                               .doesNotContain("REPLACE");
-        }
+        assertThat(result).isEqualTo(0);
+        String content = Files.readString(testFile);
+        // The targeted change is applied ...
+        assertThat(content).contains("System.out.println(\"Hello, World!\");");
+        // ... the surrounding original content is preserved ...
+        assertThat(content).contains("public class TestClass {");
+        assertThat(content.trim()).endsWith("}");
+        // ... and the SEARCH/REPLACE scaffolding is NOT persisted into the file.
+        assertThat(content).doesNotContain("<<<<<<<")
+                           .doesNotContain("=======")
+                           .doesNotContain("REPLACE");
     }
 
     @Test
     public void testExecute_SearchReplaceBlock_searchNotFound_leavesFileUnchanged() throws Exception {
-        try (MockedStatic<AIManager> aiMock = mockStatic(AIManager.class);
-             MockedStatic<SessionManager> sessionMock = mockStatic(SessionManager.class);
-             MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class);
-             MockedStatic<ContextEngine> contextMock = mockStatic(ContextEngine.class);
-             MockedStatic<GitIntegrationManager> gitMock = mockStatic(GitIntegrationManager.class);
-             MockedStatic<ErrorHandler> errorMock = mockStatic(ErrorHandler.class)) {
+        // SEARCH text that does not exist in the file: the edit must fail and the file
+        // must be left exactly as-is rather than partially/incorrectly rewritten.
+        String aiResponse = "File: " + testFile.toString() + "\n```java\n" +
+                            "<<<<<<< SEARCH\n" +
+                            "this text is not in the file\n" +
+                            "=======\n" +
+                            "replacement\n" +
+                            ">>>>>>> REPLACE\n" +
+                            "```";
+        EditCommand editCommand = editCommandAnsweredBy(StubbedProvider.answering(aiResponse));
 
-            setupMocks(aiMock, sessionMock, configMock, contextMock, gitMock);
+        String originalContent = Files.readString(testFile);
 
-            ErrorHandler mockErrorHandler = mock(ErrorHandler.class);
-            errorMock.when(ErrorHandler::getInstance).thenReturn(mockErrorHandler);
+        int result = editCommand.execute(new String[] {"edit the test method"});
 
-            AIManager mockAIManager = mock(AIManager.class);
-            aiMock.when(AIManager::getInstance).thenReturn(mockAIManager);
-
-            // SEARCH text that does not exist in the file: the edit must fail and the file
-            // must be left exactly as-is rather than partially/incorrectly rewritten.
-            String aiResponse = "File: " + testFile.toString() + "\n```java\n" +
-                                "<<<<<<< SEARCH\n" +
-                                "this text is not in the file\n" +
-                                "=======\n" +
-                                "replacement\n" +
-                                ">>>>>>> REPLACE\n" +
-                                "```";
-            when(mockAIManager.complete(any(PromptData.class), anyMap())).thenReturn(aiResponse);
-
-            String originalContent = Files.readString(testFile);
-
-            int result = editCommand.execute(new String[] {"edit the test method"});
-
-            assertThat(result).isEqualTo(1);
-            assertThat(Files.readString(testFile)).isEqualTo(originalContent);
-        }
+        assertThat(result).isEqualTo(1);
+        assertThat(Files.readString(testFile)).isEqualTo(originalContent);
     }
 
     @Test
     public void testExecute_TruncatedSearchReplaceBlock_doesNotOverwriteFile() throws Exception {
-        try (MockedStatic<AIManager> aiMock = mockStatic(AIManager.class);
-             MockedStatic<SessionManager> sessionMock = mockStatic(SessionManager.class);
-             MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class);
-             MockedStatic<ContextEngine> contextMock = mockStatic(ContextEngine.class);
-             MockedStatic<GitIntegrationManager> gitMock = mockStatic(GitIntegrationManager.class);
-             MockedStatic<ErrorHandler> errorMock = mockStatic(ErrorHandler.class)) {
+        // A SEARCH block whose REPLACE body contained a nested fence: the outer regex
+        // truncates the body at the inner ``` so the >>>>>>> terminator is lost. The
+        // truncated marker-laden fragment must NOT be written over the file.
+        String aiResponse = "File: " + testFile.toString() + "\n```java\n" +
+                            "<<<<<<< SEARCH\n" +
+                            "    public void test() {}\n" +
+                            "=======\n" +
+                            "    // replacement that referenced a nested fence\n" +
+                            "```";
+        EditCommand editCommand = editCommandAnsweredBy(StubbedProvider.answering(aiResponse));
 
-            setupMocks(aiMock, sessionMock, configMock, contextMock, gitMock);
+        String originalContent = Files.readString(testFile);
 
-            ErrorHandler mockErrorHandler = mock(ErrorHandler.class);
-            errorMock.when(ErrorHandler::getInstance).thenReturn(mockErrorHandler);
+        int result = editCommand.execute(new String[] {"edit the test method"});
 
-            AIManager mockAIManager = mock(AIManager.class);
-            aiMock.when(AIManager::getInstance).thenReturn(mockAIManager);
-
-            // A SEARCH block whose REPLACE body contained a nested fence: the outer regex
-            // truncates the body at the inner ``` so the >>>>>>> terminator is lost. The
-            // truncated marker-laden fragment must NOT be written over the file.
-            String aiResponse = "File: " + testFile.toString() + "\n```java\n" +
-                                "<<<<<<< SEARCH\n" +
-                                "    public void test() {}\n" +
-                                "=======\n" +
-                                "    // replacement that referenced a nested fence\n" +
-                                "```";
-            when(mockAIManager.complete(any(PromptData.class), anyMap())).thenReturn(aiResponse);
-
-            String originalContent = Files.readString(testFile);
-
-            int result = editCommand.execute(new String[] {"edit the test method"});
-
-            assertThat(result).isEqualTo(1);
-            assertThat(Files.readString(testFile)).isEqualTo(originalContent);
-            assertThat(outputCapture.getStdout() + outputCapture.getStderr())
-                    .contains("truncated/malformed SEARCH/REPLACE");
-        }
+        assertThat(result).isEqualTo(1);
+        assertThat(Files.readString(testFile)).isEqualTo(originalContent);
+        assertThat(outputCapture.getStdout() + outputCapture.getStderr())
+                .contains("truncated/malformed SEARCH/REPLACE");
     }
 
     @Test
     public void testExecute_NoFenceResponse_SkipsWriteAndFails() throws Exception {
-        try (MockedStatic<AIManager> aiMock = mockStatic(AIManager.class);
-             MockedStatic<SessionManager> sessionMock = mockStatic(SessionManager.class);
-             MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class);
-             MockedStatic<ContextEngine> contextMock = mockStatic(ContextEngine.class);
-             MockedStatic<GitIntegrationManager> gitMock = mockStatic(GitIntegrationManager.class);
-             MockedStatic<ErrorHandler> errorMock = mockStatic(ErrorHandler.class)) {
+        // Plain prose with NO fenced code block: must NOT be written verbatim
+        // over any file (that would be a destructive whole-file overwrite).
+        String aiResponse = "Sure, I can help. Here is what I would change in your class.";
+        EditCommand editCommand = editCommandAnsweredBy(StubbedProvider.answering(aiResponse));
 
-            setupMocks(aiMock, sessionMock, configMock, contextMock, gitMock);
+        String originalContent = Files.readString(testFile);
 
-            ErrorHandler mockErrorHandler = mock(ErrorHandler.class);
-            errorMock.when(ErrorHandler::getInstance).thenReturn(mockErrorHandler);
+        int result = editCommand.execute(new String[] {"edit the test method"});
 
-            AIManager mockAIManager = mock(AIManager.class);
-            aiMock.when(AIManager::getInstance).thenReturn(mockAIManager);
-
-            // Plain prose with NO fenced code block: must NOT be written verbatim
-            // over any file (that would be a destructive whole-file overwrite).
-            String aiResponse = "Sure, I can help. Here is what I would change in your class.";
-            when(mockAIManager.complete(any(PromptData.class), anyMap())).thenReturn(aiResponse);
-
-            String originalContent = Files.readString(testFile);
-
-            int result = editCommand.execute(new String[] {"edit the test method"});
-
-            // The edit must fail (no fenced block to apply) and leave the file
-            // untouched rather than overwriting it with the prose response.
-            assertThat(result).isEqualTo(1);
-            assertThat(Files.readString(testFile)).isEqualTo(originalContent);
-            String allOutput = outputCapture.getStdout() + outputCapture.getStderr();
-            assertThat(allOutput).contains("no fenced code block");
-        }
+        // The edit must fail (no fenced block to apply) and leave the file
+        // untouched rather than overwriting it with the prose response.
+        assertThat(result).isEqualTo(1);
+        assertThat(Files.readString(testFile)).isEqualTo(originalContent);
+        String allOutput = outputCapture.getStdout() + outputCapture.getStderr();
+        assertThat(allOutput).contains("no fenced code block");
     }
 
     /**
@@ -412,42 +244,24 @@ public class EditCommandTest {
      */
     @Test
     public void testExecute_NoBackupOrTempSiblingLeftBehind() throws Exception {
-        try (MockedStatic<AIManager> aiMock = mockStatic(AIManager.class);
-             MockedStatic<SessionManager> sessionMock = mockStatic(SessionManager.class);
-             MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class);
-             MockedStatic<ContextEngine> contextMock = mockStatic(ContextEngine.class);
-             MockedStatic<GitIntegrationManager> gitMock = mockStatic(GitIntegrationManager.class);
-             MockedStatic<ErrorHandler> errorMock = mockStatic(ErrorHandler.class)) {
+        // The model's reply
+        String aiResponse = "File: " + testFile.toString() + "\n```java\n" +
+                            "public class TestClass {\n" +
+                            "    // Modified version\n" +
+                            "}\n```";
+        EditCommand editCommand = editCommandAnsweredBy(StubbedProvider.answering(aiResponse));
 
-            // Mock dependencies
-            setupMocks(aiMock, sessionMock, configMock, contextMock, gitMock);
+        // Execute
+        int result = editCommand.execute(new String[] {"modify the class"});
 
-            // Mock ErrorHandler
-            ErrorHandler mockErrorHandler = mock(ErrorHandler.class);
-            errorMock.when(ErrorHandler::getInstance).thenReturn(mockErrorHandler);
-
-            // Mock AI response
-            AIManager mockAIManager = mock(AIManager.class);
-            aiMock.when(AIManager::getInstance).thenReturn(mockAIManager);
-
-            String aiResponse = "File: " + testFile.toString() + "\n```java\n" +
-                                "public class TestClass {\n" +
-                                "    // Modified version\n" +
-                                "}\n```";
-            when(mockAIManager.complete(any(PromptData.class), anyMap())).thenReturn(aiResponse);
-
-            // Execute
-            int result = editCommand.execute(new String[] {"modify the class"});
-
-            assertThat(result).isEqualTo(0);
-            assertThat(Files.readString(testFile)).contains("Modified version");
-            Path backupPath = testFile.getParent().resolve(testFile.getFileName() + ".backup");
-            assertThat(Files.exists(backupPath)).isFalse();
-            try (java.util.stream.Stream<Path> siblings = Files.list(testFile.getParent())) {
-                assertThat(siblings.map(path -> path.getFileName().toString()))
-                        .as("an edit leaves the file it edited and nothing beside it")
-                        .containsExactly(testFile.getFileName().toString());
-            }
+        assertThat(result).isEqualTo(0);
+        assertThat(Files.readString(testFile)).contains("Modified version");
+        Path backupPath = testFile.getParent().resolve(testFile.getFileName() + ".backup");
+        assertThat(Files.exists(backupPath)).isFalse();
+        try (java.util.stream.Stream<Path> siblings = Files.list(testFile.getParent())) {
+            assertThat(siblings.map(path -> path.getFileName().toString()))
+                    .as("an edit leaves the file it edited and nothing beside it")
+                    .containsExactly(testFile.getFileName().toString());
         }
     }
 
@@ -457,93 +271,46 @@ public class EditCommandTest {
         Path testFile2 = tempFolder.newFile("TestClass2.java").toPath();
         Files.write(testFile2, "public class TestClass2 {}".getBytes());
 
-        try (MockedStatic<AIManager> aiMock = mockStatic(AIManager.class);
-             MockedStatic<SessionManager> sessionMock = mockStatic(SessionManager.class);
-             MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class);
-             MockedStatic<ContextEngine> contextMock = mockStatic(ContextEngine.class);
-             MockedStatic<GitIntegrationManager> gitMock = mockStatic(GitIntegrationManager.class);
-             MockedStatic<ErrorHandler> errorMock = mockStatic(ErrorHandler.class)) {
+        // The model's reply, for both files
+        String aiResponse = "File: " + testFile.toString() + "\n```java\n" +
+                            "public class TestClass {\n    // Updated\n}\n```\n\n" +
+                            "File: " + testFile2 + "\n```java\n" +
+                            "public class TestClass2 {\n    // Updated\n}\n```";
+        EditCommand editCommand = editCommandAnsweredBy(StubbedProvider.answering(aiResponse));
 
-            // Mock dependencies
-            setupMocks(aiMock, sessionMock, configMock, contextMock, gitMock);
+        // Execute
+        int result = editCommand.execute(new String[] {"update both classes"});
 
-            // Mock ErrorHandler
-            ErrorHandler mockErrorHandler = mock(ErrorHandler.class);
-            errorMock.when(ErrorHandler::getInstance).thenReturn(mockErrorHandler);
-
-            // Mock AI response with multiple files
-            AIManager mockAIManager = mock(AIManager.class);
-            aiMock.when(AIManager::getInstance).thenReturn(mockAIManager);
-
-            String aiResponse = "File: " + testFile.toString() + "\n```java\n" +
-                                "public class TestClass {\n    // Updated\n}\n```\n\n" +
-                                "File: " + testFile2 + "\n```java\n" +
-                                "public class TestClass2 {\n    // Updated\n}\n```";
-            when(mockAIManager.complete(any(PromptData.class), anyMap())).thenReturn(aiResponse);
-
-            // Execute
-            int result = editCommand.execute(new String[] {"update both classes"});
-
-            // Verify both files were modified
-            assertThat(result).isEqualTo(0);
-            assertThat(Files.readString(testFile)).contains("// Updated");
-            assertThat(Files.readString(testFile2)).contains("// Updated");
-        }
+        // Verify both files were modified
+        assertThat(result).isEqualTo(0);
+        assertThat(Files.readString(testFile)).contains("// Updated");
+        assertThat(Files.readString(testFile2)).contains("// Updated");
     }
 
     @Test
     public void testExecute_WithGitAutoCommit() throws Exception {
-        try (MockedStatic<AIManager> aiMock = mockStatic(AIManager.class);
-             MockedStatic<SessionManager> sessionMock = mockStatic(SessionManager.class);
-             MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class);
-             MockedStatic<ContextEngine> contextMock = mockStatic(ContextEngine.class);
-             MockedStatic<GitIntegrationManager> gitMock = mockStatic(GitIntegrationManager.class);
-             MockedStatic<ErrorHandler> errorMock = mockStatic(ErrorHandler.class)) {
+        // The model's reply
+        String aiResponse = "File: " + testFile.toString() + "\n```java\n" +
+                            "public class TestClass { /* edited */ }\n```";
+        EditCommand editCommand = editCommandAnsweredBy(StubbedProvider.answering(aiResponse));
 
-            // Setup basic mocks first
-            setupBasicMocks(aiMock, sessionMock, contextMock);
+        // Git enabled
+        services.settings().getGit().setAutoCommitEnabled(true);
+        services.settings().getGit().setCommitMessageTemplate("Auto-commit: {changeSummary}");
+        repository = git;
 
-            // Mock ErrorHandler
-            ErrorHandler mockErrorHandler = mock(ErrorHandler.class);
-            errorMock.when(ErrorHandler::getInstance).thenReturn(mockErrorHandler);
+        // Execute
+        int result = editCommand.execute(new String[] {"edit the class"});
 
-            // Mock dependencies with Git enabled
-            ConfigManager mockConfigManager = mock(ConfigManager.class);
-            Configuration mockConfig        = new Configuration();
-            mockConfig.getGit().setAutoCommitEnabled(true);
-            mockConfig.getGit().setCommitMessageTemplate("Auto-commit: {changeSummary}");
-            when(mockConfigManager.getConfig()).thenReturn(mockConfig);
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-
-            // Mock GitIntegrationManager
-            GitIntegrationManager mockGitManager     = mock(GitIntegrationManager.class);
-            GitIntegration        mockGitIntegration = mock(GitIntegration.class);
-            when(mockGitManager.isAvailable()).thenReturn(true);
-            when(mockGitManager.getGitIntegration()).thenReturn(mockGitIntegration);
-            gitMock.when(GitIntegrationManager::getInstance).thenReturn(mockGitManager);
-
-            // Setup other mocks
-            setupBasicMocks(aiMock, sessionMock, contextMock);
-
-            // Mock AI response
-            AIManager mockAIManager = mock(AIManager.class);
-            aiMock.when(AIManager::getInstance).thenReturn(mockAIManager);
-
-            String aiResponse = "File: " + testFile.toString() + "\n```java\n" +
-                                "public class TestClass { /* edited */ }\n```";
-            when(mockAIManager.complete(any(PromptData.class), anyMap())).thenReturn(aiResponse);
-
-            // Execute
-            int result = editCommand.execute(new String[] {"edit the class"});
-
-            // Verify git commit was called
-            assertThat(result).isEqualTo(0);
-            verify(mockGitIntegration).commitEverything(startsWith("Auto-commit: updated "));
-        }
+        // Verify git commit was called
+        assertThat(result).isEqualTo(0);
+        verify(git).commitEverything(startsWith("Auto-commit: updated "));
     }
 
     @Test
     public void testGetDescription() {
+        EditCommand editCommand = editCommandAnsweredBy(StubbedProvider.answering("No change is needed."));
+
         assertThat(editCommand.getDescription()).isEqualTo("Edit files with AI assistance");
     }
 
@@ -553,35 +320,24 @@ public class EditCommandTest {
      */
     @Test
     public void aFileTheModelNamesOutsideTheProjectIsNotWritten() throws Exception {
-        try (MockedStatic<AIManager> aiMock = mockStatic(AIManager.class);
-             MockedStatic<SessionManager> sessionMock = mockStatic(SessionManager.class);
-             MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class);
-             MockedStatic<ContextEngine> contextMock = mockStatic(ContextEngine.class);
-             MockedStatic<GitIntegrationManager> gitMock = mockStatic(GitIntegrationManager.class);
-             MockedStatic<ErrorHandler> errorMock = mockStatic(ErrorHandler.class)) {
+        Path   target  = outside.getRoot().toPath().resolve("sensitive.txt");
+        String climbed = tempFolder.getRoot().toPath().relativize(target).toString();
+        assertThat(climbed).startsWith("..");
+        EditCommand editCommand = editCommandAnsweredBy(
+                StubbedProvider.answering("File: " + climbed + "\n```\noverwritten\n```"));
 
-            setupMocks(aiMock, sessionMock, configMock, contextMock, gitMock);
-            errorMock.when(ErrorHandler::getInstance).thenReturn(mock(ErrorHandler.class));
-            AIManager mockAIManager = mock(AIManager.class);
-            aiMock.when(AIManager::getInstance).thenReturn(mockAIManager);
+        int result = editCommand.execute(new String[] {"change " + climbed});
 
-            Path   target  = outside.getRoot().toPath().resolve("sensitive.txt");
-            String climbed = tempFolder.getRoot().toPath().relativize(target).toString();
-            assertThat(climbed).startsWith("..");
-            when(mockAIManager.complete(any(PromptData.class), anyMap()))
-                    .thenReturn("File: " + climbed + "\n```\noverwritten\n```");
-
-            int result = editCommand.execute(new String[] {"change " + climbed});
-
-            assertThat(result).isEqualTo(1);
-            assertThat(target).doesNotExist();
-            assertThat(outputCapture.getStdout() + outputCapture.getStderr())
-                    .contains("No changes were applied");
-        }
+        assertThat(result).isEqualTo(1);
+        assertThat(target).doesNotExist();
+        assertThat(outputCapture.getStdout() + outputCapture.getStderr())
+                .contains("No changes were applied");
     }
 
     @Test
     public void testGetUsage() {
+        EditCommand editCommand = editCommandAnsweredBy(StubbedProvider.answering("No change is needed."));
+
         assertThat(editCommand.getUsage()).contains("edit");
     }
 }

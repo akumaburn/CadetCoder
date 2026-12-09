@@ -1,9 +1,9 @@
 package com.eonmux.cadetcoder.harness.cadet;
 
 import com.eonmux.cadetcoder.ai.AIClient;
-import com.eonmux.cadetcoder.ai.AIManager;
 import com.eonmux.cadetcoder.ai.Completion;
-import com.eonmux.cadetcoder.ai.PromptData;
+import com.eonmux.cadetcoder.ai.CompletionService;
+import com.eonmux.cadetcoder.ai.request.PromptData;
 import com.eonmux.cadetcoder.harness.loop.PromptTooLong;
 import com.eonmux.cadetcoder.harness.loop.Reasoner;
 import com.eonmux.cadetcoder.harness.loop.Reply;
@@ -26,7 +26,7 @@ import com.eonmux.cadetcoder.net.LLMContextOverflowException;
  *
  * <h2>Why nothing is retried here</h2>
  *
- * <p>{@link AIManager} already applies the backend's retry policy and offers the person at the
+ * <p>{@link CompletionService} already applies the backend's retry policy and offers the person at the
  * terminal one more attempt after it. A second policy here would multiply the delay before a
  * revoked key is reported, and a backend failure is not a fact about the world the agent is
  * exploring -- writing one into the ledger as though it were would corrupt the only record the run
@@ -40,7 +40,7 @@ public final class ModelReasoner implements Reasoner {
     private static final String BREAK = System.lineSeparator() + System.lineSeparator();
 
     private final String    name;
-    private final AIManager models;
+    private final CompletionService models;
     private final AIClient  model;
 
     /**
@@ -50,7 +50,7 @@ public final class ModelReasoner implements Reasoner {
      * @param name   what to call this reasoner in a log or an escalation notice
      * @param models what answers its questions
      */
-    public ModelReasoner(String name, AIManager models) {
+    public ModelReasoner(String name, CompletionService models) {
         this(name, models, null);
     }
 
@@ -59,7 +59,7 @@ public final class ModelReasoner implements Reasoner {
      * @param models what answers its questions
      * @param model  the one to ask, or {@code null} for whichever this tool is connected to
      */
-    public ModelReasoner(String name, AIManager models, AIClient model) {
+    public ModelReasoner(String name, CompletionService models, AIClient model) {
         if (name == null || name.isBlank()) {
             throw new IllegalArgumentException("a reasoner has to be callable something");
         }
@@ -79,19 +79,10 @@ public final class ModelReasoner implements Reasoner {
      * refusing to build a reasoner here would report an absent provider in a second place, in
      * different words from the one that already reports it actionably at the first request.</p>
      *
-     * @return the reasoner
-     */
-    public static ModelReasoner active() {
-        return active(AIManager.getInstance());
-    }
-
-    /**
-     * The same reasoner, thinking through a manager the caller already has.
-     *
      * @param models what answers its questions
      * @return the reasoner
      */
-    public static ModelReasoner active(AIManager models) {
+    public static ModelReasoner active(CompletionService models) {
         AIClient client = models.getActiveClient();
         return new ModelReasoner(client == null ? UNCHOSEN : client.getModelName(), models);
     }

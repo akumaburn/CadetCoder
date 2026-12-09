@@ -44,8 +44,7 @@ public class EverySettingIsSettableTest {
             if (!getter.getName().startsWith("get") || getter.getParameterCount() != 0) {
                 continue;
             }
-            Class<?> returned = getter.getReturnType();
-            if (returned.getEnclosingClass() != Configuration.class) {
+            if (!isSection(getter.getReturnType())) {
                 continue;
             }
             String name = Character.toLowerCase(getter.getName().charAt(3))
@@ -55,6 +54,12 @@ public class EverySettingIsSettableTest {
         return sections;
     }
 
+    /** Whether a type is one of the sections of the settings tree, each a class of this package. */
+    private static boolean isSection(Class<?> type) {
+        return type.getPackage() == Configuration.class.getPackage() && type != Configuration.class
+               && type.getSimpleName().endsWith("Config");
+    }
+
     /** Settings that are not inside any section, named exactly as they are typed. */
     private static List<String> discoverTopLevelSettings() {
         List<String> names = new ArrayList<>();
@@ -62,7 +67,7 @@ public class EverySettingIsSettableTest {
             if (!setter.getName().startsWith("set") || setter.getParameterCount() != 1) {
                 continue;
             }
-            if (setter.getParameterTypes()[0].getEnclosingClass() == Configuration.class) {
+            if (isSection(setter.getParameterTypes()[0])) {
                 continue;
             }
             names.add(Character.toLowerCase(setter.getName().charAt(3)) + setter.getName().substring(4));
@@ -277,6 +282,6 @@ public class EverySettingIsSettableTest {
         ConfigOverrides.apply(config, "baseDir", "/tmp/cadet-somewhere-else");
         ConfigOverrides.apply(config, "baseDir", "  ");
 
-        assertThat(config.getBaseDir()).isEqualTo(Configuration.defaultBaseDir);
+        assertThat(config.getBaseDir()).isEqualTo(CadetHome.ofUser().toString());
     }
 }

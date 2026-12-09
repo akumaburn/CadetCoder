@@ -27,6 +27,8 @@ import java.nio.charset.StandardCharsets;
  * <p>JGit is already a dependency, and its histogram difference is the same algorithm
  * {@code git diff} uses, so a change described here is described the way the project's own history
  * describes it. Nothing here needs a repository: the comparison works on two byte arrays.</p>
+ *
+ * <p>Stateless, and safe to use from any thread.</p>
  */
 public final class UnifiedDiff {
 
@@ -63,19 +65,25 @@ public final class UnifiedDiff {
     }
 
     /**
+     * One of the two texts a diff compares.
+     *
+     * @param name what to call the text in the header
+     * @param text the text, or {@code null} for an empty one
+     */
+    public record Side(String name, String text) {
+    }
+
+    /**
      * The difference between two texts.
      *
-     * @param oldName what to call the first text in the header
-     * @param oldText the first text, or {@code null} for an empty one
-     * @param newName what to call the second text in the header
-     * @param newText the second text, or {@code null} for an empty one
+     * @param older   the first text
+     * @param newer   the second text
      * @param context how many unchanged lines to show around each change
      * @return the unified diff, or an empty string when the texts are the same
      */
-    public static String between(String oldName, String oldText,
-                                 String newName, String newText, int context) {
-        RawText  before = raw(oldText);
-        RawText  after  = raw(newText);
+    public static String between(Side older, Side newer, int context) {
+        RawText  before = raw(older.text());
+        RawText  after  = raw(newer.text());
         EditList edits  = new HistogramDiff().diff(RawTextComparator.DEFAULT, before, after);
         if (edits.isEmpty()) {
             return "";
@@ -89,8 +97,8 @@ public final class UnifiedDiff {
             // The sink is a byte array in memory. Nothing here can fail to write to it.
             throw new UncheckedIOException(impossible);
         }
-        return "--- " + oldName + HEADER_END
-               + "+++ " + newName + HEADER_END
+        return "--- " + older.name() + HEADER_END
+               + "+++ " + newer.name() + HEADER_END
                + body.toString(StandardCharsets.UTF_8);
     }
 

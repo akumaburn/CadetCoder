@@ -83,14 +83,15 @@ public record TokenUsage(int cachedInputTokens, int newInputTokens, int outputTo
         if (body == null) {
             return Optional.empty();
         }
-        Map<String, Object> gemini = mapAt(body, "usageMetadata");
-        if (gemini != null) {
-            return fromGemini(gemini);
+        Optional<Map<?, ?>> gemini = mapAt(body, "usageMetadata");
+        if (gemini.isPresent()) {
+            return fromGemini(gemini.get());
         }
-        Map<String, Object> usage = mapAt(body, "usage");
-        if (usage == null) {
-            return Optional.empty();
-        }
+        return mapAt(body, "usage").flatMap(TokenUsage::fromUsageBlock);
+    }
+
+    /** Reads a {@code usage} block, telling the providers apart by the fields it carries. */
+    private static Optional<TokenUsage> fromUsageBlock(Map<?, ?> usage) {
         if (usage.containsKey("input_tokens") || usage.containsKey("output_tokens")) {
             return fromAnthropic(usage);
         }
@@ -104,11 +105,11 @@ public record TokenUsage(int cachedInputTokens, int newInputTokens, int outputTo
     }
 
     /** {@code prompt_tokens} is the whole input; {@code cached_tokens} is the part of it from cache. */
-    private static Optional<TokenUsage> fromOpenAI(Map<String, Object> usage) {
+    private static Optional<TokenUsage> fromOpenAI(Map<?, ?> usage) {
         int input  = intAt(usage, "prompt_tokens");
         int output = intAt(usage, "completion_tokens");
-        Map<String, Object> details = mapAt(usage, "prompt_tokens_details");
-        int cached = details == null ? 0 : intAt(details, "cached_tokens");
+        int cached = mapAt(usage, "prompt_tokens_details")
+                .map(details -> intAt(details, "cached_tokens")).orElse(0);
         cached = Math.min(cached, input);
         return present(cached, input - cached, output);
     }
@@ -119,7 +120,7 @@ public record TokenUsage(int cachedInputTokens, int newInputTokens, int outputTo
      * <p>Cache creation is counted as new rather than cached: those tokens are being written to the
      * cache, not read from it, and are billed as fresh input.</p>
      */
-    private static Optional<TokenUsage> fromAnthropic(Map<String, Object> usage) {
+    private static Optional<TokenUsage> fromAnthropic(Map<?, ?> usage) {
         int fresh    = intAt(usage, "input_tokens");
         int output   = intAt(usage, "output_tokens");
         int cacheRead = intAt(usage, "cache_read_input_tokens");
@@ -128,7 +129,7 @@ public record TokenUsage(int cachedInputTokens, int newInputTokens, int outputTo
     }
 
     /** Bedrock's Converse API: Anthropic's accounting, spelled in camel case. */
-    private static Optional<TokenUsage> fromBedrock(Map<String, Object> usage) {
+    private static Optional<TokenUsage> fromBedrock(Map<?, ?> usage) {
         int fresh      = intAt(usage, "inputTokens");
         int output     = intAt(usage, "outputTokens");
         int cacheRead  = intAt(usage, "cacheReadInputTokens");
@@ -137,7 +138,7 @@ public record TokenUsage(int cachedInputTokens, int newInputTokens, int outputTo
     }
 
     /** {@code promptTokenCount} includes the cached count, as OpenAI does. */
-    private static Optional<TokenUsage> fromGemini(Map<String, Object> usage) {
+    private static Optional<TokenUsage> fromGemini(Map<?, ?> usage) {
         int input  = intAt(usage, "promptTokenCount");
         int output = intAt(usage, "candidatesTokenCount");
         int cached = Math.min(intAt(usage, "cachedContentTokenCount"), input);
@@ -158,14 +159,13 @@ public record TokenUsage(int cachedInputTokens, int newInputTokens, int outputTo
         return Optional.of(new TokenUsage(cached, fresh, output));
     }
 
-    @SuppressWarnings("unchecked")
-    private static Map<String, Object> mapAt(Map<String, Object> parent, String key) {
-        Object value = parent.get(key);
-        return value instanceof Map<?, ?> ? (Map<String, Object>) value : null;
+    /** @return the JSON object under {@code key}, or empty when there is none */
+    private static Optional<Map<?, ?>> mapAt(Map<?, ?> parent, String key) {
+        return parent.get(key) instanceof Map<?, ?> child ? Optional.of(child) : Optional.empty();
     }
 
     /** Jackson gives an integral JSON number as Integer or Long depending on magnitude. */
-    private static int intAt(Map<String, Object> parent, String key) {
+    private static int intAt(Map<?, ?> parent, String key) {
         Object value = parent.get(key);
         if (value instanceof Number number) {
             long asLong = number.longValue();

@@ -1,11 +1,15 @@
 package com.eonmux.cadetcoder.ai;
 
 import com.eonmux.cadetcoder.ai.metrics.ReportedUsage;
-import com.eonmux.cadetcoder.ai.metrics.TokenCalibration;
 import com.eonmux.cadetcoder.ai.metrics.TokenUsage;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.ai.request.PromptImage;
+import com.eonmux.cadetcoder.config.AiConfig;
 import com.eonmux.cadetcoder.net.LLMContextOverflowException;
 import com.eonmux.cadetcoder.net.LLMErrorMapper;
+import com.eonmux.cadetcoder.net.ProviderExchange;
 import com.eonmux.cadetcoder.test.StubbedProvider;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -36,19 +40,22 @@ class AmodelsOwnCountMeasuresItsPromptsTest {
 
     @BeforeEach
     void setUp() {
-        TokenCalibration.clear();
         ReportedUsage.clear();
     }
 
     @AfterEach
     void tearDown() {
-        TokenCalibration.clear();
         ReportedUsage.clear();
     }
 
-    /** The characters AIManager sends: the composed system prompt and the user prompt. */
+    /** The characters CompletionService sends: the composed system prompt and the user prompt. */
     private static int sent(PromptData request) {
         return request.getSystemPrompt().length() + request.getUserPrompt().length();
+    }
+
+    /** The characters the services take a thousand of the configured model's tokens to cover. */
+    private static int charsInAThousandTokens(TestServices services) {
+        return services.model().budget().size().charsFor(1_000, services.settings().getAi());
     }
 
     private static String longPrompt() {
@@ -57,33 +64,31 @@ class AmodelsOwnCountMeasuresItsPromptsTest {
 
     @Test
     void aReportedCountSetsTheRatio() {
-        try (StubbedProvider ignored = StubbedProvider.answeringWith(request -> {
+        TestServices services = TestServices.answeredBy(StubbedProvider.answeringWith(request -> {
             ReportedUsage.report(new TokenUsage(0, sent(request) / 3, 5));
             return "done";
-        })) {
-            AIManager.getInstance().complete(new PromptData("system", longPrompt()));
-        }
+        }));
+        services.completions().complete(new PromptData("system", longPrompt()));
 
-        assertThat(TokenCalibration.charsPerToken(PromptSize.configuredModel()))
-                .isCloseTo(3.0, within(0.01));
-        assertThat(PromptSize.tokens("x".repeat(3_000))).isCloseTo(1_000, within(2));
+        AiConfig ai = services.settings().getAi();
+        assertThat(charsInAThousandTokens(services)).isCloseTo(3_000, within(10));
+        assertThat(services.model().budget().size().tokens(ai, "x".repeat(3_000)))
+                .isCloseTo(1_000, within(2));
     }
 
     @Test
     void aRefusalForLengthLowersTheRatio() {
-        try (StubbedProvider ignored = StubbedProvider.answeringWith(request -> {
-            throw LLMErrorMapper.fromStatus("local", "qwen", null, 400,
+        TestServices services = TestServices.answeredBy(StubbedProvider.answeringWith(request -> {
+            throw LLMErrorMapper.fromStatus(ProviderExchange.to("local", "qwen", null), 400,
                     "{\"error\":{\"message\":\"This model's maximum context length is 8192 tokens."
                     + " However, your prompt contains at least " + (sent(request) / 2)
                     + " input tokens.\"}}", null);
-        })) {
-            assertThatThrownBy(() -> AIManager.getInstance()
-                    .complete(new PromptData("system", longPrompt())))
-                    .isInstanceOf(LLMContextOverflowException.class);
-        }
+        }));
+        assertThatThrownBy(() -> services.completions()
+                .complete(new PromptData("system", longPrompt())))
+                .isInstanceOf(LLMContextOverflowException.class);
 
-        assertThat(TokenCalibration.charsPerToken(PromptSize.configuredModel()))
-                .isCloseTo(2.0, within(0.01));
+        assertThat(charsInAThousandTokens(services)).isCloseTo(2_000, within(10));
     }
 
     /** A picture costs tokens that no character of the prompt accounts for. */
@@ -91,14 +96,13 @@ class AmodelsOwnCountMeasuresItsPromptsTest {
     void aRequestCarryingAPictureSetsNothing() throws IOException {
         PromptData withPicture = new PromptData("system", longPrompt())
                 .withImages(List.of(picture()));
-        try (StubbedProvider ignored = StubbedProvider.answeringWith(request -> {
+        TestServices services = TestServices.answeredBy(StubbedProvider.answeringWith(request -> {
             ReportedUsage.report(new TokenUsage(0, 2_000, 5));
             return "done";
-        })) {
-            AIManager.getInstance().complete(withPicture);
-        }
+        }));
+        services.completions().complete(withPicture);
 
-        assertThat(TokenCalibration.charsPerToken(PromptSize.configuredModel())).isEqualTo(4.0);
+        assertThat(charsInAThousandTokens(services)).isEqualTo(4_000);
     }
 
     private PromptImage picture() throws IOException {

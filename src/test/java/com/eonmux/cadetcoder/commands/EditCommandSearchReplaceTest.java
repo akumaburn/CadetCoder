@@ -47,13 +47,20 @@ public class EditCommandSearchReplaceTest {
     }
 
     @Test
-    public void malformedOrMarkerlessBodyReturnsNull() {
+    public void malformedOrMarkerlessBodyHoldsNoBlocks() {
         // SEARCH started but never terminated.
-        assertThat(SearchReplaceBlocks.parse("<<<<<<< SEARCH\norphan line")).isNull();
+        assertThat(SearchReplaceBlocks.parse("<<<<<<< SEARCH\norphan line")).isEmpty();
         // Divider present but no REPLACE terminator.
-        assertThat(SearchReplaceBlocks.parse("<<<<<<< SEARCH\na\n=======\nb")).isNull();
+        assertThat(SearchReplaceBlocks.parse("<<<<<<< SEARCH\na\n=======\nb")).isEmpty();
         // No markers at all.
-        assertThat(SearchReplaceBlocks.parse("just some code")).isNull();
+        assertThat(SearchReplaceBlocks.parse("just some code")).isEmpty();
+    }
+
+    @Test
+    public void aBrokenBlockAfterAGoodOneDiscardsBoth() {
+        String body = "<<<<<<< SEARCH\na\n=======\nA\n>>>>>>> REPLACE\n<<<<<<< SEARCH\nb\n=======\nB";
+
+        assertThat(SearchReplaceBlocks.parse(body)).isEmpty();
     }
 
     @Test

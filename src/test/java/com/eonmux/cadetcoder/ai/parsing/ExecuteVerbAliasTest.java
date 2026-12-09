@@ -1,6 +1,5 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
-import com.eonmux.cadetcoder.commands.ChatCommand;
 import org.junit.Test;
 
 import java.lang.reflect.Field;
@@ -40,7 +39,7 @@ public class ExecuteVerbAliasTest {
         assertThat(action.getCommand()).isEqualTo("execute");
 
         // ...but the executable legacy action dispatches under the canonical shell runner.
-        ChatCommand.AIAction legacy = action.toLegacyAction();
+        AIAction legacy = action.toLegacyAction();
         assertThat(commandOf(legacy)).isEqualTo("bash");
         // The whole shell command survives as a single argument (BashCommand re-joins / parses it).
         assertThat(argsOf(legacy)).hasSize(1);
@@ -73,20 +72,20 @@ public class ExecuteVerbAliasTest {
         String response = "ACTION_START\nCOMMAND: read\nARGS: src/Main.java\nREASON: read it\nACTION_END";
 
         ParsedResponse result = parser.parse(response, ctx("read main"));
-        ChatCommand.AIAction legacy = result.getActions().get(0).toLegacyAction();
+        AIAction legacy = result.getActions().get(0).toLegacyAction();
 
         assertThat(commandOf(legacy)).isEqualTo("read");
         assertThat(argsOf(legacy)).containsExactly("src/Main.java");
     }
 
-    private String commandOf(ChatCommand.AIAction action) throws ReflectiveOperationException {
-        Field f = ChatCommand.AIAction.class.getDeclaredField("command");
+    private String commandOf(AIAction action) throws ReflectiveOperationException {
+        Field f = AIAction.class.getDeclaredField("command");
         f.setAccessible(true);
         return (String) f.get(action);
     }
 
-    private String[] argsOf(ChatCommand.AIAction action) throws ReflectiveOperationException {
-        Field f = ChatCommand.AIAction.class.getDeclaredField("arguments");
+    private String[] argsOf(AIAction action) throws ReflectiveOperationException {
+        Field f = AIAction.class.getDeclaredField("arguments");
         f.setAccessible(true);
         return (String[]) f.get(action);
     }

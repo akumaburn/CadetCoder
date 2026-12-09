@@ -1,9 +1,5 @@
 package com.eonmux.cadetcoder.ui;
 
-import com.eonmux.cadetcoder.ai.StandInAnswer;
-import com.eonmux.cadetcoder.commands.InteractiveShell;
-import com.eonmux.cadetcoder.logging.SessionLogger;
-
 import java.io.OutputStream;
 import java.io.PrintStream;
 import java.nio.ByteBuffer;
@@ -15,24 +11,27 @@ import java.util.function.Consumer;
 
 /**
  * Output router that captures {@code System.out}/{@code System.err} and redirects the
- * captured text into the immediate-mode {@link InteractiveShell} output buffer.
+ * captured text into the immediate-mode {@link InteractiveSurface interactive shell}'s output buffer.
  *
  * <p>The interactive shell renders with TamboUI (an immediate-mode TUI), so there is no
  * retained text widget to push into. Instead, captured output is forwarded to
- * {@link InteractiveShell#appendOutputDirect(String)}, which stores it in a thread-safe
+ * {@link InteractiveSurface#appendOutputDirect(String)}, which stores it in a thread-safe
  * line buffer and requests a redraw on the next render tick.</p>
+ *
+ * <p>Thread-safe: the shell's thread starts and stops routing while command threads print and
+ * ask, so every field they share is volatile, and the single instance is created under a lock.</p>
  */
-public class OutputRouter {
+public final class OutputRouter {
     private static volatile OutputRouter instance;
 
     // Written by the shell's own thread and read by every command thread that prints, so the
     // reader has to be guaranteed to see the writer's value rather than a cached one.
-    private volatile InteractiveShell shell;
-    private final    PrintStream      originalOut;
-    private final    PrintStream      originalErr;
-    private volatile PrintStream      capturingOut;
-    private volatile PrintStream      capturingErr;
-    private volatile boolean          isRouting = false;
+    private volatile InteractiveSurface shell;
+    private final    PrintStream        originalOut;
+    private final    PrintStream        originalErr;
+    private volatile PrintStream        capturingOut;
+    private volatile PrintStream        capturingErr;
+    private volatile boolean            isRouting = false;
 
     private OutputRouter() {
         this.originalOut = System.out;
@@ -58,7 +57,7 @@ public class OutputRouter {
      * Register the interactive shell that captured output should be routed to.
      * Must be called before {@link #startRouting()}.
      */
-    public void setShell(InteractiveShell shell) {
+    public void setShell(InteractiveSurface shell) {
         this.shell = shell;
     }
 
@@ -83,7 +82,7 @@ public class OutputRouter {
      */
     private void appendOutput(String text) {
         // Log output to session logger
-        SessionLogger.getInstance().logCommandOutput(text);
+        CollapsedOutput.logAsSaid(text);
 
         // A worker collects its own output so concurrent runs stay attributable. The capture is
         // per thread and this replacement of System.out is process-wide, so this is the point at
@@ -94,7 +93,7 @@ public class OutputRouter {
             return;
         }
 
-        InteractiveShell target = shell;
+        InteractiveSurface target = shell;
         if (target != null) {
             target.appendOutputDirect(text);
         } else {
@@ -112,49 +111,40 @@ public class OutputRouter {
 
     /**
      * Stop routing output and restore original streams.
+     *
+     * <p>The original streams are put back whatever happens while the captured ones are flushed: a
+     * fault there is raised to the caller, but never leaves the process writing into a shell that
+     * has gone.</p>
      */
     public void stopRouting() {
         if (!isRouting) {
             return;
         }
-
         try {
-            // Ensure all pending output is flushed before restoring streams. Nothing is queued
-            // behind this: the handler runs on the thread that printed, so once flush returns
-            // every byte has already been delivered. (A sleep here used to stand in for an
-            // asynchronous hand-off that does not exist.)
-            if (capturingOut != null) {
-                capturingOut.flush();
-            }
-            if (capturingErr != null) {
-                capturingErr.flush();
-            }
-
-            // Restore original streams
-            System.setOut(originalOut);
-            System.setErr(originalErr);
-
-            // Flush the original streams to ensure any captured content is displayed
-            originalOut.flush();
-            originalErr.flush();
-
-            // Clear references to prevent memory leaks
-            capturingOut = null;
-            capturingErr = null;
-
-        } catch (Exception e) {
-            // Emergency fallback - force restore original streams
-            System.setOut(originalOut);
-            System.setErr(originalErr);
-            try {
-                originalOut.flush();
-                originalErr.flush();
-            } catch (Exception ignored) {
-                // Best effort cleanup
-            }
+            // Nothing is queued behind this flush: the handler runs on the thread that printed, so
+            // once it returns every byte has already been delivered.
+            flushIfOpen(capturingOut);
+            flushIfOpen(capturingErr);
         } finally {
+            restoreOriginalStreams();
             isRouting = false;
         }
+    }
+
+    private static void flushIfOpen(PrintStream stream) {
+        if (stream != null) {
+            stream.flush();
+        }
+    }
+
+    /** Puts the process's own streams back, flushed, and lets go of the capturing ones. */
+    private void restoreOriginalStreams() {
+        System.setOut(originalOut);
+        System.setErr(originalErr);
+        originalOut.flush();
+        originalErr.flush();
+        capturingOut = null;
+        capturingErr = null;
     }
 
     /**
@@ -248,11 +238,12 @@ public class OutputRouter {
      * @return whether the user agreed; {@code false} when no one could be asked
      */
     public boolean getConfirmation(String message) {
-        if (OutputCapture.isCapturing() && StandInAnswer.answersNow()) {
+        ConfirmationStandIn answers = ConfiguredUi.standIn();
+        if (OutputCapture.isCapturing() && answers != null && answers.answersNow()) {
             // The permission mode is auto or allow and a model asked for this work: the answer is
             // given for the person, as it is for a step's question and a shell command. See
-            // StandInAnswer.
-            return StandInAnswer.confirms(message);
+            // ConfirmationStandIn.
+            return answers.confirms(message);
         }
         if (!canReachAPerson("confirmation")) {
             // Denial, not approval. A confirmation nobody can answer must not be self-granted: these
@@ -321,7 +312,7 @@ public class OutputRouter {
      * @return whether a running shell took the request
      */
     public boolean requestSessionReload() {
-        InteractiveShell target = shell;
+        InteractiveSurface target = shell;
         if (target == null || !isRouting) {
             return false;
         }
@@ -335,7 +326,7 @@ public class OutputRouter {
      * @return whether a running shell took the request
      */
     public boolean requestConsoleClear() {
-        InteractiveShell target = shell;
+        InteractiveSurface target = shell;
         if (target == null || !isRouting) {
             return false;
         }
@@ -360,15 +351,14 @@ public class OutputRouter {
      *
      * <h2>Why the stream is wrapped rather than the methods overridden</h2>
      *
-     * <p>This used to be a {@link PrintStream} subclass overriding the handful of methods the code
-     * base happened to call. Every other one — {@code print(Object)}, {@code print(char[])},
-     * {@code printStackTrace}, anything writing through a {@link java.io.PrintWriter} — went the
-     * long way round, through {@code PrintStream}'s own encoder, and arrived at
-     * {@code write(byte[], int, int)}, which decoded each chunk on its own with
-     * {@code new String(bytes)}. A character whose bytes straddled two of those chunks became two
-     * replacement characters, which is how a {@code ✓} turns into {@code ??}; and
-     * {@code write(int)} cast a single BYTE to a {@code char}, so every byte above 0x7F was
-     * mojibake by construction.</p>
+     * <p>A {@link PrintStream} subclass overriding the handful of methods the code base happens to
+     * call leaves every other one — {@code print(Object)}, {@code print(char[])},
+     * {@code printStackTrace}, anything writing through a {@link java.io.PrintWriter} — to go the
+     * long way round, through {@code PrintStream}'s own encoder, to
+     * {@code write(byte[], int, int)}. Decoding each such chunk on its own turns a character whose
+     * bytes straddle two chunks into two replacement characters, which is how a {@code ✓} turns
+     * into {@code ??}; and casting the single BYTE of {@code write(int)} to a {@code char} makes
+     * every byte above 0x7F mojibake by construction.</p>
      *
      * <p>Wrapping the underlying stream instead means there is one path, not seven: the print
      * stream encodes as UTF-8, this decodes UTF-8, and a sequence split across two writes is held

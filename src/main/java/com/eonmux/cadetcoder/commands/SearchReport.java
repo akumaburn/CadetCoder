@@ -1,7 +1,7 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.OutputFormatter;
 import com.eonmux.cadetcoder.context.ContextMatch;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
 
 import java.util.List;
 
@@ -12,10 +12,9 @@ import java.util.List;
  *
  * <p>The two commands answer the same question by different means -- where in this project is the
  * thing I am after -- so an answer from one should be readable by someone who has only ever used
- * the other. A path, then numbered lines, then a count. Before this, {@code search} printed
- * {@code File: } and a thousand raw characters through {@code println}, which carried none of the
- * markers {@code ui/OutputLineStyler} classifies: the results were not a section the shell could
- * navigate to, not styled as anything, and not separable from each other by eye.</p>
+ * the other. A path, then numbered lines, then a count. Raw text through {@code println} carries
+ * none of the markers {@code ui/OutputLineStyler} classifies: the results would not be a section
+ * the shell can navigate to, not styled as anything, and not separable from each other by eye.</p>
  *
  * <p>The line numbers matter more here than in {@code grep}'s output, because a search result is
  * an excerpt with gaps in it. A jump from 41 to 118 is the reader's only signal that two fragments

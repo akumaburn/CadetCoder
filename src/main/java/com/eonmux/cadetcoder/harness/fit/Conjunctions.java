@@ -45,33 +45,110 @@ final class Conjunctions {
      * @return what it found
      */
     static Found search(List<Atom> atoms, List<Example> examples, FitLimits limits) {
-        int    size      = examples.size();
-        BitSet positives = new BitSet(size);
-        for (int i = 0; i < size; i++) {
+        return new Search(atoms, examples, limits).run();
+    }
+
+    /** One search, from the narrowest conjunctions to the widest the budget allows. */
+    private static final class Search {
+
+        private final List<Atom>   atoms;
+        private final int          size;
+        private final BitSet       positives;
+        private final List<BitSet> extensions;
+        private final FitLimits    limits;
+
+        // Keys are freshly built and never touched again, which is what lets a mutable BitSet be
+        // one: a key that could change would take its entry out of reach of the map that holds it.
+        private final Map<BitSet, List<int[]>> byExtension = new LinkedHashMap<>();
+
+        /** The selection of atoms being tried, as ascending indices. */
+        private int[] pick;
+
+        Search(List<Atom> atoms, List<Example> examples, FitLimits limits) {
+            this.atoms      = atoms;
+            this.size       = examples.size();
+            this.positives  = positives(examples);
+            this.extensions = extensions(atoms, examples, size);
+            this.limits     = limits;
+        }
+
+        Found run() {
+            long    tested = 0;
+            boolean gaveUp = false;
+            for (int width = 1; width <= limits.maxAtoms() && width <= atoms.size() && !gaveUp;
+                 width++) {
+                pick = firstPick(width);
+                do {
+                    if (++tested > limits.maxCombinations()) {
+                        gaveUp = true;
+                        break;
+                    }
+                    consider();
+                } while (advance());
+            }
+            return new Found(ranked(byExtension, positives, size, atoms), gaveUp);
+        }
+
+        /** Files the current selection under the examples it covers, unless it adds nothing. */
+        private void consider() {
+            BitSet covered = (BitSet) extensions.get(pick[0]).clone();
+            for (int i = 1; i < pick.length; i++) {
+                covered.and(extensions.get(pick[i]));
+            }
+            if (!covered.intersects(positives)) {
+                return;
+            }
+            List<int[]> already = byExtension.get(covered);
+            if (already == null) {
+                List<int[]> first = new ArrayList<>();
+                first.add(pick.clone());
+                byExtension.put(covered, first);
+                return;
+            }
+            for (int[] shorter : already) {
+                if (inside(shorter, pick)) {
+                    return;
+                }
+            }
+            already.add(pick.clone());
+        }
+
+        /** Steps the selection to the next one, or reports that there is no next one. */
+        private boolean advance() {
+            int width = pick.length;
+            int at    = width - 1;
+            while (at >= 0 && pick[at] == atoms.size() - width + at) {
+                at--;
+            }
+            if (at < 0) {
+                return false;
+            }
+            pick[at]++;
+            for (int i = at + 1; i < width; i++) {
+                pick[i] = pick[i - 1] + 1;
+            }
+            return true;
+        }
+    }
+
+    /** Which examples are labelled true. */
+    private static BitSet positives(List<Example> examples) {
+        BitSet positives = new BitSet(examples.size());
+        for (int i = 0; i < examples.size(); i++) {
             if (examples.get(i).label()) {
                 positives.set(i);
             }
         }
-        List<BitSet> extensions = extensions(atoms, examples, size);
-        // Keys are freshly built and never touched again, which is what lets a mutable BitSet be
-        // one: a key that could change would take its entry out of reach of the map that holds it.
-        Map<BitSet, List<int[]>> byExtension = new LinkedHashMap<>();
-        long                     tested      = 0;
-        boolean                  gaveUp      = false;
-        for (int width = 1; width <= limits.maxAtoms() && width <= atoms.size() && !gaveUp; width++) {
-            int[] pick = new int[width];
-            for (int i = 0; i < width; i++) {
-                pick[i] = i;
-            }
-            do {
-                if (++tested > limits.maxCombinations()) {
-                    gaveUp = true;
-                    break;
-                }
-                consider(pick, extensions, positives, byExtension);
-            } while (advance(pick, atoms.size()));
+        return positives;
+    }
+
+    /** The first ascending selection of a width: the first atoms, in order. */
+    private static int[] firstPick(int width) {
+        int[] pick = new int[width];
+        for (int i = 0; i < width; i++) {
+            pick[i] = i;
         }
-        return new Found(ranked(byExtension, positives, size, atoms), gaveUp);
+        return pick;
     }
 
     private static List<BitSet> extensions(List<Atom> atoms, List<Example> examples, int size) {
@@ -88,30 +165,6 @@ final class Conjunctions {
         return extensions;
     }
 
-    private static void consider(int[] pick, List<BitSet> extensions, BitSet positives,
-                                 Map<BitSet, List<int[]>> byExtension) {
-        BitSet covered = (BitSet) extensions.get(pick[0]).clone();
-        for (int i = 1; i < pick.length; i++) {
-            covered.and(extensions.get(pick[i]));
-        }
-        if (!covered.intersects(positives)) {
-            return;
-        }
-        List<int[]> already = byExtension.get(covered);
-        if (already == null) {
-            List<int[]> first = new ArrayList<>();
-            first.add(pick.clone());
-            byExtension.put(covered, first);
-            return;
-        }
-        for (int[] shorter : already) {
-            if (inside(shorter, pick)) {
-                return;
-            }
-        }
-        already.add(pick.clone());
-    }
-
     /** Whether one ascending selection is a strictly smaller part of another. */
     private static boolean inside(int[] part, int[] whole) {
         if (part.length >= whole.length) {
@@ -126,51 +179,42 @@ final class Conjunctions {
         return at == part.length;
     }
 
-    /** Steps an ascending selection to the next one, or reports that there is no next one. */
-    private static boolean advance(int[] pick, int atoms) {
-        int width = pick.length;
-        int at    = width - 1;
-        while (at >= 0 && pick[at] == atoms - width + at) {
-            at--;
-        }
-        if (at < 0) {
-            return false;
-        }
-        pick[at]++;
-        for (int i = at + 1; i < width; i++) {
-            pick[i] = pick[i - 1] + 1;
-        }
-        return true;
-    }
-
     private static List<Candidate> ranked(Map<BitSet, List<int[]>> byExtension, BitSet positives,
                                           int size, List<Atom> atoms) {
         List<Candidate> candidates = new ArrayList<>();
         for (Map.Entry<BitSet, List<int[]>> entry : byExtension.entrySet()) {
-            BitSet covered = entry.getKey();
-            BitSet right   = (BitSet) covered.clone();
-            right.and(positives);
-            int truePositives  = right.cardinality();
-            int falsePositives = covered.cardinality() - truePositives;
-            int falseNegatives = positives.cardinality() - truePositives;
-            int trueNegatives  = size - truePositives - falsePositives - falseNegatives;
-
-            List<int[]> forms = new ArrayList<>(entry.getValue());
-            forms.sort(Comparator.<int[]>comparingInt(form -> form.length)
-                                 .thenComparing(form -> Candidate.predicateOf(chosen(form, atoms))));
-            List<String> equivalents = new ArrayList<>();
-            for (int i = 1; i < forms.size() && equivalents.size() < EQUIVALENTS_KEPT; i++) {
-                equivalents.add(Candidate.predicateOf(chosen(forms.get(i), atoms)));
-            }
-            candidates.add(new Candidate(chosen(forms.get(0), atoms), truePositives, falsePositives,
-                                         falseNegatives, trueNegatives, equivalents,
-                                         forms.size() - 1));
+            candidates.add(candidate(entry, positives, size, atoms));
         }
         candidates.sort(Comparator.comparingInt(Candidate::mistakes)
                                   .thenComparingInt(candidate -> candidate.atoms().size())
                                   .thenComparingInt(candidate -> -candidate.truePositives())
                                   .thenComparing(Candidate::predicate));
         return candidates;
+    }
+
+    /**
+     * One extension as a candidate: its shortest form, scored, with the forms that cover the same
+     * examples named beside it.
+     */
+    private static Candidate candidate(Map.Entry<BitSet, List<int[]>> extension, BitSet positives,
+                                       int size, List<Atom> atoms) {
+        BitSet covered = extension.getKey();
+        BitSet right = (BitSet) covered.clone();
+        right.and(positives);
+        int truePositives  = right.cardinality();
+        int falsePositives = covered.cardinality() - truePositives;
+        int falseNegatives = positives.cardinality() - truePositives;
+        int trueNegatives  = size - truePositives - falsePositives - falseNegatives;
+
+        List<int[]> forms = new ArrayList<>(extension.getValue());
+        forms.sort(Comparator.<int[]>comparingInt(form -> form.length)
+                             .thenComparing(form -> Candidate.predicateOf(chosen(form, atoms))));
+        List<String> equivalents = new ArrayList<>();
+        for (int i = 1; i < forms.size() && equivalents.size() < EQUIVALENTS_KEPT; i++) {
+            equivalents.add(Candidate.predicateOf(chosen(forms.get(i), atoms)));
+        }
+        return new Candidate(chosen(forms.get(0), atoms), truePositives, falsePositives,
+                             falseNegatives, trueNegatives, equivalents, forms.size() - 1);
     }
 
     private static List<Atom> chosen(int[] pick, List<Atom> atoms) {

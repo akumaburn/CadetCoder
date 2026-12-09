@@ -1,6 +1,6 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.OutputFormatter;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
 
 import java.util.Locale;
 import java.util.Set;
@@ -34,6 +34,8 @@ import java.util.function.IntSupplier;
  *
  * <p>Thread-scoped, so the mark follows the dispatch rather than the process: a worker runs its
  * agent on its own thread, and the shell's own thread is unaffected while it does.</p>
+ *
+ * <p>Thread-safe: whether a model is driving is kept per thread.</p>
  */
 public final class ModelDispatch {
 
@@ -50,6 +52,11 @@ public final class ModelDispatch {
     /** What a shell reads as a command that refused to run. */
     public static final int REFUSED = 1;
 
+    /**
+     * Whether a model is driving the commands dispatched on the calling thread.
+     *
+     * <p>Per-thread context, not shared state: the dispatch sets and clears it on its own thread.</p>
+     */
     private static final ThreadLocal<Boolean> ACTIVE = ThreadLocal.withInitial(() -> false);
 
     private ModelDispatch() {
@@ -110,18 +117,18 @@ public final class ModelDispatch {
     }
 
     /**
-     * Whether {@code --force} came from the person rather than from a model.
+     * Whether a {@code --force} on the command now dispatched counts: only when the person, not a
+     * model, wrote it.
      *
      * <p>The flag means "the user has already said yes", so it skips a confirmation. On the agentic
      * path the argument list is written by the model, and a model's {@code --force} would answer
      * that question on the user's behalf without the user being asked. The flag therefore counts
      * only when the command did not come from a model.</p>
      *
-     * @param asked whether the argument list carried the flag
-     * @return whether to honour it
+     * @return whether a {@code --force} on the command dispatched on this thread is honoured
      */
-    public static boolean personsForce(boolean asked) {
-        return asked && !isModelDriven();
+    public static boolean forceCounts() {
+        return !isModelDriven();
     }
 
     /**

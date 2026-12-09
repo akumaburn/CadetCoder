@@ -1,31 +1,36 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.util.Ticker;
+
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
-import java.util.function.LongSupplier;
 
 /**
  * One agent run, as it stands: what was asked, what has been done, and whether it is finished.
  *
- * <h2>Why the clock is supplied rather than read</h2>
+ * <h2>Why the ticker is supplied rather than read</h2>
  *
- * <p>A time budget is only testable if the test can move the clock. Reading
- * {@code System.currentTimeMillis()} here would make the timeout assertions depend on a real wait,
- * which is either slow or flaky and usually both.</p>
+ * <p>A time budget is only testable if the test can move time on. Reading
+ * {@code System.nanoTime()} here would make the timeout assertions depend on a real wait, which is
+ * either slow or flaky and usually both. It is a ticker and not a clock because the budget is a
+ * duration, and a clock set forward or back would end a run early or let it run on.</p>
+ *
+ * <p>Not thread-safe: one run is driven by one thread, a step at a time.</p>
  */
 final class AgentState {
 
     private final String             task;
-    final         int                maxSteps;
-    private final LongSupplier       clock;
-    private final long               startTimeMillis;
+    private final int                maxSteps;
+    private final Ticker             ticker;
+    private final long               startedNanos;
     private final List<ActionResult> executedActions = new ArrayList<>();
     private final List<Message>      messages        = new ArrayList<>();
 
     /**
-     * Loop protection for this agent run. The agent loop previously had none at all: only
-     * {@link ChatCommand} checked for repetition, so an agent that kept re-running one command
-     * burned its whole step budget on it.
+     * Loop protection for this agent run, so an agent that keeps re-running one command does not
+     * burn its whole step budget on it.
      */
     private final ActionLoopGuard loopGuard = new ActionLoopGuard();
 
@@ -36,20 +41,29 @@ final class AgentState {
     /**
      * @param task     what the agent was asked to do
      * @param maxSteps the step budget, or {@link AgentOptions#UNLIMITED}
-     * @param clock    where the current time comes from
+     * @param ticker   what the run's time budget is measured on
      */
-    AgentState(String task, int maxSteps, LongSupplier clock) {
-        this.task            = task;
-        this.maxSteps        = maxSteps;
-        this.clock           = clock;
-        this.startTimeMillis = clock.getAsLong();
+    AgentState(String task, int maxSteps, Ticker ticker) {
+        this.task         = task;
+        this.maxSteps     = maxSteps;
+        this.ticker       = ticker;
+        this.startedNanos = ticker.nanos();
     }
 
-    /** Whether the agent has exceeded its wall-clock time budget of {@code timeoutSec} seconds. */
+    /** Whether the agent has exceeded its time budget of {@code timeoutSec} seconds. */
     boolean isTimedOut(int timeoutSec) {
         return timeoutSec > AgentOptions.UNLIMITED
-               && (clock.getAsLong() - startTimeMillis)
-                  > timeoutSec * AgentOptions.MILLIS_PER_SECOND;
+               && ticker.since(startedNanos).compareTo(Duration.ofSeconds(timeoutSec)) > 0;
+    }
+
+    /** @return the step budget, or {@link AgentOptions#UNLIMITED} */
+    int maxSteps() {
+        return maxSteps;
+    }
+
+    /** @return whether the run was given a step budget and has taken every step of it */
+    boolean isOutOfSteps() {
+        return maxSteps > AgentOptions.UNLIMITED && currentStep >= maxSteps;
     }
 
     void incrementStep() {
@@ -73,9 +87,9 @@ final class AgentState {
         messages.add(new Message(executedActions.size(), text));
     }
 
-    /** @return the messages the person sent, oldest first */
+    /** @return the messages the person sent, oldest first, as a read-only view */
     List<Message> getMessages() {
-        return messages;
+        return Collections.unmodifiableList(messages);
     }
 
     /** @return this run's loop guard, never {@code null} */
@@ -95,8 +109,9 @@ final class AgentState {
         return complete;
     }
 
+    /** @return the actions that ran, oldest first, as a read-only view */
     List<ActionResult> getExecutedActions() {
-        return executedActions;
+        return Collections.unmodifiableList(executedActions);
     }
 
     /** @return how many of the oldest actions have their output left out of the prompt */
@@ -125,17 +140,13 @@ final class AgentState {
     record Message(int afterActions, String text) {
     }
 
-    /** One step that ran, with what it returned and what it printed. */
-    static final class ActionResult {
-
-        final AgentAction action;
-        final int         exitCode;
-        final String      output;
-
-        ActionResult(AgentAction action, int exitCode, String output) {
-            this.action   = action;
-            this.exitCode = exitCode;
-            this.output   = output;
-        }
+    /**
+     * One step that ran, with what it returned and what it printed.
+     *
+     * @param action   what the model proposed
+     * @param exitCode what the command returned
+     * @param output   what it printed
+     */
+    record ActionResult(AgentAction action, int exitCode, String output) {
     }
 }

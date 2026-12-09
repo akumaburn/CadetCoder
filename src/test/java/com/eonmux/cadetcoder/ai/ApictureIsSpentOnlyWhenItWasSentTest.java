@@ -1,33 +1,36 @@
 package com.eonmux.cadetcoder.ai;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.ai.request.PromptImage;
+import com.eonmux.cadetcoder.config.AiConfig;
+import com.eonmux.cadetcoder.config.UiConfig;
+import com.eonmux.cadetcoder.net.BackendLink;
 import com.eonmux.cadetcoder.net.ImageMediaTypes;
 import com.eonmux.cadetcoder.net.LLMBackend;
-import com.eonmux.cadetcoder.net.OpenAIBackend;
-import com.eonmux.cadetcoder.session.SessionManager;
 import com.eonmux.cadetcoder.test.PinnedCatalog;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
-import org.junit.jupiter.api.AfterEach;
+import com.eonmux.cadetcoder.testing.TestClock;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.mockito.MockedConstruction;
-import org.mockito.MockedStatic;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 
 import static com.eonmux.cadetcoder.test.PinnedCatalog.model;
 import static com.eonmux.cadetcoder.test.PinnedCatalog.provider;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockConstruction;
-import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 /**
@@ -39,7 +42,7 @@ import static org.mockito.Mockito.when;
  * contract is that the attachment is spent once <i>delivered</i>, not once read -- a request that
  * failed has shown the model nothing, so the retry still carries the picture. But every client drops
  * images the wire cannot carry or the model cannot read, inside {@code complete}, where the caller
- * could not see it. {@code AIManager} spent the attachment on the strength of having attached it, so
+ * could not see it. {@code CompletionService} spent the attachment on the strength of having attached it, so
  * a picture the client had just thrown away was recorded as shown to the model, and the one request
  * of the turn that was going to carry it had gone.</p>
  *
@@ -59,18 +62,13 @@ class ApictureIsSpentOnlyWhenItWasSentTest {
 
     private List<PromptImage> pictures;
 
+    /** Fits each request, over a catalogue that knows none of the models these tests name. */
+    private ImageChannel channel;
+
     @BeforeEach
     void attachApicture() throws IOException {
         pictures = List.of(pictureNamed("first.png"), pictureNamed("second.png"));
-        ImageChannel.resetForTesting();
-        PromptAttachments.clear();
-    }
-
-    @AfterEach
-    void clearWhatWasAttached() {
-        ImageChannel.resetForTesting();
-        PromptAttachments.clear();
-        System.clearProperty("cadet.test.mode");
+        channel  = new ImageChannel(PinnedCatalog.of(folder.resolve("knows-nothing"), Map.of()));
     }
 
     private PromptImage pictureNamed(String name) throws IOException {
@@ -86,32 +84,32 @@ class ApictureIsSpentOnlyWhenItWasSentTest {
 
     @Test
     void apictureTheClientSentIsSpent() throws Exception {
-        PromptAttachments.attach(pictures);
+        CompletionService completions = TestServices.create().completions();
+        completions.attachments().attach(pictures);
 
-        completeThrough(new Wire(true));
+        completeThrough(completions, new Wire(true));
 
-        assertThat(PromptAttachments.pending())
+        assertThat(completions.attachments().pending())
                 .as("the model has seen them, and the conversation carries what it said about them")
                 .isEmpty();
     }
 
     @Test
     void apictureTheClientDroppedIsStillOwed() throws Exception {
-        PromptAttachments.attach(pictures);
+        CompletionService completions = TestServices.create().completions();
+        completions.attachments().attach(pictures);
 
-        completeThrough(new Wire(false));
+        completeThrough(completions, new Wire(false));
 
-        assertThat(PromptAttachments.pending())
+        assertThat(completions.attachments().pending())
                 .as("nothing was shown to anything, so the turn still owes the picture")
                 .isEqualTo(pictures);
     }
 
-    /** Runs one completion through a client of the test's choosing. */
-    private void completeThrough(AIClient client) throws Exception {
-        try (MockedStatic<SessionManager> sessions = mockStatic(SessionManager.class)) {
-            sessions.when(SessionManager::getInstance).thenReturn(mock(SessionManager.class));
-            AIManager.getInstance().completeMeasured(client, new PromptData("sys", "hi"));
-        }
+    /** Runs one completion through the service, on a client of the test's choosing. */
+    private static void completeThrough(CompletionService completions, AIClient client)
+            throws Exception {
+        completions.completeMeasured(client, new PromptData("sys", "hi"));
     }
 
     // ---------------------------------------------------------- what the user is told
@@ -125,8 +123,8 @@ class ApictureIsSpentOnlyWhenItWasSentTest {
 
         TestOutputCapture console = new TestOutputCapture();
         try {
-            ImageChannel.fit(first, TEXT_ONLY, "acme", "acme-1");
-            ImageChannel.fit(second, TEXT_ONLY, "acme", "acme-1");
+            channel.fit(first, TEXT_ONLY, "acme", "acme-1");
+            channel.fit(second, TEXT_ONLY, "acme", "acme-1");
         } finally {
             console.restore();
         }
@@ -139,10 +137,10 @@ class ApictureIsSpentOnlyWhenItWasSentTest {
         PromptData request = new PromptData("sys", "what is this")
                 .withImages(List.of(pictures.get(0)));
 
-        ImageChannel.fit(request, TEXT_ONLY, "acme", "acme-1");
+        channel.fit(request, TEXT_ONLY, "acme", "acme-1");
         TestOutputCapture console = new TestOutputCapture();
         try {
-            ImageChannel.fit(request, TEXT_ONLY, "acme", "acme-1");
+            channel.fit(request, TEXT_ONLY, "acme", "acme-1");
         } finally {
             console.restore();
         }
@@ -156,38 +154,37 @@ class ApictureIsSpentOnlyWhenItWasSentTest {
 
     @Test
     void acustomEndpointIsNotOpenAiJustBecauseItSpeaksTheSameProtocol() {
-        System.setProperty("cadet.test.mode", "true");
+        ImageChannel openAi = new ImageChannel(PinnedCatalog.of(folder.resolve("knows-openai"),
+                Map.of("openai", provider(model("gpt-3.5-turbo", false)))));
 
-        try (PinnedCatalog catalog = PinnedCatalog.of(Map.of(
-                     "openai", provider(model("gpt-3.5-turbo", false))));
-             MockedStatic<ConfigManager> configs = mockStatic(ConfigManager.class);
-             MockedConstruction<OpenAIBackend> backends = mockConstruction(
-                     OpenAIBackend.class, (wire, context) ->
-                             when(wire.imageMediaTypes())
-                                     .thenReturn(ImageMediaTypes.PNG_JPEG_GIF_WEBP))) {
+        AiConfig aiConfig = new AiConfig();
+        aiConfig.setLocalEndpoint("http://my-own-server:8080/v1");
+        // An id OpenAI also uses, for a model of OpenAI's that reads no pictures. Which says
+        // nothing whatsoever about the model this endpoint has loaded under that name.
+        aiConfig.setLocalModel("gpt-3.5-turbo");
+        aiConfig.setApiKey("a-key");
 
-            ConfigManager          manager  = mock(ConfigManager.class);
-            Configuration          config   = mock(Configuration.class);
-            Configuration.AiConfig aiConfig = mock(Configuration.AiConfig.class);
-            configs.when(ConfigManager::getInstance).thenReturn(manager);
-            when(manager.getConfig()).thenReturn(config);
-            when(config.getAi()).thenReturn(aiConfig);
-            when(aiConfig.getLocalEndpoint()).thenReturn("http://my-own-server:8080/v1");
-            // An id OpenAI also uses, for a model of OpenAI's that reads no pictures. Which says
-            // nothing whatsoever about the model this endpoint has loaded under that name.
-            when(aiConfig.getLocalModel()).thenReturn("gpt-3.5-turbo");
-            when(aiConfig.getApiKey()).thenReturn("a-key");
+        APIClient client = new APIClient(aiConfig, new UiConfig(), openAi,
+                                         new BackendLink(aHealthyEndpoint(), TestClock.standing()));
 
-            APIClient client = new APIClient();
+        assertThat(openAi.modelReadsImages("openai", "gpt-3.5-turbo"))
+                .as("the collision this test is about: OpenAI's model of that name reads none")
+                .isFalse();
+        assertThat(client.deliversImages(
+                new PromptData("sys", "what is this").withImages(pictures)))
+                .as("this endpoint has never said which provider it is, so it answers for itself")
+                .isTrue();
+    }
 
-            assertThat(ImageChannel.modelReadsImages("openai", "gpt-3.5-turbo"))
-                    .as("the collision this test is about: OpenAI's model of that name reads none")
-                    .isFalse();
-            assertThat(client.deliversImages(
-                    new PromptData("sys", "what is this").withImages(pictures)))
-                    .as("this endpoint has never said which provider it is, so it answers for itself")
-                    .isTrue();
-        }
+    /** A client on which every endpoint answers its health check, and nothing leaves the machine. */
+    private static HttpClient aHealthyEndpoint() {
+        @SuppressWarnings("unchecked")
+        HttpResponse<String> healthy = mock(HttpResponse.class);
+        when(healthy.statusCode()).thenReturn(200);
+        HttpClient transport = mock(HttpClient.class);
+        when(transport.sendAsync(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenReturn(CompletableFuture.completedFuture(healthy));
+        return transport;
     }
 
     /** A wire that says it cannot carry an image, so the catalogue is never even reached. */

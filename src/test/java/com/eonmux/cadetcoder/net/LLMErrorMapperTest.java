@@ -3,13 +3,17 @@ package com.eonmux.cadetcoder.net;
 import org.junit.Test;
 
 import java.net.http.HttpHeaders;
+import java.net.http.HttpResponse;
 import java.time.Duration;
-import java.time.ZonedDateTime;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Status-to-exception mapping, {@code Retry-After} parsing, and the guarantees on what reaches the
@@ -25,8 +29,19 @@ public class LLMErrorMapperTest {
         return HttpHeaders.of(values, (k, v) -> true);
     }
 
+    /** When every response here arrived; a retry hint naming a date is a wait from it. */
+    private static final Instant ANSWERED = Instant.parse("2026-03-01T09:00:00Z");
+
     private static LLMException map(int status, String body) {
-        return LLMErrorMapper.fromStatus(PROVIDER, MODEL, ENDPOINT, status, body, null);
+        return LLMErrorMapper.fromStatus(ProviderExchange.to(PROVIDER, MODEL, ENDPOINT), status, body, null);
+    }
+
+    private static Duration retryAfter(HttpHeaders headers) {
+        return RetryAfter.from(headers, ANSWERED);
+    }
+
+    private static String httpDate(Instant when) {
+        return DateTimeFormatter.RFC_1123_DATE_TIME.format(when.atZone(ZoneOffset.UTC));
     }
 
     // ---------- status -> exception ----------
@@ -61,9 +76,8 @@ public class LLMErrorMapperTest {
 
     @Test
     public void tooManyRequestsMapsToRateLimitCarryingRetryAfter() {
-        LLMException failure = LLMErrorMapper.fromStatus(
-                PROVIDER, MODEL, ENDPOINT, 429, "slow down",
-                headers(Map.of("Retry-After", List.of("30"))));
+        LLMException failure = LLMErrorMapper.fromStatus(ProviderExchange.to(PROVIDER, MODEL, ENDPOINT), 429,
+                "slow down", retryAfter(headers(Map.of("Retry-After", List.of("30")))));
 
         assertThat(failure).isInstanceOf(LLMRateLimitException.class);
         assertThat(failure.getKind()).isEqualTo(LLMException.Kind.RATE_LIMITED);
@@ -153,29 +167,44 @@ public class LLMErrorMapperTest {
 
     @Test
     public void retryAfterParsesDelaySeconds() {
-        assertThat(LLMErrorMapper.retryAfter(headers(Map.of("Retry-After", List.of("12")))))
+        assertThat(retryAfter(headers(Map.of("Retry-After", List.of("12")))))
                 .isEqualTo(Duration.ofSeconds(12));
     }
 
     @Test
     public void retryAfterParsesHttpDate() {
-        String when = ZonedDateTime.now().plusSeconds(60).format(DateTimeFormatter.RFC_1123_DATE_TIME);
+        String when = httpDate(ANSWERED.plusSeconds(60));
 
-        Duration parsed = LLMErrorMapper.retryAfter(headers(Map.of("Retry-After", List.of(when))));
+        assertThat(retryAfter(headers(Map.of("Retry-After", List.of(when)))))
+                .as("the wait is from when the answer arrived to the date it names")
+                .isEqualTo(Duration.ofSeconds(60));
+    }
 
-        assertThat(parsed).isNotNull();
-        assertThat(parsed.toSeconds()).isBetween(50L, 60L);
+    @Test
+    @SuppressWarnings("unchecked")
+    public void aRateLimitNamingADateWaitsFromWhenTheResponseArrived() {
+        HttpResponse<String> response = mock(HttpResponse.class);
+        when(response.statusCode()).thenReturn(429);
+        when(response.body()).thenReturn("slow down");
+        when(response.headers()).thenReturn(
+                headers(Map.of("Retry-After", List.of(httpDate(ANSWERED.plusSeconds(90))))));
+
+        LLMException failure = LLMErrorMapper.fromResponse(
+                ProviderExchange.to(PROVIDER, MODEL, ENDPOINT), response, ANSWERED);
+
+        assertThat(failure).isInstanceOf(LLMRateLimitException.class);
+        assertThat(failure.getRetryAfter()).isEqualTo(Duration.ofSeconds(90));
     }
 
     @Test
     public void retryAfterIgnoresMissingMalformedAndPastValues() {
-        String past = ZonedDateTime.now().minusMinutes(5).format(DateTimeFormatter.RFC_1123_DATE_TIME);
+        String past = httpDate(ANSWERED.minus(Duration.ofMinutes(5)));
 
-        assertThat(LLMErrorMapper.retryAfter(null)).isNull();
-        assertThat(LLMErrorMapper.retryAfter(headers(Map.of()))).isNull();
-        assertThat(LLMErrorMapper.retryAfter(headers(Map.of("Retry-After", List.of("soon"))))).isNull();
-        assertThat(LLMErrorMapper.retryAfter(headers(Map.of("Retry-After", List.of("0"))))).isNull();
-        assertThat(LLMErrorMapper.retryAfter(headers(Map.of("Retry-After", List.of(past))))).isNull();
+        assertThat(retryAfter(null)).isNull();
+        assertThat(retryAfter(headers(Map.of()))).isNull();
+        assertThat(retryAfter(headers(Map.of("Retry-After", List.of("soon"))))).isNull();
+        assertThat(retryAfter(headers(Map.of("Retry-After", List.of("0"))))).isNull();
+        assertThat(retryAfter(headers(Map.of("Retry-After", List.of(past))))).isNull();
     }
 
     // ---------- excerpting and redaction ----------
@@ -184,16 +213,16 @@ public class LLMErrorMapperTest {
     public void excerptTruncatesLongBodies() {
         String body = "x".repeat(5_000);
 
-        String excerpt = LLMErrorMapper.excerpt(body);
+        String excerpt = ProviderErrorBody.excerpt(body);
 
-        assertThat(excerpt).hasSize(LLMErrorMapper.MAX_BODY_EXCERPT + 3).endsWith("...");
+        assertThat(excerpt).hasSize(ProviderErrorBody.MAX_BODY_EXCERPT + 3).endsWith("...");
     }
 
     @Test
     public void excerptCollapsesWhitespaceAndDropsEmptyBodies() {
-        assertThat(LLMErrorMapper.excerpt("  line one\n\n\tline two  ")).isEqualTo("line one line two");
-        assertThat(LLMErrorMapper.excerpt("   ")).isNull();
-        assertThat(LLMErrorMapper.excerpt(null)).isNull();
+        assertThat(ProviderErrorBody.excerpt("  line one\n\n\tline two  ")).isEqualTo("line one line two");
+        assertThat(ProviderErrorBody.excerpt("   ")).isNull();
+        assertThat(ProviderErrorBody.excerpt(null)).isNull();
     }
 
     @Test
@@ -202,7 +231,7 @@ public class LLMErrorMapperTest {
                 + "Authorization: Bearer ghs_ABCDEFGHIJKLMNOPQRST, "
                 + "\"api_key\": \"abcd1234efgh5678\", AKIAIOSFODNN7EXAMPLE";
 
-        String excerpt = LLMErrorMapper.excerpt(body);
+        String excerpt = ProviderErrorBody.excerpt(body);
 
         assertThat(excerpt).doesNotContain("lIveKey1234567890abcdef")
                            .doesNotContain("ABCDEFGHIJKLMNOPQRST")

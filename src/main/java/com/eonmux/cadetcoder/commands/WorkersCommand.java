@@ -1,19 +1,27 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.ExitCode;
-import com.eonmux.cadetcoder.CommandRegistry;
-import com.eonmux.cadetcoder.OutputFormatter;
 import com.eonmux.cadetcoder.agents.WorkerPool;
-import com.eonmux.cadetcoder.agents.WorkerRegistry;
 import com.eonmux.cadetcoder.agents.WorkerResult;
+import com.eonmux.cadetcoder.agents.WorkerRun;
 import com.eonmux.cadetcoder.agents.WorkerTask;
-import com.eonmux.cadetcoder.resume.ResumeBriefing;
+import com.eonmux.cadetcoder.jobs.BackgroundWork;
 import com.eonmux.cadetcoder.resume.ResumeScope;
 import com.eonmux.cadetcoder.session.ResumePoint;
+import com.eonmux.cadetcoder.session.SessionStore;
+import com.eonmux.cadetcoder.ui.CommandUsage;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
+import com.eonmux.cadetcoder.util.ExitCode;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Runs several agents at once over one shared briefing, each on a task of its own.
@@ -32,9 +40,22 @@ import java.util.Optional;
  * findings cannot be compared — a disagreement might be a real conflict or might be two agents
  * looking at different things. Give them each other's output and they converge on whatever the first
  * one said, which is the failure this is meant to avoid.</p>
+ *
+ * <p>Thread-safety: one invocation runs at a time on the thread that called it. The interruption
+ * context is the one field another thread writes, and it is volatile so the running invocation sees
+ * a stop as soon as it is asked for.</p>
  */
 @picocli.CommandLine.Command (name = "workers", description = "Run several agents at once, each on its own task")
-public class WorkersCommand implements CommandRegistry.InterruptibleCommand {
+public final class WorkersCommand implements CommandRegistry.InterruptibleCommand {
+
+    /** The arguments that ask for the usage instead of starting anything. */
+    private static final Set<String> HELP = Set.of("-h", "--help");
+
+    /** The words `workers` answers to. A first argument that is one of these is never a task. */
+    private static final Set<String> VERBS = Set.of("list", "show", "status", "wait", "stop", "start");
+
+    /** How many alternatives a mistyped verb is offered. */
+    private static final int SUGGESTIONS_SHOWN = 3;
 
     /**
      * Set by the shell so F2 and Ctrl+C reach a run.
@@ -45,6 +66,30 @@ public class WorkersCommand implements CommandRegistry.InterruptibleCommand {
      * it would keep spending the user's tokens after they asked it to stop.</p>
      */
     private volatile CommandRegistry.InterruptionContext interruptionContext;
+
+    /** What each worker runs its task with. */
+    private final WorkerPool.WorkerRunner runner;
+    /** Runs the workers, as many at a time as the performance settings allow. */
+    private final WorkerPool              pool;
+    /** The run's session, which an interrupted run saves where it stopped into. */
+    private final Supplier<SessionStore>  sessions;
+    /** The session's background work: the workers run that is current, and what a stop records. */
+    private final BackgroundWork          background;
+
+    /**
+     * @param runner   what each worker runs its task with
+     * @param pool     runs the workers, as many at a time as the performance settings allow
+     * @param sessions   the run's session, which an interrupted run saves where it stopped into
+     * @param background the session's background work: the workers run that is current, and the
+     *                   jobs and timers a stopped run records
+     */
+    public WorkersCommand(WorkerPool.WorkerRunner runner, WorkerPool pool,
+                          Supplier<SessionStore> sessions, BackgroundWork background) {
+        this.runner     = Objects.requireNonNull(runner, "runner");
+        this.pool       = Objects.requireNonNull(pool, "pool");
+        this.sessions   = Objects.requireNonNull(sessions, "sessions");
+        this.background = Objects.requireNonNull(background, "background");
+    }
 
     @Override
     public void setInterruptionContext(CommandRegistry.InterruptionContext context) {
@@ -57,59 +102,42 @@ public class WorkersCommand implements CommandRegistry.InterruptibleCommand {
                || Thread.currentThread().isInterrupted();
     }
 
-    /** Per-worker step budget when none is given; keeps one worker from consuming the whole run. */
-    private static final int DEFAULT_WORKER_STEPS = 12;
-
-    /** What each worker runs its task with. */
-    private final WorkerPool.WorkerRunner runner;
-
-    public WorkersCommand() {
-        this(WorkerPool.agentRunner());
-    }
-
-    /** @param runner what each worker runs its task with */
-    WorkersCommand(WorkerPool.WorkerRunner runner) {
-        this.runner = runner;
-    }
-
     @Override
     public int execute(String[] args) {
         if (args == null || args.length == 0) {
-            return list();
+            return control().list();
         }
-        String first = args[0].toLowerCase(java.util.Locale.ROOT);
-        switch (first) {
-            case "-h":
-            case "--help":
-                // Asked before anything is started. Every unrecognised argument here is a task, so
-                // without this the first thing anyone types at an unfamiliar command started an
-                // agent whose task was the word "--help" and billed a model call for it.
-                OutputFormatter.println(CommandUsage.render(getUsage()));
-                return 0;
-            case "list":
-                return list();
-            case "show":
-                return show(args);
-            case "status":
-                return status();
-            case "wait":
-                return waitFor(args);
-            case "stop":
-                return stop(args);
-            case "start":
-                return spawn(java.util.Arrays.copyOfRange(args, 1, args.length), false);
-            default:
-                List<String> meant = verbsResembling(args[0]);
-                return meant.isEmpty() ? spawn(args, true) : refuseMistypedVerb(args[0], meant);
+        String first = args[0].toLowerCase(Locale.ROOT);
+        if (HELP.contains(first)) {
+            // Asked before anything is started. Every unrecognised argument here is a task, so
+            // without this the first thing anyone types at an unfamiliar command started an
+            // agent whose task was the word "--help" and billed a model call for it.
+            OutputFormatter.println(CommandUsage.render(getUsage()));
+            return 0;
         }
+        if (VERBS.contains(first)) {
+            return runVerb(first, args);
+        }
+        List<String> meant = verbsResembling(args[0]);
+        return meant.isEmpty() ? startAndWait(args) : refuseMistypedVerb(args[0], meant);
     }
 
-    /** The words `workers` answers to. A first argument that is one of these is never a task. */
-    private static final java.util.Set<String> VERBS =
-            java.util.Set.of("list", "show", "status", "wait", "stop", "start");
+    /** Runs one of {@link #VERBS}. */
+    private int runVerb(String verb, String[] args) {
+        return switch (verb) {
+            case "list" -> control().list();
+            case "show" -> control().show(args);
+            case "status" -> control().status();
+            case "wait" -> control().waitFor(args);
+            case "stop" -> control().stop();
+            default -> startInBackground(Arrays.copyOfRange(args, 1, args.length));
+        };
+    }
 
-    /** How many alternatives a mistyped verb is offered. */
-    private static final int SUGGESTIONS_SHOWN = 3;
+    /** @return the verbs that act on a run already started */
+    private WorkerRunControl control() {
+        return new WorkerRunControl(CommandUsage.render(getUsage()), background.workers());
+    }
 
     /**
      * The verbs a first argument looks like a misspelling of.
@@ -136,11 +164,11 @@ public class WorkersCommand implements CommandRegistry.InterruptibleCommand {
      */
     static List<String> verbsResembling(String firstArgument) {
         if (firstArgument == null) {
-            return java.util.List.of();
+            return List.of();
         }
-        String word = firstArgument.trim().toLowerCase(java.util.Locale.ROOT);
+        String word = firstArgument.trim().toLowerCase(Locale.ROOT);
         if (word.isEmpty() || word.chars().anyMatch(Character::isWhitespace) || VERBS.contains(word)) {
-            return java.util.List.of();
+            return List.of();
         }
         return InputRouter.suggest(word, VERBS, SUGGESTIONS_SHOWN);
     }
@@ -156,145 +184,128 @@ public class WorkersCommand implements CommandRegistry.InterruptibleCommand {
         return 1;
     }
 
-    /** Reports what the workers are doing right now, without waiting for them. */
-    private int status() {
-        java.util.Optional<com.eonmux.cadetcoder.agents.WorkerRun> running = WorkerRegistry.active();
-        if (running.isEmpty()) {
-            List<WorkerResult> last = WorkerRegistry.lastRun();
-            OutputFormatter.printInfo(last.isEmpty()
-                    ? "No workers are running and none have run yet."
-                    : "No workers are running. The last run finished; `workers list` shows it.");
-            return 0;
-        }
-        com.eonmux.cadetcoder.agents.WorkerRun run = running.get();
-        OutputFormatter.printSubheader("Workers");
-        OutputFormatter.printInfo(run.finishedCount() + " of " + run.total() + " finished after "
-                                  + String.format("%.1fs", run.elapsedMillis() / 1000.0) + ".");
-        for (com.eonmux.cadetcoder.agents.WorkerTask task : run.tasks()) {
-            String state = run.resultFor(task.index())
-                    .map(r -> mark(r).trim())
-                    .orElse("running");
-            OutputFormatter.printInfo(String.format("  %-8s %-10s %s",
-                                                    state, task.name(), task.label()));
-        }
-        OutputFormatter.printInfo("`workers wait` blocks until they finish; `workers stop` ends them.");
-        return 0;
-    }
-
-    /** Blocks until the active run finishes, or until the given number of seconds has passed. */
-    private int waitFor(String[] args) {
-        java.util.Optional<com.eonmux.cadetcoder.agents.WorkerRun> running = WorkerRegistry.active();
-        if (running.isEmpty()) {
-            OutputFormatter.printInfo("No workers are running.");
-            return 0;
-        }
-        long timeoutMillis = 0;
-        if (args.length >= 2) {
-            try {
-                timeoutMillis = Math.max(0, Long.parseLong(args[1].trim())) * 1000L;
-            } catch (NumberFormatException e) {
-                OutputFormatter.printError("Not a number of seconds: " + args[1]);
-                return 1;
-            }
-        }
-        com.eonmux.cadetcoder.agents.WorkerRun run = running.get();
-        boolean finished = run.await(timeoutMillis);
-        if (!finished) {
-            OutputFormatter.printWarning("Still running: " + run.finishedCount() + " of "
-                                         + run.total() + " finished. `workers wait` again, or"
-                                         + " `workers stop`.");
+    /**
+     * Starts one worker per task, reports each as it finishes, and waits for all of them.
+     *
+     * @param args the tasks and options
+     * @return the exit code
+     */
+    private int startAndWait(String[] args) {
+        WorkersInvocation invocation = WorkersInvocation.parse(args);
+        if (refusesToStart(invocation)) {
             return 1;
         }
-        return summarise(run.results(), run.total(), run.elapsedMillis());
-    }
-
-    /** Ends the active run, or one worker in it. */
-    private int stop(String[] args) {
-        java.util.Optional<com.eonmux.cadetcoder.agents.WorkerRun> running = WorkerRegistry.active();
-        if (running.isEmpty()) {
-            OutputFormatter.printInfo("No workers are running.");
-            return 0;
+        List<WorkerTask> tasks = announce(invocation);
+        try (ResumeScope scope = ResumeScope.open(sessions.get(), background)) {
+            WorkerRun run = launch(tasks, invocation.maxSteps(), WorkerResultReport::printWorker);
+            return awaitAll(run, List.of(), new InterruptedRun(args, scope));
         }
-        com.eonmux.cadetcoder.agents.WorkerRun run = running.get();
-        int stopped = run.cancel();
-
-        // What finished is kept: a stopped run's partial results are usually why it was stopped.
-        OutputFormatter.printWarning("Stopped " + stopped + " worker" + (stopped == 1 ? "" : "s")
-                                     + ". " + run.finishedCount() + " of " + run.total()
-                                     + " had finished; their output is still available"
-                                     + " with `workers show <n>`.");
-        return 0;
     }
 
     /**
-     * Starts one worker per task, and reports each as it finishes.
+     * Starts one worker per task and returns at once, leaving them to run in the background.
      *
-     * @param wait whether to block until every worker has finished
+     * @param args the tasks and options
+     * @return the exit code
      */
-    private int spawn(String[] args, boolean wait) {
-        if (WorkerPool.insideWorker()) {
-            OutputFormatter.printError("A worker cannot start more workers.");
+    private int startInBackground(String[] args) {
+        WorkersInvocation invocation = WorkersInvocation.parse(args);
+        if (refusesToStart(invocation)) {
             return 1;
         }
-        java.util.Optional<com.eonmux.cadetcoder.agents.WorkerRun> already = WorkerRegistry.active();
+        List<WorkerTask> tasks = announce(invocation);
+        // Opened so that a run open around this one, if any, notes the workers and stops them when
+        // it is interrupted. Nothing here waits, so nothing here saves a point of its own.
+        try (ResumeScope unusedAfterLaunch = ResumeScope.open(sessions.get(), background)) {
+            launch(tasks, invocation.maxSteps(), null);
+            OutputFormatter.printInfo("Started. They run in the background: `workers status` to"
+                                      + " see how far along they are, `workers wait` to block"
+                                      + " until they finish, `workers stop` to end them.");
+            return 0;
+        }
+    }
+
+    /**
+     * Whether a run cannot start now, having printed why.
+     *
+     * @param invocation the run asked for
+     * @return true when nothing may be started
+     */
+    private boolean refusesToStart(WorkersInvocation invocation) {
+        if (WorkerPool.insideWorker()) {
+            OutputFormatter.printError("A worker cannot start more workers.");
+            return true;
+        }
+        Optional<WorkerRun> already = background.workers().active();
         if (already.isPresent()) {
             // Refused rather than queued. A second run would double the agents pointed at one
             // provider, and would make every later question about "the workers" ambiguous.
-            com.eonmux.cadetcoder.agents.WorkerRun run = already.get();
+            WorkerRun run = already.get();
             OutputFormatter.printError("Workers are already running: " + run.finishedCount()
                                        + " of " + run.total() + " finished.");
             OutputFormatter.printInfo("Use `workers wait` to let them finish, or `workers stop` to"
                                       + " end them, then start again.");
-            return 1;
+            return true;
         }
-        Parsed parsed = Parsed.of(args);
-        if (!parsed.refused.isEmpty()) {
+        return refusesInvocation(invocation);
+    }
+
+    /**
+     * Whether the arguments do not describe a run that can start, having printed why.
+     *
+     * @param invocation the run asked for
+     * @return true when the arguments are refused
+     */
+    private boolean refusesInvocation(WorkersInvocation invocation) {
+        if (!invocation.refused().isEmpty()) {
             // Reported before anything starts: every one of these would otherwise have been a task,
             // and a worker run is the most expensive thing this tool begins.
-            for (String refusal : parsed.refused) {
+            for (String refusal : invocation.refused()) {
                 OutputFormatter.printError(refusal);
             }
             OutputFormatter.printInfo("Usage: " + CommandUsage.render(getUsage()));
-            return 1;
+            return true;
         }
-        if (parsed.tasks.isEmpty()) {
-            OutputFormatter.printError("Give each worker a task, quoted: "
-                                       + "workers \"review retries\" \"review the UI\"");
-            return 1;
-        }
-        if (parsed.tasks.size() > WorkerPool.MAX_WORKERS) {
-            OutputFormatter.printError("At most " + WorkerPool.MAX_WORKERS
-                                       + " workers per run; " + parsed.tasks.size() + " were asked for.");
-            return 1;
-        }
+        Optional<String> problem = invocation.taskCountProblem(WorkerPool.MAX_WORKERS);
+        problem.ifPresent(OutputFormatter::printError);
+        return problem.isPresent();
+    }
 
-        List<WorkerTask> tasks = new ArrayList<>(parsed.tasks.size());
-        for (int i = 0; i < parsed.tasks.size(); i++) {
-            tasks.add(new WorkerTask(i + 1, parsed.tasks.get(i), parsed.briefing));
-        }
-
+    /**
+     * Makes one task per worker and prints what is about to run.
+     *
+     * @param invocation the run asked for
+     * @return the workers' tasks, numbered from 1
+     */
+    private List<WorkerTask> announce(WorkersInvocation invocation) {
+        List<WorkerTask> tasks = invocation.workerTasks();
         OutputFormatter.printHeader(tasks.size() + " workers");
-        OutputFormatter.printInfo("Running " + WorkerPool.concurrency() + " at a time"
-                                  + (parsed.briefing.isEmpty() ? "" : ", over a shared briefing")
+        OutputFormatter.printInfo("Running " + pool.concurrency() + " at a time"
+                                  + (invocation.briefing().isEmpty() ? "" : ", over a shared briefing")
                                   + ". Each worker reports below as it finishes.");
         for (WorkerTask task : tasks) {
             OutputFormatter.printInfo("  " + task.name() + "  " + task.label());
         }
+        return tasks;
+    }
 
-        try (ResumeScope scope = ResumeScope.open()) {
-            com.eonmux.cadetcoder.agents.WorkerRun run = WorkerPool.start(
-                    tasks, parsed.maxSteps, wait ? WorkersCommand::report : null, runner);
-            WorkerRegistry.setActive(run);
-            ResumeScope.workersStarted(run);
+    /**
+     * Starts the workers and records the run as the active one.
+     *
+     * @param tasks    one task per worker
+     * @param maxSteps the per-worker step budget
+     * @param progress told of each worker as it finishes, or null to tell nobody
+     * @return the run
+     */
+    private WorkerRun launch(List<WorkerTask> tasks, int maxSteps, Consumer<WorkerResult> progress) {
+        WorkerRun run = pool.start(tasks, maxSteps, progress, runner);
+        background.workers().setActive(run);
+        ResumeScope.workersStarted(run);
+        return run;
+    }
 
-            if (!wait) {
-                OutputFormatter.printInfo("Started. They run in the background: `workers status` to"
-                                          + " see how far along they are, `workers wait` to block"
-                                          + " until they finish, `workers stop` to end them.");
-                return 0;
-            }
-            return awaitAll(run, List.of(), args, scope);
-        }
+    /** Where an interrupted run saves its resume point: the command's arguments and its scope. */
+    private record InterruptedRun(String[] arguments, ResumeScope scope) {
     }
 
     /**
@@ -304,42 +315,54 @@ public class WorkersCommand implements CommandRegistry.InterruptibleCommand {
      * run the user stopped, and nothing reports what they did. Which of them
      * finished is saved as the session's resume point, so {@code resume} runs only the others.</p>
      *
-     * @param run       the run
-     * @param kept      what finished in an earlier, interrupted run of the same tasks
-     * @param arguments the command's arguments, for the resume point
-     * @param scope     the run's scope
+     * @param run      the run
+     * @param kept     what finished in an earlier, interrupted run of the same tasks
+     * @param stopping where the resume point is saved if the user interrupts
      * @return the exit code
      */
-    private int awaitAll(com.eonmux.cadetcoder.agents.WorkerRun run, List<WorkerResult> kept,
-                         String[] arguments, ResumeScope scope) {
+    private int awaitAll(WorkerRun run, List<WorkerResult> kept, InterruptedRun stopping) {
         run.await(0);
         List<WorkerResult> results = run.results();
-
         if (interrupted()) {
-            run.cancel();
-            List<ResumePoint.Worker> finished = new ArrayList<>();
-            for (WorkerResult result : kept) {
-                finished.add(new ResumePoint.Worker(result.task().index(), result.task().task(),
-                                                    result.status().name(), result.output()));
-            }
-            // Counted against what was STARTED, and counting every worker that reached an ending
-            // however it ended. `results` holds only the workers that finished -- the coordinator
-            // stops recording once the run is cancelled -- so "N of results.size()" compared the
-            // finished against themselves.
-            OutputFormatter.printWarning("Worker run stopped; " + (kept.size() + results.size())
-                                         + " of " + (kept.size() + run.total())
-                                         + " had finished.");
-            scope.stopped(ResumePoint.workers(java.util.Arrays.asList(arguments), finished));
-            return ExitCode.INTERRUPTED;
+            return stopInterruptedRun(run, kept, results, stopping);
         }
         List<WorkerResult> all = new ArrayList<>(kept);
         all.addAll(results);
-        all.sort(java.util.Comparator.comparingInt(result -> result.task().index()));
+        all.sort(Comparator.comparingInt(result -> result.task().index()));
         if (!kept.isEmpty()) {
             // One record of the whole run, so `workers show <n>` reaches the kept workers too.
-            WorkerRegistry.setActive(com.eonmux.cadetcoder.agents.WorkerRun.finished(all));
+            background.workers().setActive(WorkerRun.finished(all));
         }
-        return summarise(all, kept.size() + run.total(), run.elapsedMillis());
+        return WorkerResultReport.printSummary(all, kept.size() + run.total(), run.elapsedMillis());
+    }
+
+    /**
+     * Stops what is still running of an interrupted run and saves which workers finished.
+     *
+     * @param run      the run
+     * @param kept     what finished in an earlier, interrupted run of the same tasks
+     * @param results  what finished in this run
+     * @param stopping where the resume point is saved
+     * @return {@link ExitCode#INTERRUPTED}
+     */
+    private int stopInterruptedRun(WorkerRun run, List<WorkerResult> kept,
+                                   List<WorkerResult> results, InterruptedRun stopping) {
+        run.cancel();
+        List<ResumePoint.Worker> finished = new ArrayList<>();
+        for (WorkerResult result : kept) {
+            finished.add(new ResumePoint.Worker(result.task().index(), result.task().task(),
+                                                result.status().name(), result.output()));
+        }
+        // Counted against what was STARTED, and counting every worker that reached an ending
+        // however it ended. `results` holds only the workers that finished -- the coordinator
+        // stops recording once the run is cancelled -- so "N of results.size()" compared the
+        // finished against themselves.
+        OutputFormatter.printWarning("Worker run stopped; " + (kept.size() + results.size())
+                                     + " of " + (kept.size() + run.total())
+                                     + " had finished.");
+        stopping.scope().stopped(ResumePoint.workers(Arrays.asList(stopping.arguments()), finished,
+                                                     sessions.get().clock()));
+        return ExitCode.INTERRUPTED;
     }
 
     /**
@@ -355,219 +378,19 @@ public class WorkersCommand implements CommandRegistry.InterruptibleCommand {
      * @return the exit code
      */
     public int resume(List<ResumePoint.Worker> workers, List<String> arguments, String briefing) {
-        Parsed parsed = Parsed.of(arguments.toArray(new String[0]));
-        List<WorkerResult> kept  = new ArrayList<>();
-        List<WorkerTask>   tasks = new ArrayList<>();
-        for (ResumePoint.Worker worker : workers) {
-            if (worker.finished()) {
-                kept.add(new WorkerResult(new WorkerTask(worker.index(), worker.task(),
-                                                         parsed.briefing),
-                                          WorkerResult.Status.valueOf(worker.status()),
-                                          worker.output(), 0, null));
-            } else {
-                tasks.add(new WorkerTask(worker.index(), worker.task(),
-                                         againBriefing(parsed.briefing, worker, briefing)));
-            }
+        WorkersInvocation invocation = WorkersInvocation.parse(arguments.toArray(new String[0]));
+        ResumedWorkers    resumed    = ResumedWorkers.from(workers, invocation.briefing(), briefing);
+        WorkerResultReport.printResumption(resumed, workers.size());
+        if (resumed.tasks().isEmpty()) {
+            return WorkerResultReport.printSummary(resumed.kept(), resumed.kept().size(), 0);
         }
-        OutputFormatter.printHeader("Resuming " + tasks.size() + " of " + workers.size()
-                                    + " workers");
-        for (WorkerResult result : kept) {
-            OutputFormatter.printInfo("  kept     " + result.task().name() + "  "
-                                      + result.task().label());
-        }
-        for (WorkerTask task : tasks) {
-            OutputFormatter.printInfo("  again    " + task.name() + "  " + task.label());
-        }
-        for (WorkerResult result : kept) {
-            report(result);
-        }
-        if (tasks.isEmpty()) {
-            return summarise(kept, kept.size(), 0);
-        }
-        String[] args = arguments.toArray(new String[0]);
-        try (ResumeScope scope = ResumeScope.open()) {
-            com.eonmux.cadetcoder.agents.WorkerRun run = WorkerPool.start(
-                    tasks, parsed.maxSteps, WorkersCommand::report, runner);
-            WorkerRegistry.setActive(run);
-            ResumeScope.workersStarted(run);
-            return awaitAll(run, kept, args, scope);
+        try (ResumeScope scope = ResumeScope.open(sessions.get(), background)) {
+            WorkerRun run = launch(resumed.tasks(), invocation.maxSteps(),
+                                   WorkerResultReport::printWorker);
+            return awaitAll(run, resumed.kept(),
+                            new InterruptedRun(arguments.toArray(new String[0]), scope));
         }
     }
-
-    /**
-     * The briefing a worker gets when its task is run again.
-     *
-     * @param shared   the run's shared briefing
-     * @param worker   how far the worker got before
-     * @param briefing what else it is told about the interrupt, or empty
-     * @return the briefing
-     */
-    private static String againBriefing(String shared, ResumePoint.Worker worker, String briefing) {
-        StringBuilder text = new StringBuilder(shared);
-        text.append(text.length() == 0 ? "" : "\n\n")
-            .append("The user interrupted an earlier run of this task, and has now resumed it.");
-        if (briefing != null && !briefing.isBlank()) {
-            text.append('\n').append(briefing.strip());
-        }
-        if (!worker.output().isEmpty()) {
-            text.append("\nWhat the earlier worker printed before it was stopped:\n")
-                .append(String.join("\n", worker.output()));
-        }
-        return text.append('\n').append(ResumeBriefing.STOPPED_IS_NOT_REFUSED)
-                   .append('\n').append(ResumeBriefing.CARRY_ON).toString();
-    }
-
-    /**
-     * Prints one finished worker as its own section.
-     *
-     * <p>A sub-header, so the shell opens a navigable region for it: a worker's output is a whole
-     * agentic run, and several of them concatenated into one flat stream would be unreadable.</p>
-     */
-    private static void report(WorkerResult result) {
-        WorkerTask task = result.task();
-        OutputFormatter.printSubheader(task.name() + "  " + task.label());
-        for (String line : result.output()) {
-            // Verbatim: the worker's lines already carry their own markers, and re-marking them
-            // here would stamp a second glyph onto every line of a nested run.
-            OutputFormatter.println(line);
-        }
-        String timing = String.format("%.1fs", result.durationMillis() / 1000.0);
-        switch (result.status()) {
-            case COMPLETED -> OutputFormatter.printSuccess(task.name() + " finished in " + timing);
-            case INTERRUPTED -> OutputFormatter.printWarning(task.name() + " was stopped after " + timing);
-            default -> OutputFormatter.printError(task.name() + " failed after " + timing
-                                                  + (result.failure() == null ? ""
-                                                                              : ": " + result.failure()));
-        }
-    }
-
-    /**
-     * Reports the run and answers for it.
-     *
-     * <h2>Why the denominator is the run's total</h2>
-     *
-     * <p>{@code results} holds the workers that finished, so measuring success against its own size
-     * asks whether the workers that finished, finished. A run stopped after two of four succeeded
-     * satisfied {@code done == results.size()}, reported "2 of 2", and exited 0 -- overall success
-     * for a run that lost half its workers.</p>
-     *
-     * @param results  what each finished worker came to
-     * @param started  how many workers the run was given
-     * @return 0 when every worker that was started succeeded, 1 when any did not
-     */
-    private static int summarise(List<WorkerResult> results, int started, long elapsedMillis) {
-        long   done   = results.stream().filter(WorkerResult::succeeded).count();
-        String timing = String.format("%.1fs", elapsedMillis / 1000.0);
-
-        OutputFormatter.printSubheader("Workers");
-        OutputFormatter.printInfo(done + " of " + started + " succeeded in " + timing
-                                  + ".  `workers show <n>` reprints one in full.");
-        for (WorkerResult result : results) {
-            OutputFormatter.printInfo("  " + mark(result) + " " + result.task().name()
-                                      + "  " + result.task().label());
-        }
-        return done == started ? 0 : 1;
-    }
-
-    private static String mark(WorkerResult result) {
-        return switch (result.status()) {
-            case COMPLETED -> "ok  ";
-            case INTERRUPTED -> "stop";
-            default -> "fail";
-        };
-    }
-
-    /** Lists the most recent run without re-running anything. */
-    private int list() {
-        boolean            running = WorkerRegistry.active().isPresent();
-        List<WorkerResult> run     = WorkerRegistry.lastRun();
-        if (run.isEmpty()) {
-            // A run in flight that has not yet had a worker report is not "nothing has run": telling
-            // the model to start some would have it refused for overlapping with the run it was just
-            // told did not exist.
-            OutputFormatter.printInfo(running
-                    ? "Workers are running and none have reported yet. `workers status` shows how far"
-                      + " along they are."
-                    : "No workers have run yet. Start some with: " + CommandUsage.render(getUsage()));
-            return 0;
-        }
-        OutputFormatter.printHeader(running ? "Workers (run in progress)" : "Workers (last run)");
-        for (WorkerResult result : run) {
-            OutputFormatter.printInfo(String.format("  %s %-10s %6.1fs  %s",
-                                                    mark(result), result.task().name(),
-                                                    result.durationMillis() / 1000.0,
-                                                    result.task().label()));
-        }
-        return 0;
-    }
-
-    /** Reprints one worker's output in full. */
-    private int show(String[] args) {
-        if (args.length < 2) {
-            OutputFormatter.printError("Which worker? e.g. workers show 2");
-            return 1;
-        }
-        int index;
-        try {
-            index = Integer.parseInt(args[1].trim());
-        } catch (NumberFormatException e) {
-            OutputFormatter.printError("Not a worker number: " + args[1]);
-            return 1;
-        }
-        Optional<WorkerResult> found = WorkerRegistry.worker(index);
-        if (found.isEmpty()) {
-            OutputFormatter.printError("No worker " + index + " in the last run.");
-            return 1;
-        }
-        report(found.get());
-        return 0;
-    }
-
-    /** The parsed form of an invocation: a briefing, a step budget, and one task per worker. */
-    /** Options that mean nothing without the word after them. */
-    private static final java.util.Set<String> TAKES_A_VALUE =
-            java.util.Set.of("-b", "--briefing", "-m", "--max-steps");
-
-    private static final class Parsed {
-        private final List<String> tasks = new ArrayList<>();
-        /** Arguments that are not tasks and are not options either, each already a sentence. */
-        private final List<String> refused = new ArrayList<>();
-        private       String       briefing = "";
-        private       int          maxSteps = DEFAULT_WORKER_STEPS;
-
-        static Parsed of(String[] args) {
-            Parsed parsed = new Parsed();
-            for (int i = 0; i < args.length; i++) {
-                String arg = args[i] == null ? "" : args[i].trim();
-                if (arg.isEmpty()) {
-                    continue;
-                }
-                if (("-b".equals(arg) || "--briefing".equals(arg)) && i + 1 < args.length) {
-                    parsed.briefing = args[++i];
-                } else if (("-m".equals(arg) || "--max-steps".equals(arg)) && i + 1 < args.length) {
-                    try {
-                        int value = Integer.parseInt(args[++i].trim());
-                        if (value > 0) {
-                            parsed.maxSteps = value;
-                        }
-                    } catch (NumberFormatException ignored) {
-                        // keep the default rather than failing a run over a malformed budget
-                    }
-                } else if (TAKES_A_VALUE.contains(arg)) {
-                    parsed.refused.add(arg + " needs a value after it.");
-                } else if (arg.startsWith("-")) {
-                    // Anything unrecognised used to become a task, options included: a mistyped
-                    // --brief started one agent on the typo and another on the briefing text that
-                    // followed it, both at the provider's price.
-                    parsed.refused.add("There is no " + arg + " option for workers.");
-                } else {
-                    parsed.tasks.add(arg);
-                }
-            }
-            return parsed;
-        }
-    }
-
 
     @Override
     public String getUsage() {

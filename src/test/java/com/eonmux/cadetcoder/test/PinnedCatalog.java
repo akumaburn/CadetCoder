@@ -3,51 +3,85 @@ package com.eonmux.cadetcoder.test;
 import com.eonmux.cadetcoder.ai.catalog.ModelCatalog;
 import com.eonmux.cadetcoder.ai.catalog.ModelsDevModel;
 import com.eonmux.cadetcoder.ai.catalog.ModelsDevProvider;
-import org.mockito.MockedStatic;
-import org.mockito.Mockito;
+import com.eonmux.cadetcoder.ai.providers.ProviderRegistry;
+import com.eonmux.cadetcoder.testing.TestClock;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-import static org.mockito.Mockito.doReturn;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.spy;
-
 /**
- * A model catalog that holds only the entries a test names, for as long as the test holds it.
+ * A model catalog that holds only the entries a test names.
  *
  * <p>The real catalog comes from models.dev, or from the copy of it cached on the machine. Its
  * entries change: models.dev removes a retired model, and a test that asserts on that model's
  * entry then fails for a reason that has nothing to do with the code under test. A test that
  * depends on what the catalog says about a model states the entry here.</p>
  *
- * <p>The lookups stay the real ones. Only {@link ModelCatalog#getProviders()} answers from the
- * entries given. The pin applies on the thread that creates it, and {@link #close()} ends it.</p>
+ * <p>The entries are written where the catalog keeps its copy of models.dev, under the base
+ * directory, so the real catalog reads them as it reads that copy, and every lookup stays the real
+ * one. A catalog reads its copy once, so the entries are pinned before anything asks it.</p>
  */
-public final class PinnedCatalog implements AutoCloseable {
+public final class PinnedCatalog {
 
-    private final MockedStatic<ModelCatalog> pinned;
+    private static final ObjectMapper JSON = new ObjectMapper();
 
-    private PinnedCatalog(MockedStatic<ModelCatalog> pinned) {
-        this.pinned = pinned;
+    private PinnedCatalog() {
     }
 
     /**
+     * A catalog over the entries given.
+     *
+     * @param baseDir   a directory of the test's own, which the catalog keeps its copy in
      * @param providers the catalog's providers, keyed by provider id
-     * @return a pin, to close when the test ends
+     * @return a new catalog, reading only those entries
      */
-    public static PinnedCatalog of(Map<String, ModelsDevProvider> providers) {
+    public static ModelCatalog of(Path baseDir, Map<String, ModelsDevProvider> providers) {
+        pin(baseDir, providers);
+        // The catalog's clock stands at the moment the entries were written, so they are fresh.
+        try {
+            Instant written = Files.getLastModifiedTime(copyUnder(baseDir)).toInstant();
+            return new ModelCatalog(baseDir, new ProviderRegistry(), TestClock.at(written));
+        } catch (IOException unreadable) {
+            throw new UncheckedIOException(unreadable);
+        }
+    }
+
+    /** @return where a catalog over {@code baseDir} reads its copy of models.dev */
+    private static Path copyUnder(Path baseDir) {
+        return baseDir.resolve("cache").resolve("models.json");
+    }
+
+    /**
+     * Puts the entries given where a catalog over {@code baseDir} reads its copy of models.dev,
+     * for a catalog the services build over their base directory.
+     *
+     * @param baseDir   the base directory the catalog is built over
+     * @param providers the catalog's providers, keyed by provider id
+     */
+    public static void pin(Path baseDir, Map<String, ModelsDevProvider> providers) {
         Map<String, ModelsDevProvider> keyed = new LinkedHashMap<>();
         providers.forEach((id, provider) -> {
             provider.setId(id);
             keyed.put(id, provider);
         });
-        ModelCatalog fake = spy(ModelCatalog.getInstance());
-        doReturn(keyed).when(fake).getProviders();
-        MockedStatic<ModelCatalog> pinned =
-                mockStatic(ModelCatalog.class, Mockito.CALLS_REAL_METHODS);
-        pinned.when(ModelCatalog::getInstance).thenReturn(fake);
-        return new PinnedCatalog(pinned);
+        Path copy = copyUnder(baseDir);
+        try {
+            Files.createDirectories(copy.getParent());
+            Files.writeString(copy, JSON.writeValueAsString(keyed), StandardCharsets.UTF_8);
+        } catch (JsonProcessingException unwritable) {
+            throw new IllegalArgumentException("the entries cannot be written as models.dev's",
+                                               unwritable);
+        } catch (IOException unwritable) {
+            throw new UncheckedIOException(unwritable);
+        }
     }
 
     /**
@@ -90,10 +124,5 @@ public final class PinnedCatalog implements AutoCloseable {
         limit.setOutput(outputTokens);
         model.setLimit(limit);
         return model;
-    }
-
-    @Override
-    public void close() {
-        pinned.close();
     }
 }

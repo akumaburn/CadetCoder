@@ -1,7 +1,6 @@
 package com.eonmux.cadetcoder.ui;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.UiConfig;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 
 import org.junit.After;
@@ -197,14 +196,17 @@ public class ThinkingViewTest {
 
     @Test
     public void theConfiguredPreferenceIsReadWhenNoOverrideIsSet() {
-        Configuration config = ConfigManager.getInstance().getConfig();
+        UiConfig adopted = ConfiguredUi.section();
+        ActiveThemes           themes  = ConfiguredUi.themes();
+        UiConfig ui      = new UiConfig();
+        ConfiguredUi.adopt(ui, themes);
         try {
-            config.getUi().setShowThinking(true);
+            ui.setShowThinking(true);
             assertThat(ThinkingView.isShownInline()).isTrue();
-            config.getUi().setShowThinking(false);
+            ui.setShowThinking(false);
             assertThat(ThinkingView.isShownInline()).isFalse();
         } finally {
-            config.getUi().setShowThinking(false);
+            ConfiguredUi.adopt(adopted, themes);
         }
     }
 

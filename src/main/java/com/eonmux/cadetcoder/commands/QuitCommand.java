@@ -1,16 +1,21 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
-import com.eonmux.cadetcoder.OutputFormatter;
-import com.eonmux.cadetcoder.ui.OutputRouter;
 import com.eonmux.cadetcoder.jobs.BackgroundJob;
 import com.eonmux.cadetcoder.jobs.JobRegistry;
 import com.eonmux.cadetcoder.ui.InteractivePrompts;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
+import com.eonmux.cadetcoder.ui.OutputRouter;
 
 import java.util.List;
+import java.util.Objects;
 
+/**
+ * Ends the interactive session at the person's request.
+ *
+ * <p>Holds no state, so one instance serves every thread.</p>
+ */
 @picocli.CommandLine.Command (name = "quit", description = "Exit")
-public class QuitCommand implements CommandRegistry.Command {
+public final class QuitCommand implements CommandRegistry.Command {
 
     /**
      * Sentinel exit code returned (instead of calling System.exit) when quit is invoked from a
@@ -24,6 +29,14 @@ public class QuitCommand implements CommandRegistry.Command {
      */
     public static final int EXIT_REQUESTED = 64;
 
+    /** The session's jobs, which leaving stops. */
+    private final JobRegistry jobs;
+
+    /** @param jobs the session's jobs, which leaving stops and this says so first */
+    public QuitCommand(JobRegistry jobs) {
+        this.jobs = Objects.requireNonNull(jobs, "jobs");
+    }
+
     /**
      * Says what leaving is about to stop.
      *
@@ -34,8 +47,8 @@ public class QuitCommand implements CommandRegistry.Command {
      * on purpose is about to go away, and this is their one chance to say so, or to note what they
      * will have to start again by hand.</p>
      */
-    private static void reportJobsAboutToBeStopped() {
-        List<BackgroundJob> running = JobRegistry.running();
+    private void reportJobsAboutToBeStopped() {
+        List<BackgroundJob> running = jobs.running();
         if (running.isEmpty()) {
             return;
         }
@@ -53,51 +66,45 @@ public class QuitCommand implements CommandRegistry.Command {
             OutputFormatter.printInfo("The model asked to stop; ending this run rather than the session.");
             return EXIT_REQUESTED;
         }
-        // Ending the session is the user's call, so the only question that matters is whether the
-        // user asked. The host being non-interactive means nobody typed anything, so nothing is
-        // torn down: the sentinel goes back and the caller decides what to do with it. (A model
-        // emitting this as an action is answered above, before anything is printed -- the
-        // interactivity flag cannot see that case, because an agent loop runs INSIDE the interactive
-        // shell where that flag reads true, and a model choosing `quit` used to close the user's
-        // shell.)
-        //
-        // Asked BEFORE the announcement. Announced first, a non-interactive host was told "Exiting
-        // CadetCoder." by a command that then returned a sentinel nothing acts on, and went on
-        // running.
+        // Ending the session is the user's call. A non-interactive host means nobody typed quit, so
+        // nothing is torn down and the caller decides what the sentinel means. A model is answered
+        // above, because an agent loop runs inside the shell, where interactivity reads true. Asked
+        // before the announcement, so a host that goes on running is never told it is exiting.
         if (!isInteractive()) {
             return EXIT_REQUESTED;
         }
 
         reportJobsAboutToBeStopped();
-
         OutputFormatter.printSuccess("Exiting CadetCoder.");
 
-        // Check if we're running in interactive mode (TamboUI TUI)
         OutputRouter router = OutputRouter.getInstance();
         if (router.isRouting()) {
-            // We're in TUI mode - exit gracefully by signaling the shell to close.
-            // This lets runShell() run its cleanup (restore streams, save session).
-            try {
-                // Give the output message a moment to display
-                Thread.sleep(100);
-                // Signal the interactive shell's event loop to stop
-                if (!router.requestExit()) {
-                    // Fallback if we can't reach the shell: stop routing and exit
-                    router.stopRouting();
-                    System.exit(0);
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                // Sleep was interrupted; still ensure we exit rather than returning silently.
+            closeShell(router);
+        } else {
+            // Console mode: nothing to shut down first.
+            System.exit(0);
+        }
+        return 0;
+    }
+
+    /**
+     * Asks the running shell to close, so it restores its streams and saves the session before the
+     * process ends, and exits directly when the shell cannot be reached.
+     */
+    private static void closeShell(OutputRouter router) {
+        try {
+            // Give the farewell a moment to display before the shell closes.
+            Thread.sleep(100);
+            if (!router.requestExit()) {
                 router.stopRouting();
                 System.exit(0);
             }
-        } else {
-            // We're in console mode - safe to exit directly
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            // Interrupted while waiting; still exit rather than return as if nothing were asked.
+            router.stopRouting();
             System.exit(0);
         }
-
-        return 0;
     }
 
     /**

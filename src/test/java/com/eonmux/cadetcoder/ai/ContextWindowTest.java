@@ -1,10 +1,16 @@
 package com.eonmux.cadetcoder.ai;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
-import org.junit.After;
+import com.eonmux.cadetcoder.config.AiConfig;
+import com.eonmux.cadetcoder.test.PinnedCatalog;
+import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
+import java.util.Map;
+
+import static com.eonmux.cadetcoder.test.PinnedCatalog.model;
+import static com.eonmux.cadetcoder.test.PinnedCatalog.provider;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -25,20 +31,36 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class ContextWindowTest {
 
-    private Integer originalContextTokens;
+    /** The window the catalog publishes for {@code deepseek-v4-flash}. */
+    private static final int DEEPSEEK_WINDOW = 1_000_000;
 
-    @After
-    public void tearDown() {
-        if (originalContextTokens != null) {
-            ConfigManager.getInstance().getConfig().getAi().setContextTokens(originalContextTokens);
-        }
+    /** The window most of the providers listing {@code glm-5.3-flash} publish for it. */
+    private static final int GLM_WINDOW = 1_048_576;
+
+    @Rule
+    public TemporaryFolder home = new TemporaryFolder();
+
+    private final AiConfig ai = new AiConfig();
+
+    private ContextWindow windows;
+
+    /**
+     * What the catalog says about the models these tests name, pinned: models.dev retires models
+     * and revises windows, and what is under test is how the published figure is found, not
+     * which figure models.dev publishes today.
+     */
+    @Before
+    public void pinTheCatalog() {
+        windows = new ContextWindow(PinnedCatalog.of(home.getRoot().toPath(), Map.of(
+                "deepseek", provider(model("deepseek-v4-flash", DEEPSEEK_WINDOW, 384_000)),
+                // glm-5.3-flash as three providers list it, under ids that share only the
+                // model's own name; one of them publishes a shortened variant's window.
+                "zai", provider(model("glm-5.3-flash", GLM_WINDOW, 131_072)),
+                "openrouter", provider(model("z-ai/glm-5.3-flash", GLM_WINDOW, 131_072)),
+                "chutes", provider(model("zai-org/GLM-5.3-Flash", 202_752, 131_072)))));
     }
 
-    private Configuration.AiConfig ai() {
-        Configuration.AiConfig ai = ConfigManager.getInstance().getConfig().getAi();
-        if (originalContextTokens == null) {
-            originalContextTokens = ai.getContextTokens();
-        }
+    private AiConfig ai() {
         return ai;
     }
 
@@ -46,7 +68,7 @@ public class ContextWindowTest {
     public void anExplicitSettingWins() {
         ai().setContextTokens(123_456);
 
-        assertThat(ContextWindow.tokens()).isEqualTo(123_456);
+        assertThat(windows.tokens(ai)).isEqualTo(123_456);
     }
 
     @Test
@@ -55,15 +77,15 @@ public class ContextWindowTest {
 
         // Whatever it resolves to, it must be usable: positive, and not the old completion limit
         // masquerading as an input budget.
-        assertThat(ContextWindow.tokens()).isPositive();
-        assertThat(ContextWindow.tokens()).isGreaterThanOrEqualTo(ContextWindow.DEFAULT_TOKENS);
+        assertThat(windows.tokens(ai)).isPositive();
+        assertThat(windows.tokens(ai)).isGreaterThanOrEqualTo(ContextWindow.DEFAULT_TOKENS);
     }
 
     @Test
     public void anUncataloguedEndpointFallsBackRatherThanReportingNothing() {
-        assertThat(ContextWindow.publishedContext("not-a-provider", "not-a-model")).isZero();
-        assertThat(ContextWindow.publishedContext(null, null)).isZero();
-        assertThat(ContextWindow.publishedContext("", "")).isZero();
+        assertThat(windows.publishedContext("not-a-provider", "not-a-model")).isZero();
+        assertThat(windows.publishedContext(null, null)).isZero();
+        assertThat(windows.publishedContext("", "")).isZero();
     }
 
     @Test
@@ -73,7 +95,7 @@ public class ContextWindowTest {
 
         // The defect this replaced: both numbers came from ai.maxTokens, so a model accepting
         // 200,000 tokens of input was given a prompt budget of 4,096.
-        assertThat(ContextWindow.tokens()).isNotEqualTo(completionLimit);
+        assertThat(windows.tokens(ai)).isNotEqualTo(completionLimit);
     }
 
     /**
@@ -83,18 +105,16 @@ public class ContextWindowTest {
      * entry it answers with is the very entry a direct lookup of the same model reads -- which is
      * why the two must come out equal whatever figure the catalog carries.</p>
      *
-     * <p>{@code commandcode} stood in for the gateway here until models.dev started listing it;
-     * its own entry for {@code deepseek/deepseek-v4-flash} publishes the cap the gateway enforces,
-     * and that pair's word now wins over the vendor's, as the documented order of resolution says.
-     * The gateway below is spelled so that no catalog is expected to list it, which is the case
-     * this test has always been about.</p>
+     * <p>A gateway the catalog does list is answered by its own entry, which publishes the cap that
+     * gateway enforces, as the documented order of resolution says. The gateway below is spelled
+     * so that no catalog is expected to list it, which is the case this test is about.</p>
      */
     @Test
     public void amodelReachedThroughAgatewayKeepsItsOwnWindow() {
-        int direct = ContextWindow.publishedContext("deepseek", "deepseek-v4-flash");
-        assertThat(direct).as("the catalog publishes this model's window").isGreaterThan(100_000);
+        int direct = windows.publishedContext("deepseek", "deepseek-v4-flash");
+        assertThat(direct).as("the catalog publishes this model's window").isEqualTo(DEEPSEEK_WINDOW);
 
-        assertThat(ContextWindow.publishedContext("no-catalog-lists-this-gateway",
+        assertThat(windows.publishedContext("no-catalog-lists-this-gateway",
                                                   "deepseek/deepseek-v4-flash"))
                 .as("the same model, reached through a gateway the catalog has never heard of")
                 .isEqualTo(direct);
@@ -102,13 +122,13 @@ public class ContextWindowTest {
 
     @Test
     public void thespellingOfTheProviderAndModelIsNotWhatDecidesIt() {
-        assertThat(ContextWindow.publishedContext("DeepSeek", "DeepSeek-V4-Flash"))
-                .isEqualTo(ContextWindow.publishedContext("deepseek", "deepseek-v4-flash"));
+        assertThat(windows.publishedContext("DeepSeek", "DeepSeek-V4-Flash"))
+                .isEqualTo(windows.publishedContext("deepseek", "deepseek-v4-flash"));
     }
 
     @Test
     public void amodelNobodyPublishesStillFallsBack() {
-        assertThat(ContextWindow.publishedContext("commandcode", "acme/private-model-9"))
+        assertThat(windows.publishedContext("commandcode", "acme/private-model-9"))
                 .as("a gateway's own model is not in any catalog, and that is not an error")
                 .isZero();
     }
@@ -117,12 +137,11 @@ public class ContextWindowTest {
     public void aCataloguedModelUsesItsPublishedWindow() {
         // Every model the catalog describes carries a context length; whichever one is configured,
         // the published figure is what a zero setting resolves to.
-        int published = ContextWindow.publishedContext(ai().getProvider(), ai().getModel());
-        if (published <= 0) {
-            return; // no catalogued model configured in this environment
-        }
+        ai().setProvider("deepseek");
+        ai().setModel("deepseek-v4-flash");
         ai().setContextTokens(0);
-        assertThat(ContextWindow.tokens()).isEqualTo(published);
+
+        assertThat(windows.tokens(ai)).isEqualTo(DEEPSEEK_WINDOW);
     }
 
     /**
@@ -131,28 +150,29 @@ public class ContextWindowTest {
      * <p>{@code commandcode} serving {@code z-ai/glm-5.3-flash} is the case this covers.
      * {@code commandcode} is a gateway, so it is not in the catalog, and {@code z-ai} is a
      * vendor's brand rather than a provider id, so asking the vendor misses too. The model's own
-     * name is in the catalog once per provider serving it, which is where the window comes from.
-     * {@code glm-4.6} stands in for it here because the bundled snapshot is what this runs
-     * against.</p>
+     * name is in the catalog once per provider serving it, which is where the window comes from;
+     * where those providers disagree, the window most of them publish is the one taken.</p>
      */
     @Test
     public void awindowNoProviderOfThisPairPublishesIsFoundUnderTheModelsName() {
-        assertThat(ContextWindow.publishedContext("commandcode", "z-ai/glm-4.6"))
+        assertThat(windows.publishedContext("commandcode", "z-ai/glm-5.3-flash"))
                 .as("neither the gateway nor a vendor called z-ai is in the catalog")
                 .isZero();
 
-        ContextWindow.Window resolved = ContextWindow.resolvedFor("commandcode", "z-ai/glm-4.6");
+        ContextWindow.Window resolved = windows.resolvedFor("commandcode", "z-ai/glm-5.3-flash");
 
         assertThat(resolved.tokens())
-                .as("the window every provider of this model publishes, not the assumption")
-                .isGreaterThan(100_000);
-        assertThat(resolved.source()).contains("glm-4.6").contains("providers that list it");
+                .as("the window the providers of this model publish, not the assumption")
+                .isEqualTo(GLM_WINDOW);
+        assertThat(resolved.source())
+                .contains("glm-5.3-flash")
+                .contains("2 of the 3 providers that list it");
     }
 
     @Test
     public void amodelNoProviderListsAtAllIsStillAssumed() {
         ContextWindow.Window resolved =
-                ContextWindow.resolvedFor("commandcode", "acme/private-model-9");
+                windows.resolvedFor("commandcode", "acme/private-model-9");
 
         assertThat(resolved.tokens()).isEqualTo(ContextWindow.DEFAULT_TOKENS);
         assertThat(resolved.source()).startsWith("assumed");

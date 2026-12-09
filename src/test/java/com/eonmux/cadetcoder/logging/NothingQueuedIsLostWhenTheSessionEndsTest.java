@@ -1,14 +1,12 @@
 package com.eonmux.cadetcoder.logging;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
-import com.eonmux.cadetcoder.session.SessionManager;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import org.mockito.MockedStatic;
 
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
@@ -16,7 +14,6 @@ import java.nio.file.Files;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 /**
@@ -50,20 +47,14 @@ public class NothingQueuedIsLostWhenTheSessionEndsTest {
     @Rule
     public TemporaryFolder folder = new TemporaryFolder();
 
-    private MockedStatic<ConfigManager> configManager;
+    private Configuration previousConfiguration;
 
     @Before
     public void setUp() throws Exception {
-        forgetSingletons();
+        forgetTheSessionLogger();
 
-        Configuration config = new Configuration();
-        config.setBaseDir(folder.getRoot().getAbsolutePath());
-
-        ConfigManager configured = mock(ConfigManager.class);
-        when(configured.getConfig()).thenReturn(config);
-
-        configManager = mockStatic(ConfigManager.class);
-        configManager.when(ConfigManager::getInstance).thenReturn(configured);
+        previousConfiguration = LoggingConfiguration.current().orElse(null);
+        TestServices.create(folder.getRoot().toPath());
     }
 
     @After
@@ -74,10 +65,8 @@ public class NothingQueuedIsLostWhenTheSessionEndsTest {
                 mine.shutdown();
             }
         } finally {
-            if (configManager != null) {
-                configManager.close();
-            }
-            forgetSingletons();
+            AdoptedConfiguration.restore(previousConfiguration);
+            forgetTheSessionLogger();
         }
     }
 
@@ -87,14 +76,10 @@ public class NothingQueuedIsLostWhenTheSessionEndsTest {
         return (SessionLogger) instance.get(null);
     }
 
-    private static void forgetSingletons() throws Exception {
+    private static void forgetTheSessionLogger() throws Exception {
         Field logger = SessionLogger.class.getDeclaredField("instance");
         logger.setAccessible(true);
         logger.set(null, null);
-
-        Field manager = SessionManager.class.getDeclaredField("instance");
-        manager.setAccessible(true);
-        manager.set(null, null);
     }
 
     private static String written(SessionLogger logger) throws Exception {

@@ -34,13 +34,36 @@ public final class ShellTranscript {
         /** One user command and its captured output. */
         COMMAND,
         /** A sub-section opened by a sub-header within a command (e.g. an agent step). */
-        SECTION
+        SECTION;
+
+        /** The kind a saved region names, or {@link #SYSTEM} for one this version does not know. */
+        static Kind named(String name) {
+            for (Kind k : values()) {
+                if (k.name().equals(name)) {
+                    return k;
+                }
+            }
+            return SYSTEM;
+        }
     }
 
     /** Completion state of a segment, surfaced as a status marker in focus mode. */
     public enum Status {
-        NONE, RUNNING, OK, ERROR
+        NONE, RUNNING, OK, ERROR;
+
+        /** The status a saved region names, or {@link #NONE} for one this version does not know. */
+        static Status named(String name) {
+            for (Status v : values()) {
+                if (v.name().equals(name)) {
+                    return v;
+                }
+            }
+            return NONE;
+        }
     }
+
+    /** Whether a segment is carried into the saved session, or shown and then not carried across. */
+    private enum Keeping { SAVED, EPHEMERAL }
 
     private final int maxSegments;
     private final int perSegmentLines;
@@ -88,7 +111,7 @@ public final class ShellTranscript {
      * @return the created segment (its mutable {@link Segment} handle, e.g. to set status later)
      */
     public synchronized Segment beginSegment(Kind kind, String title) {
-        return beginSegment(kind, title, false);
+        return beginSegment(kind, title, Keeping.SAVED);
     }
 
     /**
@@ -103,15 +126,15 @@ public final class ShellTranscript {
      * @return the created segment
      */
     public synchronized Segment beginEphemeralSegment(Kind kind, String title) {
-        return beginSegment(kind, title, true);
+        return beginSegment(kind, title, Keeping.EPHEMERAL);
     }
 
-    private synchronized Segment beginSegment(Kind kind, String title, boolean ephemeral) {
+    private synchronized Segment beginSegment(Kind kind, String title, Keeping keeping) {
         flushPendingToSink();
         insideHiddenOutput = false;
         insideProgramOutput = false;
         Segment s = new Segment(nextId++, kind, 0, title == null ? "" : title, perSegmentLines,
-                                ephemeral);
+                                keeping);
         segments.add(s);
         activeTop  = s;
         activeSink = s;
@@ -153,7 +176,7 @@ public final class ShellTranscript {
      */
     public synchronized void resumeWhere(Where where) {
         if (where == null || where.sink() == null || !segments.contains(where.sink())
-            || where.sink().id < shownFrom) {
+            || where.sink().id() < shownFrom) {
             // Also a segment cleared from view: output sent back there would never be seen.
             return;
         }
@@ -215,7 +238,7 @@ public final class ShellTranscript {
     public synchronized List<Integer> segmentIds() {
         List<Integer> ids = new ArrayList<>();
         for (Segment s : shown()) {
-            ids.add(s.id);
+            ids.add(s.id());
         }
         return ids;
     }
@@ -224,7 +247,7 @@ public final class ShellTranscript {
     private List<Segment> shown() {
         List<Segment> out = new ArrayList<>(segments.size());
         for (Segment s : segments) {
-            if (s.id >= shownFrom) {
+            if (s.id() >= shownFrom) {
                 out.add(s);
             }
         }
@@ -234,8 +257,8 @@ public final class ShellTranscript {
     /** Title of the segment with the given id, or {@code ""} if it is no longer retained. */
     public synchronized String titleOf(int id) {
         for (Segment s : segments) {
-            if (s.id == id) {
-                return s.title;
+            if (s.id() == id) {
+                return s.title();
             }
         }
         return "";
@@ -261,14 +284,14 @@ public final class ShellTranscript {
         if (owner == null || activeTop != owner || activeSink == null || activeSink == activeTop) {
             return "";
         }
-        return activeSink.title;
+        return activeSink.title();
     }
 
     /** Committed line count across the segments shown (excludes the uncommitted partial). */
     public synchronized int totalLines() {
         int n = 0;
         for (Segment s : shown()) {
-            n += s.buffer.size();
+            n += s.lineCount();
         }
         return n;
     }
@@ -280,13 +303,7 @@ public final class ShellTranscript {
     public synchronized List<Snapshot> snapshot() {
         List<Snapshot> out = new ArrayList<>(segments.size());
         for (Segment s : shown()) {
-            List<String> lines = s.buffer.snapshot();
-            if (s == activeSink && !pending.isEmpty()) {
-                lines = new ArrayList<>(lines);
-                lines.add(pending);
-            }
-            out.add(new Snapshot(s.id, s.kind, s.depth, s.title, s.status,
-                    Collections.unmodifiableList(lines)));
+            out.add(s.snapshot(s == activeSink ? pending : ""));
         }
         return Collections.unmodifiableList(out);
     }
@@ -312,17 +329,12 @@ public final class ShellTranscript {
         int lineBudget = Math.max(0, maxLines);
         for (int i = segments.size() - 1; i >= 0 && kept.size() < maxSegments && lineBudget > 0; i--) {
             Segment s = segments.get(i);
-            if (s.ephemeral) {
+            if (s.isEphemeral()) {
                 continue; // reprinted on every start; see beginEphemeralSegment
             }
-            List<String> lines = s.buffer.snapshot();
-            if (lines.size() > lineBudget) {
-                // A single region larger than what is left keeps its TAIL: the end of a command's
-                // output is the part that says how it went.
-                lines = new ArrayList<>(lines.subList(lines.size() - lineBudget, lines.size()));
-            }
+            List<String> lines = s.tail(lineBudget);
             lineBudget -= lines.size();
-            kept.add(new TranscriptEntry(s.kind.name(), s.depth, s.title, s.status.name(), lines));
+            kept.add(s.entry(lines));
         }
         Collections.reverse(kept);
         return kept;
@@ -342,41 +354,18 @@ public final class ShellTranscript {
             return;
         }
         for (TranscriptEntry entry : entries) {
-            Segment s = new Segment(nextId++, kindOf(entry.getKind()), Math.max(0, entry.getDepth()),
-                                    entry.getTitle() == null ? "" : entry.getTitle(), perSegmentLines);
-            s.status = statusOf(entry.getStatus());
-            for (String line : entry.getLines()) {
-                s.buffer.appendLine(line == null ? "" : line);
-            }
+            Segment s = Segment.restored(nextId++, entry, perSegmentLines);
             segments.add(s);
             // A section belongs UNDER a command, so restoring one must not make it the top segment:
             // routeCompleteLine only opens a new section while the top is a COMMAND, so a restored
             // session whose newest region happened to be a section could not open another one, and
             // the rest of that session's sub-headers landed as ordinary body text.
-            if (s.kind != Kind.SECTION || activeTop == null) {
+            if (s.kind() != Kind.SECTION || activeTop == null) {
                 activeTop = s;
             }
             activeSink = s;
         }
         trim();
-    }
-
-    private static Kind kindOf(String name) {
-        for (Kind k : Kind.values()) {
-            if (k.name().equals(name)) {
-                return k;
-            }
-        }
-        return Kind.SYSTEM;
-    }
-
-    private static Status statusOf(String name) {
-        for (Status v : Status.values()) {
-            if (v.name().equals(name)) {
-                return v;
-            }
-        }
-        return Status.NONE;
     }
 
     // ------------------------------------------------------------------
@@ -402,6 +391,16 @@ public final class ShellTranscript {
      */
     private void routeCompleteLine(String line) {
         ensureActive();
+        noteRunMarkers(line);
+        if (!insideHiddenOutput && activeTop.kind() == Kind.COMMAND
+                && OutputLineStyler.classify(line) == OutputLineStyler.Kind.SUBHEADER) {
+            openSection(line);
+        }
+        activeSink.appendLine(line);
+    }
+
+    /** Keeps track of whether the lines arriving are inside hidden output, or a program's. */
+    private void noteRunMarkers(String line) {
         if (CollapsedOutput.opens(line)) {
             insideHiddenOutput = true;
         } else if (CollapsedOutput.closes(line)) {
@@ -411,22 +410,23 @@ public final class ShellTranscript {
         } else if (ProgramOutput.closes(line)) {
             insideProgramOutput = false;
         }
-        if (!insideHiddenOutput && activeTop.kind == Kind.COMMAND
-                && OutputLineStyler.classify(line) == OutputLineStyler.Kind.SUBHEADER) {
-            Segment section = new Segment(nextId++, Kind.SECTION, 1, cleanSubheader(line), perSegmentLines);
-            segments.add(section);
-            activeSink = section;
-            trim();
-            if (insideProgramOutput) {
-                section.buffer.appendLine(ProgramOutput.OPEN);
-            }
+    }
+
+    /** Opens a section titled by the sub-header that opened it, and routes lines into it. */
+    private void openSection(String subheader) {
+        Segment section = new Segment(nextId++, Kind.SECTION, 1, cleanSubheader(subheader),
+                                      perSegmentLines, Keeping.SAVED);
+        segments.add(section);
+        activeSink = section;
+        trim();
+        if (insideProgramOutput) {
+            section.appendLine(ProgramOutput.OPEN);
         }
-        activeSink.buffer.appendLine(line);
     }
 
     private void ensureActive() {
         if (activeTop == null) {
-            Segment s = new Segment(nextId++, Kind.SYSTEM, 0, "", perSegmentLines);
+            Segment s = new Segment(nextId++, Kind.SYSTEM, 0, "", perSegmentLines, Keeping.SAVED);
             segments.add(s);
             activeTop  = s;
             activeSink = s;
@@ -438,7 +438,7 @@ public final class ShellTranscript {
     private void flushPendingToSink() {
         if (!pending.isEmpty()) {
             ensureActive();
-            activeSink.buffer.appendLine(pending);
+            activeSink.appendLine(pending);
             pending = "";
         }
     }
@@ -483,21 +483,28 @@ public final class ShellTranscript {
         private final int               depth;
         private final String            title;
         private final ShellOutputBuffer buffer;
-        private final boolean           ephemeral;
+        private final Keeping           keeping;
         private volatile Status         status = Status.NONE;
 
-        private Segment(int id, Kind kind, int depth, String title, int maxLines) {
-            this(id, kind, depth, title, maxLines, false);
+        private Segment(int id, Kind kind, int depth, String title, int maxLines, Keeping keeping) {
+            this.id      = id;
+            this.kind    = kind;
+            this.depth   = depth;
+            this.title   = title;
+            this.buffer  = new ShellOutputBuffer(maxLines);
+            this.keeping = keeping;
         }
 
-        private Segment(int id, Kind kind, int depth, String title, int maxLines,
-                        boolean ephemeral) {
-            this.id        = id;
-            this.kind      = kind;
-            this.depth     = depth;
-            this.title     = title;
-            this.buffer    = new ShellOutputBuffer(maxLines);
-            this.ephemeral = ephemeral;
+        /** A segment rebuilt from a saved region, with its lines and status. */
+        private static Segment restored(int id, TranscriptEntry entry, int maxLines) {
+            Segment s = new Segment(id, Kind.named(entry.getKind()), Math.max(0, entry.getDepth()),
+                                    entry.getTitle() == null ? "" : entry.getTitle(), maxLines,
+                                    Keeping.SAVED);
+            s.status = Status.named(entry.getStatus());
+            for (String line : entry.getLines()) {
+                s.appendLine(line == null ? "" : line);
+            }
+            return s;
         }
 
         public int id() {
@@ -511,48 +518,70 @@ public final class ShellTranscript {
         public Status status() {
             return status;
         }
-    }
 
-    /** Immutable render-time view of a single segment. */
-    public static final class Snapshot {
-        private final int          id;
-        private final Kind         kind;
-        private final int          depth;
-        private final String       title;
-        private final Status       status;
-        private final List<String> lines;
-
-        Snapshot(int id, Kind kind, int depth, String title, Status status, List<String> lines) {
-            this.id     = id;
-            this.kind   = kind;
-            this.depth  = depth;
-            this.title  = title;
-            this.status = status;
-            this.lines  = lines;
-        }
-
-        public int id() {
-            return id;
-        }
-
-        public Kind kind() {
+        private Kind kind() {
             return kind;
         }
 
-        public int depth() {
-            return depth;
-        }
-
-        public String title() {
+        private String title() {
             return title;
         }
 
-        public Status status() {
-            return status;
+        private boolean isEphemeral() {
+            return keeping == Keeping.EPHEMERAL;
         }
 
-        public List<String> lines() {
+        private int lineCount() {
+            return buffer.size();
+        }
+
+        private void appendLine(String line) {
+            buffer.appendLine(line);
+        }
+
+        /**
+         * The newest of this segment's lines, up to a budget.
+         *
+         * <p>A region larger than what is left keeps its TAIL: the end of a command's output is the
+         * part that says how it went.</p>
+         */
+        private List<String> tail(int budget) {
+            List<String> lines = buffer.snapshot();
+            if (lines.size() > budget) {
+                return new ArrayList<>(lines.subList(lines.size() - budget, lines.size()));
+            }
             return lines;
         }
+
+        /** This segment as it is saved, holding the lines given. */
+        private TranscriptEntry entry(List<String> lines) {
+            TranscriptEntry.Region region =
+                    new TranscriptEntry.Region(kind.name(), depth, title, status.name());
+            return TranscriptEntry.of(region, lines);
+        }
+
+        /** This segment as the console draws it, with a partial line still arriving, if any. */
+        private Snapshot snapshot(String partial) {
+            List<String> lines = buffer.snapshot();
+            if (!partial.isEmpty()) {
+                lines = new ArrayList<>(lines);
+                lines.add(partial);
+            }
+            return new Snapshot(id, kind, depth, title, status, Collections.unmodifiableList(lines));
+        }
+    }
+
+    /**
+     * Immutable render-time view of a single segment.
+     *
+     * @param id     the segment's id, stable for the life of the transcript
+     * @param kind   what the segment holds
+     * @param depth  0 for a top-level segment, 1 for a section inside one
+     * @param title  the segment's heading
+     * @param status how the command it belongs to went
+     * @param lines  its lines, the partial one still arriving included
+     */
+    public record Snapshot(int id, Kind kind, int depth, String title, Status status,
+                           List<String> lines) {
     }
 }

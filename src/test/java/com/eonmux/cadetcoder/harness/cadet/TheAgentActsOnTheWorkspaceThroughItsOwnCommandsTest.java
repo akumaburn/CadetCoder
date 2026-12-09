@@ -1,12 +1,16 @@
 package com.eonmux.cadetcoder.harness.cadet;
 
-import com.eonmux.cadetcoder.CommandRegistry;
+import com.eonmux.cadetcoder.commands.ActionRules;
+import com.eonmux.cadetcoder.commands.CommandOutputBudget;
+import com.eonmux.cadetcoder.commands.CommandRegistry;
+import com.eonmux.cadetcoder.commands.ModelDispatch;
 import com.eonmux.cadetcoder.harness.Json;
+import com.eonmux.cadetcoder.harness.budget.BudgetLimits;
 import com.eonmux.cadetcoder.harness.env.Reversibility;
 import com.eonmux.cadetcoder.harness.env.StepOutcome;
-import com.eonmux.cadetcoder.commands.CommandOutputBudget;
-import com.eonmux.cadetcoder.commands.ModelDispatch;
+import com.eonmux.cadetcoder.harness.run.RunRequest;
 import com.eonmux.cadetcoder.security.SecurityValidator;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.ui.OutputRouter;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -93,7 +97,7 @@ class TheAgentActsOnTheWorkspaceThroughItsOwnCommandsTest {
 
     @Test
     void anActionThatNamesNoCommandIsAnsweredRatherThanEndingTheRun(@TempDir Path workspace) {
-        CommandEnvironment world = environment(new CommandRegistry(), workspace, null);
+        CommandEnvironment world = environment(TestServices.create().registry(), workspace, null);
 
         StepOutcome happened = world.act(new LinkedHashMap<String, Object>());
 
@@ -160,7 +164,7 @@ class TheAgentActsOnTheWorkspaceThroughItsOwnCommandsTest {
     void aResetIsARegroundingPointRatherThanAWorkspaceThrownAway(@TempDir Path workspace)
             throws IOException {
         Files.writeString(workspace.resolve("written-earlier.txt"), "still here");
-        CommandEnvironment world = environment(new CommandRegistry(), workspace, null);
+        CommandEnvironment world = environment(TestServices.create().registry(), workspace, null);
 
         assertThat(Json.equal(world.reset(), world.observe())).isTrue();
         assertThat(tree(world.observe())).contains("written-earlier.txt");
@@ -168,14 +172,14 @@ class TheAgentActsOnTheWorkspaceThroughItsOwnCommandsTest {
 
     @Test
     void theActionSpaceIsOpenEndedSoAModelHasToSupplyItsOwn(@TempDir Path workspace) {
-        CommandEnvironment world = environment(new CommandRegistry(), workspace, null);
+        CommandEnvironment world = environment(TestServices.create().registry(), workspace, null);
 
-        assertThat(world.actionSpace(world.observe())).isNull();
+        assertThat(world.actionSpace(world.observe())).isEmpty();
     }
 
     @Test
     void theGateAndTheWorldReadAnActionTheSameWay(@TempDir Path workspace) {
-        CommandEnvironment world = environment(new CommandRegistry(), workspace, null);
+        CommandEnvironment world = environment(TestServices.create().registry(), workspace, null);
 
         assertThat(world.reversibility(action("read pom.xml"))).isEqualTo(Reversibility.REVERSIBLE);
         assertThat(world.reversibility(action("read", List.of("pom.xml"))))
@@ -237,7 +241,7 @@ class TheAgentActsOnTheWorkspaceThroughItsOwnCommandsTest {
     @Test
     void whatIsDescribedIsTheTaskAndTheInterfaceRatherThanWhatEachCommandDoesToTheWorkspace(
             @TempDir Path workspace) {
-        CommandEnvironment world = environment(new CommandRegistry(), workspace, "verify");
+        CommandEnvironment world = environment(TestServices.create().registry(), workspace, "verify");
         String described = world.describe();
 
         assertThat(described).contains(TASK);
@@ -266,7 +270,7 @@ class TheAgentActsOnTheWorkspaceThroughItsOwnCommandsTest {
     @Test
     void theGoalCheckIsTheModelsDoingTooAndIsMarkedTheSameWay(@TempDir Path workspace) {
         AtomicBoolean asModel = new AtomicBoolean();
-        CommandRegistry commands = new CommandRegistry();
+        CommandRegistry commands = TestServices.create().registry();
         commands.register("probe", saying("done", 0));
         commands.register("verify", command(args -> {
             asModel.set(ModelDispatch.isModelDriven());
@@ -326,8 +330,11 @@ class TheAgentActsOnTheWorkspaceThroughItsOwnCommandsTest {
     private static String readOutside(Path workspace, Path file, boolean yes, OutputRouter router) {
         when(router.canPrompt()).thenReturn(true);
         when(router.getConfirmation(anyString())).thenReturn(yes);
-        CommandRegistry commands = registryWith("read", command(args -> {
-            System.out.println(new SecurityValidator().isFileAccessAllowed(args[0])
+        TestServices      services = TestServices.create();
+        SecurityValidator rules    = services.services().safeguards().rules();
+        CommandRegistry   commands = services.registry();
+        commands.register("read", command(args -> {
+            System.out.println(rules.isFileAccessAllowed(args[0])
                                ? "the rules let it open the file" : "the rules refused the file");
             return 0;
         }));
@@ -335,7 +342,7 @@ class TheAgentActsOnTheWorkspaceThroughItsOwnCommandsTest {
         System.setProperty("user.dir", workspace.toString());
         try (MockedStatic<OutputRouter> routers = mockStatic(OutputRouter.class)) {
             routers.when(OutputRouter::getInstance).thenReturn(router);
-            StepOutcome happened = environment(commands, workspace, null)
+            StepOutcome happened = environment(commands, workspace, null, services.actionRules())
                     .act(action("read", List.of(file.toString())));
             return (String) Json.at(happened.observation(), "output");
         } finally {
@@ -368,11 +375,18 @@ class TheAgentActsOnTheWorkspaceThroughItsOwnCommandsTest {
 
     private static CommandEnvironment environment(CommandRegistry commands, Path workspace,
                                                   String goalCheck) {
-        return new CommandEnvironment(commands, workspace, TASK, goalCheck);
+        return environment(commands, workspace, goalCheck, TestServices.create().actionRules());
+    }
+
+    private static CommandEnvironment environment(CommandRegistry commands, Path workspace,
+                                                  String goalCheck, ActionRules rules) {
+        return new CommandEnvironment(commands,
+                                      new RunRequest(TASK, goalCheck, workspace, BudgetLimits.unlimited()),
+                                      rules);
     }
 
     private static CommandRegistry registryWith(String name, CommandRegistry.Command command) {
-        CommandRegistry commands = new CommandRegistry();
+        CommandRegistry commands = TestServices.create().registry();
         commands.register(name, command);
         return commands;
     }

@@ -68,7 +68,7 @@ SUCCESS: [Your complete answer/explanation here]
 - Only use SUCCESS when you can fully satisfy the user's original request
 
 **EXAMPLES OF WHEN TO USE SUCCESS:**
-- User asks "Explain the AIManager class" → After reading and understanding the class → "SUCCESS: The AIManager class is a singleton that manages..."
+- User asks "Explain the CompletionService class" → After reading and understanding the class → "SUCCESS: The CompletionService class is a singleton that manages..."
 - User asks "How does authentication work?" → After examining relevant auth files → "SUCCESS: Authentication works through the following process..."
 - User asks "Find and fix the bug in method X" → After locating, analyzing, and fixing the bug → "SUCCESS: Found and fixed the bug in method X. The issue was..."
 - User asks "Analyze and summarize the codebase" → After exploring structure and key components → "SUCCESS: This is a Java-based AI coding assistant with the following architecture..."
@@ -120,7 +120,7 @@ ACTION_END
 ### Writing the ARGS line
 
 - `ARGS:` holds the command's arguments exactly as you would type them on a command line.
-- Quote any single argument that contains spaces: `ARGS: "class SessionManager" --include=*.java`
+- Quote any single argument that contains spaces: `ARGS: "class SessionStore" --include=*.java`
 - Options may be written as `--flag=value` or `--flag value`. Both are accepted.
 - Never put a pipe, redirect, `;`, `&&` or `$(...)` in ARGS - they are not shells.
 
@@ -252,27 +252,27 @@ For "What features does this have?" or "What can this do?":
 
 ### Example 1 - Class Investigation
 
-**User**: Tell me about the SessionManager class
+**User**: Tell me about the SessionStore class
 
 **AI Response #1**:
 
 ```
 ACTION_START
 COMMAND: grep
-ARGS: "class SessionManager" --include=*.java
-REASON: Find SessionManager class location
+ARGS: "class SessionStore" --include=*.java
+REASON: Find SessionStore class location
 ACTION_END
 ```
 
-[System executes grep, shows results: src/main/java/com/eonmux/cadetcoder/session/SessionManager.java]
+[System executes grep, shows results: src/main/java/com/eonmux/cadetcoder/session/SessionStore.java]
 
 **AI Response #2**:
 
 ```
 ACTION_START
 COMMAND: read
-ARGS: src/main/java/com/eonmux/cadetcoder/session/SessionManager.java
-REASON: Read the SessionManager class implementation to explain it
+ARGS: src/main/java/com/eonmux/cadetcoder/session/SessionStore.java
+REASON: Read the SessionStore class implementation to explain it
 ACTION_END
 ```
 
@@ -280,7 +280,7 @@ ACTION_END
 
 **AI Response #3**:
 ```
-SUCCESS: The SessionManager class is a singleton that manages session state. It provides methods for storing user preferences, managing conversation history, and tracking file operations. The class uses lazy initialization and includes methods like getCurrentSession(), saveSession(), and clearSession() to handle session lifecycle management.
+SUCCESS: The SessionStore class is a singleton that manages session state. It provides methods for storing user preferences, managing conversation history, and tracking file operations. The class uses lazy initialization and includes methods like getCurrentSession(), saveSession(), and clearSession() to handle session lifecycle management.
 ```
 
 **CRITICAL**: Never repeat the same command! If grep/glob found files, the next step is ALWAYS to read them. Use SUCCESS format only when you have enough information to fully answer the user's request.
@@ -396,15 +396,15 @@ REASON: Find session-related Java files since exact match failed
 ACTION_END
 ```
 
-[System shows: SessionManager.java, SessionState.java, etc.]
+[System shows: SessionStore.java, SessionState.java, etc.]
 
 **AI Response #3**:
 
 ```
 ACTION_START
 COMMAND: grep
-ARGS: "Recent" --include=SessionManager.java --line-number
-REASON: Search for "Recent" in SessionManager to find related methods
+ARGS: "Recent" --include=SessionStore.java --line-number
+REASON: Search for "Recent" in SessionStore to find related methods
 ACTION_END
 ```
 
@@ -415,8 +415,8 @@ ACTION_END
 ```
 ACTION_START
 COMMAND: read
-ARGS: /path/to/SessionManager.java
-REASON: Read the full SessionManager implementation to understand session methods
+ARGS: /path/to/SessionStore.java
+REASON: Read the full SessionStore implementation to understand session methods
 ACTION_END
 ```
 
@@ -424,7 +424,7 @@ ACTION_END
 
 **AI Response #5**:
 ```
-SUCCESS: Found the getMostRecentSession() method! It's defined in SessionManager.java at line 125. The method returns the most recently accessed SessionState object from the session cache. It works by sorting sessions by their lastAccessTime timestamp and returning the first entry. If no sessions exist, it returns null. The method is used primarily by the UI to restore the user's most recent work context when restarting the application.
+SUCCESS: Found the getMostRecentSession() method! It's defined in SessionStore.java at line 125. The method returns the most recently accessed SessionState object from the session cache. It works by sorting sessions by their lastAccessTime timestamp and returning the first entry. If no sessions exist, it returns null. The method is used primarily by the UI to restore the user's most recent work context when restarting the application.
 ```
 
 ### Example 6 - Codebase Analysis

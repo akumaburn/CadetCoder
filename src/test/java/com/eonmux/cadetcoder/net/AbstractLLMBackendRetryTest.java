@@ -1,6 +1,8 @@
 package com.eonmux.cadetcoder.net;
 
-import com.eonmux.cadetcoder.ai.PromptData;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.testing.Await;
+import com.eonmux.cadetcoder.testing.TestClock;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -11,9 +13,10 @@ import java.net.http.HttpClient;
 import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.util.concurrent.CompletableFuture;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -115,21 +118,23 @@ public class AbstractLLMBackendRetryTest {
         verify(mockHttpClient, times(4)).sendAsync(any(HttpRequest.class), any());
     }
 
-    @Test
+    @Test (timeout = 30_000)
     public void aWaitBeforeTheNextAttemptEndsWhenAStopIsAsked() throws Exception {
         // The wait can be half an hour long, so it has to end on F2 rather than at its end.
         System.setProperty(RetryPolicy.BASE_DELAY_MS_PROPERTY, "600000");
         System.setProperty(RetryPolicy.MAX_DELAY_MS_PROPERTY, "600000");
         HttpResponse<String> unavailable = response(503, "unavailable", null);
+        AtomicBoolean        attempted   = new AtomicBoolean();
         when(mockHttpClient.sendAsync(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
-                .thenReturn(CompletableFuture.completedFuture(unavailable));
+                .thenAnswer(call -> {
+                    attempted.set(true);
+                    return CompletableFuture.completedFuture(unavailable);
+                });
+        // The stop is asked for from another thread once the first attempt has gone out, which is
+        // when the wait before the second one begins.
         Thread stopper = new Thread(() -> {
-            try {
-                Thread.sleep(300);
-            } catch (InterruptedException ignored) {
-                return;
-            }
-            com.eonmux.cadetcoder.InterruptSignal.request();
+            Await.until("the first attempt to be sent", attempted::get);
+            com.eonmux.cadetcoder.util.InterruptSignal.request();
         });
         long started = System.nanoTime();
         stopper.start();
@@ -139,7 +144,7 @@ public class AbstractLLMBackendRetryTest {
                             assertThat(stopped.getKind()).isEqualTo(LLMException.Kind.STOPPED));
         } finally {
             stopper.join();
-            com.eonmux.cadetcoder.InterruptSignal.clear();
+            com.eonmux.cadetcoder.util.InterruptSignal.clear();
         }
         assertThat(java.time.Duration.ofNanos(System.nanoTime() - started))
                 .isLessThan(java.time.Duration.ofSeconds(5));
@@ -152,7 +157,7 @@ public class AbstractLLMBackendRetryTest {
         HttpResponse<String> unavailable = response(503, "unavailable", null);
         when(mockHttpClient.sendAsync(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
                 .thenAnswer(call -> {
-                    com.eonmux.cadetcoder.InterruptSignal.request();
+                    com.eonmux.cadetcoder.util.InterruptSignal.request();
                     return CompletableFuture.completedFuture(unavailable);
                 });
         try {
@@ -160,7 +165,7 @@ public class AbstractLLMBackendRetryTest {
                     .isInstanceOfSatisfying(LLMException.class, stopped ->
                             assertThat(stopped.getKind()).isEqualTo(LLMException.Kind.STOPPED));
         } finally {
-            com.eonmux.cadetcoder.InterruptSignal.clear();
+            com.eonmux.cadetcoder.util.InterruptSignal.clear();
         }
         verify(mockHttpClient, times(1)).sendAsync(any(HttpRequest.class), any());
     }
@@ -208,13 +213,13 @@ public class AbstractLLMBackendRetryTest {
     @Test
     public void anAccountWithNoAllowanceLeftIsAskedOnce() throws Exception {
         // Z.ai sends an empty balance as a 429; retrying it only delays the real reason.
-        backend.setProviderId("zai");
+        TestBackend zai = new TestBackend("test-model", ENDPOINT, "zai", mockHttpClient);
         HttpResponse<String> noBalance = response(429,
                 "{\"error\":{\"code\":\"1113\",\"message\":\"Insufficient balance\"}}", null);
         when(mockHttpClient.sendAsync(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
                 .thenReturn(CompletableFuture.completedFuture(noBalance));
 
-        HttpResponse<String> result = backend.send(request);
+        HttpResponse<String> result = zai.send(request);
 
         assertThat(result.statusCode()).isEqualTo(429);
         verify(mockHttpClient, times(1)).sendAsync(any(HttpRequest.class), any());
@@ -222,7 +227,7 @@ public class AbstractLLMBackendRetryTest {
 
     @Test
     public void thatPlatformsRealRateLimitIsStillRetried() throws Exception {
-        backend.setProviderId("zai");
+        TestBackend zai = new TestBackend("test-model", ENDPOINT, "zai", mockHttpClient);
         HttpResponse<String> rateLimited = response(429,
                 "{\"error\":{\"code\":\"1302\",\"message\":\"Rate limit reached\"}}", null);
         HttpResponse<String> ok = response(200, "{}", null);
@@ -230,7 +235,7 @@ public class AbstractLLMBackendRetryTest {
                 .thenReturn(CompletableFuture.completedFuture(rateLimited))
                 .thenReturn(CompletableFuture.completedFuture(ok));
 
-        assertThat(backend.send(request).statusCode()).isEqualTo(200);
+        assertThat(zai.send(request).statusCode()).isEqualTo(200);
         verify(mockHttpClient, times(2)).sendAsync(any(HttpRequest.class), any());
     }
 
@@ -300,8 +305,11 @@ public class AbstractLLMBackendRetryTest {
     private static final class TestBackend extends AbstractLLMBackend {
 
         TestBackend(String modelName, String apiEndpoint, HttpClient client) {
-            super(modelName, apiEndpoint);
-            this.httpClient = client;
+            this(modelName, apiEndpoint, null, client);
+        }
+
+        TestBackend(String modelName, String apiEndpoint, String providerId, HttpClient client) {
+            super(modelName, apiEndpoint, providerId, new BackendLink(client, TestClock.standing()));
         }
 
         HttpResponse<String> send(HttpRequest request) {
@@ -311,6 +319,11 @@ public class AbstractLLMBackendRetryTest {
         @Override
         public String complete(PromptData promptData, Map<String, Object> parameters) {
             throw new UnsupportedOperationException("not used");
+        }
+
+        @Override
+        public boolean isAvailable() {
+            return true;
         }
     }
 }

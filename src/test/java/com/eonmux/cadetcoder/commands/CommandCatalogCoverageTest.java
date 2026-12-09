@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
+import com.eonmux.cadetcoder.agents.WorkerPool;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Test;
 
 import java.util.Map;
@@ -14,8 +15,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * Keeps the model-facing catalog and the command registry from drifting apart.
  *
- * <p>{@link CommandCatalog} is a hand-written constant and the registry is discovered by reflection,
- * so nothing but this test connects them. Both directions of drift are silent and both cost the
+ * <p>{@link CommandCatalog} is a hand-written constant and the registry is built by
+ * {@code CommandFactory}, so nothing but this test connects them. Both directions of drift are silent and both cost the
  * model turns: a command the catalog omits is a capability that effectively does not exist (this is
  * how {@code search} went unusable while {@code index} was advertised as building an index "for
  * faster search"), and a command the catalog invents is a tool call that can only ever fail.</p>
@@ -73,7 +74,7 @@ public class CommandCatalogCoverageTest {
 
     private static Set<String> advertised() {
         Set<String> names = new TreeSet<>();
-        for (String line : CommandCatalog.coreCommands().split("\n")) {
+        for (String line : CommandCatalog.coreCommands(WorkerPool.DEFAULT_CONCURRENCY).split("\n")) {
             Matcher matcher = ENTRY.matcher(line.trim());
             if (matcher.find()) {
                 names.add(matcher.group(1));
@@ -83,7 +84,7 @@ public class CommandCatalogCoverageTest {
     }
 
     private static Set<String> registered() {
-        return new TreeSet<>(new CommandRegistry().getCommands().keySet());
+        return new TreeSet<>(TestServices.create().registry().getCommands().keySet());
     }
 
     @Test
@@ -125,7 +126,7 @@ public class CommandCatalogCoverageTest {
     @Test
     public void theModelIsToldItCanSearchByMeaning() {
         assertThat(advertised()).contains("search");
-        assertThat(CommandCatalog.coreCommands()).contains("grep");
+        assertThat(CommandCatalog.coreCommands(WorkerPool.DEFAULT_CONCURRENCY)).contains("grep");
     }
 
     /**

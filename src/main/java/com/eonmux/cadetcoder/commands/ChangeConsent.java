@@ -8,12 +8,12 @@ import java.util.regex.Pattern;
  *
  * <h2>The failure this exists for</h2>
  *
- * <p>Three commands rewrite a file after asking, and each read the answer by testing whether it
- * contained "yes", then "apply", then "no", in that order. Every one of those is a substring test
- * against free text somebody typed, and the word "apply" is in the question -- so it is in half the
- * answers to it. "no, don't apply that" contains "apply", matched the approving branch first, and
- * the file was rewritten; the branch that would have cancelled was never reached. "yes" likewise
- * matched inside "yesterday", and "no" inside "note", "nothing" and "now".</p>
+ * <p>Three commands rewrite a file after asking. Reading the answer by testing whether it contains
+ * "yes", then "apply", then "no", in that order, is a substring test against free text somebody
+ * typed, and the word "apply" is in the question -- so it is in half the answers to it. "no, don't
+ * apply that" contains "apply", matches the approving branch first, and the file is rewritten; the
+ * branch that would cancel is never reached. "yes" likewise matches inside "yesterday", and "no"
+ * inside "note", "nothing" and "now".</p>
  *
  * <h2>Why refusal is read first</h2>
  *

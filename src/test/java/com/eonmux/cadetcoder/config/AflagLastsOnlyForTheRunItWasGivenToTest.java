@@ -1,8 +1,10 @@
 package com.eonmux.cadetcoder.config;
 
+import com.eonmux.cadetcoder.testing.TestSurroundings;
 import com.eonmux.cadetcoder.Main;
+import com.eonmux.cadetcoder.ui.ConsoleNotices;
+import com.eonmux.cadetcoder.ui.OutputCapture;
 
-import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -10,6 +12,8 @@ import org.junit.rules.TemporaryFolder;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -36,41 +40,25 @@ public class AflagLastsOnlyForTheRunItWasGivenToTest {
     @Rule
     public TemporaryFolder tempFolder = new TemporaryFolder();
 
-    private String originalBaseDir;
-    private Path   file;
-
-    private static void resetSingleton() throws Exception {
-        java.lang.reflect.Field instance = ConfigManager.class.getDeclaredField("instance");
-        instance.setAccessible(true);
-        instance.set(null, null);
-        java.lang.reflect.Field chosen = ConfigManager.class.getDeclaredField("chosen");
-        chosen.setAccessible(true);
-        chosen.set(null, null);
-    }
+    private Path        home;
+    private Path        file;
+    private ConfigStore store;
 
     @Before
     public void setUp() throws Exception {
-        originalBaseDir = Configuration.defaultBaseDir;
-        Path home = tempFolder.getRoot().toPath().resolve("home");
-        Configuration.defaultBaseDir = home.toString();
-        resetSingleton();
+        home = tempFolder.getRoot().toPath().resolve("home");
         file = home.resolve("config.json");
         Files.createDirectories(home);
         Files.writeString(file, "{\"baseDir\":\"" + home + "\",\"ai\":{\"model\":\"from-the-file\"}}");
+        store = ConfigStore.open(new CadetHome(home), new ConsoleNotices());
     }
 
-    @After
-    public void tearDown() throws Exception {
-        Configuration.defaultBaseDir = originalBaseDir;
-        resetSingleton();
-    }
-
-    private static Configuration live() {
-        return ConfigManager.getInstance().getConfig();
+    private Configuration live() {
+        return store.getConfig();
     }
 
     private String saved() throws Exception {
-        assertThat(ConfigManager.getInstance().saveConfig()).isTrue();
+        assertThat(store.saveConfig()).isTrue();
         return Files.readString(file);
     }
 
@@ -78,15 +66,15 @@ public class AflagLastsOnlyForTheRunItWasGivenToTest {
     public void aflaggedBaseDirectoryIsUsedButNotSaved() throws Exception {
         String scratch = tempFolder.getRoot().toPath().resolve("scratch").toString();
 
-        ConfigManager.getInstance().applyForThisRunOnly(() -> live().setBaseDir(scratch));
+        store.applyForThisRunOnly(() -> live().setBaseDir(scratch));
 
         assertThat(live().getBaseDir()).as("the run uses the flag").isEqualTo(scratch);
-        assertThat(saved()).doesNotContain(scratch).contains(Configuration.defaultBaseDir);
+        assertThat(saved()).doesNotContain(scratch).contains(home.toString());
     }
 
     @Test
     public void asettingTheRunChangesAfterTheFlagIsSaved() throws Exception {
-        ConfigManager.getInstance().applyForThisRunOnly(() -> live().getAi().setModel("from-a-flag"));
+        store.applyForThisRunOnly(() -> live().getAi().setModel("from-a-flag"));
 
         live().getAi().setModel("chosen-with-models-use");
 
@@ -95,8 +83,8 @@ public class AflagLastsOnlyForTheRunItWasGivenToTest {
 
     @Test
     public void akeyAflagAddedIsNotWrittenToTheFile() throws Exception {
-        ConfigManager.getInstance().applyForThisRunOnly(
-                () -> live().getAi().getProviderApiKeys().put("somewhere", "sk-from-the-command-line"));
+        store.applyForThisRunOnly(
+                () -> live().getAi().saveProviderApiKey("somewhere", "sk-from-the-command-line"));
 
         assertThat(saved()).doesNotContain("sk-from-the-command-line");
         assertThat(live().getAi().getProviderApiKeys()).containsKey("somewhere");
@@ -104,13 +92,13 @@ public class AflagLastsOnlyForTheRunItWasGivenToTest {
 
     @Test
     public void asettingNoFlagTouchedIsSavedAsBefore() throws Exception {
-        ConfigManager.getInstance().applyForThisRunOnly(() -> live().getAi().setModel("from-a-flag"));
+        store.applyForThisRunOnly(() -> live().getAi().setModel("from-a-flag"));
 
         live().getUi().setColorEnabled(false);
 
         String saved = saved();
         assertThat(saved).contains("from-the-file");
-        assertThat(ConfigFile.read(file).config().getUi().isColorEnabled()).isFalse();
+        assertThat(ConfigFile.read(file, new CadetHome(home)).config().getUi().isColorEnabled()).isFalse();
     }
 
     /**
@@ -119,10 +107,10 @@ public class AflagLastsOnlyForTheRunItWasGivenToTest {
      */
     @Test
     public void asettingChosenAgainWithTheFlagsOwnValueIsSaved() throws Exception {
-        ConfigManager.getInstance().applyForThisRunOnly(() -> live().getAi().setModel("same-model"));
+        store.applyForThisRunOnly(() -> live().getAi().setModel("same-model"));
 
         live().getAi().setModel("same-model");
-        assertThat(ConfigManager.getInstance().saveChoice("AI.Model")).isTrue();
+        assertThat(store.saveChoice("AI.Model")).isTrue();
 
         assertThat(Files.readString(file)).contains("same-model");
         assertThat(saved()).as("a later save keeps the choice").contains("same-model");
@@ -131,12 +119,12 @@ public class AflagLastsOnlyForTheRunItWasGivenToTest {
     @Test
     public void choosingOneSettingLeavesTheOtherFlagsOutOfTheFile() throws Exception {
         String scratch = tempFolder.getRoot().toPath().resolve("scratch").toString();
-        ConfigManager.getInstance().applyForThisRunOnly(() -> {
+        store.applyForThisRunOnly(() -> {
             live().setBaseDir(scratch);
             live().getAi().setModel("from-a-flag");
         });
 
-        assertThat(ConfigManager.getInstance().saveChoice("ai.model")).isTrue();
+        assertThat(store.saveChoice("ai.model")).isTrue();
 
         assertThat(Files.readString(file)).contains("from-a-flag").doesNotContain(scratch);
     }
@@ -145,9 +133,22 @@ public class AflagLastsOnlyForTheRunItWasGivenToTest {
     public void thebaseDirFlagOnTheCommandLineDoesNotReachTheFile() throws Exception {
         String scratch = tempFolder.getRoot().toPath().resolve("scratch").toString();
 
-        Main.execute(new String[] {"--base-dir", scratch});
+        String[] flagged = {"--config", file.toString(), "--base-dir", scratch};
 
-        assertThat(live().getBaseDir()).isEqualTo(scratch);
-        assertThat(saved()).doesNotContain(scratch);
+        List<String> shown = OutputCapture.collect(
+                () -> Main.execute(withCommand(flagged, "config", "baseDir"), TestSurroundings.offline()));
+        Main.execute(withCommand(flagged, "ubermode", "on"), TestSurroundings.offline());
+
+        assertThat(String.join("\n", shown)).as("the run uses the flag").contains(scratch);
+        assertThat(Files.readString(file))
+                .as("the run saved the setting it changed, and not the flag")
+                .contains("\"uberMode\" : true")
+                .doesNotContain(scratch);
+    }
+
+    private static String[] withCommand(String[] flags, String... command) {
+        String[] all = Arrays.copyOf(flags, flags.length + command.length);
+        System.arraycopy(command, 0, all, flags.length, command.length);
+        return all;
     }
 }

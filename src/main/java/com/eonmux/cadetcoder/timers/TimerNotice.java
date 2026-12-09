@@ -37,45 +37,18 @@ public final class TimerNotice {
     }
 
     /**
-     * Every firing the calling scope is owed right now, rendered.
-     *
-     * <p>Withdraws the firings, so the same one is never reported twice; see
-     * {@link TimerRegistry#takeDue}. Withdrawing is not spending: whoever builds a prompt with this
-     * in it must say afterwards whether the prompt was sent, with {@link #delivered()} or
-     * {@link #undelivered()}. A prompt that is never sent takes the reminder with it otherwise.</p>
-     *
-     * @return the notice to append to the next prompt, or an empty string when nothing is due
-     */
-    public static String dueNow() {
-        return render(TimerRegistry.takeDue(Instant.now()));
-    }
-
-    /** The prompt built with the last {@link #dueNow()} reached the model. */
-    public static void delivered() {
-        TimerRegistry.delivered();
-    }
-
-    /**
-     * The prompt built with the last {@link #dueNow()} was never sent.
-     *
-     * @return how many firings were put back
-     */
-    public static int undelivered() {
-        return TimerRegistry.returnUndelivered();
-    }
-
-    /**
      * @param firings what came due, in the order they should be read
+     * @param zone    the zone the firing times are written in
      * @return the notice, or an empty string when there were none
      */
-    public static String render(List<TimerFiring> firings) {
+    public static String render(List<TimerFiring> firings, ZoneId zone) {
         if (firings == null || firings.isEmpty()) {
             return "";
         }
         StringBuilder notice = new StringBuilder();
         for (TimerFiring firing : firings) {
             notice.append(System.lineSeparator()).append(System.lineSeparator())
-                  .append(one(firing));
+                  .append(one(firing, zone));
         }
         notice.append(System.lineSeparator())
               .append("Deal with each of these as part of your next step -- they do not replace the"
@@ -85,8 +58,8 @@ public final class TimerNotice {
     }
 
     /** One firing: what fired, when, how often, and what it asked for. */
-    private static String one(TimerFiring firing) {
-        return LABEL + " " + firing.timerId() + " fired at " + at(firing.firedAt())
+    private static String one(TimerFiring firing, ZoneId zone) {
+        return LABEL + " " + firing.timerId() + " fired at " + at(firing.firedAt(), zone)
                + " -- firing number " + firing.nonce() + ", " + firing.remaining()
                + " left, every " + TimerInterval.render(firing.interval()) + "."
                + System.lineSeparator()
@@ -95,10 +68,10 @@ public final class TimerNotice {
 
     /**
      * @param moment when the firing came due
-     * @return the moment in this machine's own time zone, to the second
+     * @param zone   the zone it is written in
+     * @return the moment in that zone, to the second
      */
-    static String at(Instant moment) {
-        return WHEN.format(ZonedDateTime.ofInstant(moment.truncatedTo(ChronoUnit.SECONDS),
-                                                   ZoneId.systemDefault()));
+    static String at(Instant moment, ZoneId zone) {
+        return WHEN.format(ZonedDateTime.ofInstant(moment.truncatedTo(ChronoUnit.SECONDS), zone));
     }
 }

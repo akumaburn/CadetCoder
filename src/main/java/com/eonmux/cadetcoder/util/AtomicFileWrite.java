@@ -1,6 +1,7 @@
 package com.eonmux.cadetcoder.util;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -30,13 +31,36 @@ import java.util.Set;
  *
  * <p>A file is what it is allowed to do as well as what it says. {@link Files#createTempFile}
  * creates the staging file readable and writable by its owner and nobody else, which is right for a
- * temporary file, and the move then carries that onto the target. Editing a build script therefore
- * left it at {@code 0600}: the content was correct, the script no longer ran, and nothing said so.
- * The permissions the target already has are the ones it should still have afterwards.</p>
+ * temporary file, and the move would carry that onto the target: an edited build script would be
+ * left at {@code 0600}, its content correct and the script no longer runnable, with nothing saying
+ * so. The permissions the target already has are the ones it should still have afterwards.</p>
+ *
+ * <h2>Why it is staged a chunk at a time</h2>
+ *
+ * <p>A {@code write} can carry far more content than an edit, and the user may take a large one
+ * back. Staged in chunks, the write can be stopped between any two of them, and a stopped write
+ * leaves the target as it was.</p>
+ *
+ * <p>Stateless, and safe to use from any thread. Two writers of one target leave whichever moved
+ * last; neither leaves it half-written.</p>
  */
 public final class AtomicFileWrite {
 
+    /** How much is staged between two chances to stop. */
+    private static final int CHUNK_BYTES = 1024 * 1024;
+
     private AtomicFileWrite() {
+    }
+
+    /** Asked before each chunk is staged whether the write should stop there. */
+    @FunctionalInterface
+    public interface StopCheck {
+
+        /**
+         * @param stagedBytes how many bytes are staged so far
+         * @return whether to stop, leaving the target as it was
+         */
+        boolean stopsAt(int stagedBytes);
     }
 
     /**
@@ -58,18 +82,52 @@ public final class AtomicFileWrite {
      * @throws IOException if staging or the move fails, in which case {@code target} is untouched
      */
     public static void write(Path target, byte[] bytes) throws IOException {
+        write(target, bytes, stagedBytes -> false);
+    }
+
+    /**
+     * Replaces {@code target}'s contents with {@code bytes}, staged a chunk at a time, unless the
+     * write is stopped between two chunks.
+     *
+     * @param target the file to write; its parent directory must exist
+     * @param bytes  what it should contain afterwards
+     * @param stop   asked before each chunk whether to stop
+     * @return {@code true} when the content was written; {@code false} when it was stopped, in
+     *         which case {@code target} is untouched
+     * @throws IOException if staging or the move fails, in which case {@code target} is untouched
+     */
+    public static boolean write(Path target, byte[] bytes, StopCheck stop) throws IOException {
         Path parent  = target.getParent();
         Path staging = parent == null
                        ? Files.createTempFile("." + target.getFileName() + ".", ".tmp")
                        : Files.createTempFile(parent, "." + target.getFileName() + ".", ".tmp");
+        boolean moved = false;
         try {
-            Files.write(staging, bytes);
+            if (!staged(staging, bytes, stop)) {
+                return false;
+            }
             carryPermissionsOver(target, staging);
             moveIntoPlace(staging, target);
-        } catch (IOException e) {
-            deleteQuietly(staging);
-            throw e;
+            moved = true;
+            return true;
+        } finally {
+            if (!moved) {
+                deleteQuietly(staging);
+            }
         }
+    }
+
+    /** @return whether every chunk was staged; {@code false} when the write was stopped */
+    private static boolean staged(Path staging, byte[] bytes, StopCheck stop) throws IOException {
+        try (OutputStream out = Files.newOutputStream(staging)) {
+            for (int offset = 0; offset < bytes.length; offset += CHUNK_BYTES) {
+                if (stop.stopsAt(offset)) {
+                    return false;
+                }
+                out.write(bytes, offset, Math.min(CHUNK_BYTES, bytes.length - offset));
+            }
+        }
+        return true;
     }
 
     /**
@@ -107,10 +165,10 @@ public final class AtomicFileWrite {
     /**
      * Removes a staging file that is no longer wanted.
      *
-     * <p>Failing to delete it is not worth failing the write for, and the write has already failed
-     * for a reason the caller is about to be told about. It is not swallowed silently: the reason
-     * the first failure gives is the one worth reporting, and a second one on top of it would
-     * replace the explanation with the cleanup's.</p>
+     * <p>Failing to delete it is not worth failing the write for: the write has already failed or
+     * been stopped, for a reason the caller is about to be told about, and a second failure on top
+     * of it would replace the explanation with the cleanup's. The file is left to be deleted when
+     * the process exits.</p>
      */
     private static void deleteQuietly(Path staging) {
         try {

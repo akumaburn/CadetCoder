@@ -2,19 +2,20 @@ package com.eonmux.cadetcoder.session;
 
 import com.eonmux.cadetcoder.ai.PromptBudget;
 import com.eonmux.cadetcoder.ai.PromptSize;
+import com.eonmux.cadetcoder.config.AiConfig;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * Turns a restored session's conversation history into the opening of a new run's transcript.
  *
  * <h2>Why resuming needs this at all</h2>
  *
- * <p>{@code --continue} and {@code --resume} restore a {@link SessionState}, and until now that was
- * the end of it: the history was written on every turn, persisted, read back — and then never used.
- * The session's identity and todo list survived; the conversation itself did not, so a resumed run
- * began with a model that had been told nothing about what it was resuming.</p>
+ * <p>{@code --continue} and {@code --resume} restore a {@link SessionState}. Restoring the session's
+ * identity and todo list is not enough on its own: without the conversation itself, a resumed run
+ * would begin with a model that had been told nothing about what it was resuming.</p>
  *
  * <h2>Why only the tail, and why marked</h2>
  *
@@ -45,35 +46,23 @@ public final class ResumedContext {
     /**
      * The restored conversation for this process, or empty when nothing was resumed.
      *
-     * <p>Shared so every call that opens a resumed session gets the same context. It was previously
-     * built only inside the iterative loop, which meant the FIRST request of a resumed run — the one
-     * that decides what to do with the user's follow-up — was made with no idea what was being
-     * followed up. Verified against a recording provider: that request carried none of the restored
-     * conversation while the turns after it carried all of it.</p>
+     * <p>Shared so every call that opens a resumed session gets the same context, including the
+     * FIRST request of a resumed run — the one that decides what to do with the user's follow-up,
+     * and which would otherwise be made with no idea what was being followed up.</p>
      *
+     * @param session the run's session
+     * @param ai      the AI settings, whose model sets the budget and how text is measured
+     * @param budget  how many tokens a prompt may take
      * @return entries to lead a prompt with, empty for a fresh session
      */
-    public static List<String> forCurrentSession() {
-        try {
-            SessionManager sessions = SessionManager.getInstance();
-            if (!sessions.isResumed()) {
-                return List.of();
-            }
-            return seed(sessions.getConversationHistory(), budgetTokens());
-        } catch (RuntimeException e) {
-            // Restoring context is a convenience; failing to must never stop the run the user asked
-            // for. A cold start is a worse conversation, not a broken one.
+    public static List<String> forSession(Supplier<SessionStore> session,
+                                          AiConfig ai, PromptBudget budget) {
+        SessionStore sessions = session.get();
+        if (!sessions.isResumed()) {
             return List.of();
         }
-    }
-
-    /** @return the prompt budget the restored share is measured against */
-    private static int budgetTokens() {
-        try {
-            return PromptBudget.tokens();
-        } catch (RuntimeException e) {
-            return com.eonmux.cadetcoder.ai.ContextWindow.tokens();
-        }
+        return seed(sessions.getConversationHistory(), budget.tokens(ai),
+                    PromptSize.configuredModel(ai), budget.size());
     }
 
     /**
@@ -81,9 +70,13 @@ public final class ResumedContext {
      *
      * @param history      the restored conversation, oldest first; may be null or empty
      * @param budgetTokens the prompt budget the run has to fit inside
+     * @param model        the model the entries are measured for, as
+     *                     {@link PromptSize#configuredModel} names it; {@code null} for none
+     * @param size         how many of that model's tokens a text takes
      * @return entries to seed the transcript with, empty when there is nothing worth restoring
      */
-    public static List<String> seed(List<String> history, int budgetTokens) {
+    public static List<String> seed(List<String> history, int budgetTokens, String model,
+                                    PromptSize size) {
         if (history == null || history.isEmpty()) {
             return List.of();
         }
@@ -91,8 +84,25 @@ public final class ResumedContext {
         if (allowance < MINIMUM_TOKENS) {
             return List.of();
         }
+        List<String> kept = newestWithin(history, allowance, model, size);
+        if (kept.isEmpty()) {
+            return List.of();
+        }
+        List<String> seeded = new ArrayList<>(kept.size() + 2);
+        seeded.add(opening(history.size() - kept.size(), kept.size()));
+        seeded.addAll(kept);
+        seeded.add("System: [End of the resumed conversation. What follows is new.]");
+        return seeded;
+    }
 
-        // Walk backwards: the newest turns are the ones a resumed session continues from.
+    /**
+     * The newest non-blank entries whose estimated size together fits {@code allowance}, walking
+     * backwards because the newest turns are the ones a resumed session continues from.
+     *
+     * @return the entries, oldest first
+     */
+    private static List<String> newestWithin(List<String> history, int allowance, String model,
+                                             PromptSize size) {
         List<String> kept  = new ArrayList<>();
         int          spent = 0;
         for (int i = history.size() - 1; i >= 0; i--) {
@@ -100,26 +110,23 @@ public final class ResumedContext {
             if (entry == null || entry.isBlank()) {
                 continue;
             }
-            int cost = PromptSize.tokens(entry);
+            int cost = size.tokens(model, entry);
             if (spent + cost > allowance) {
                 break;
             }
             kept.add(0, entry);
             spent += cost;
         }
-        if (kept.isEmpty()) {
-            return List.of();
-        }
+        return kept;
+    }
 
-        List<String> seeded = new ArrayList<>(kept.size() + 2);
-        int dropped = history.size() - kept.size();
-        seeded.add("System: [Resumed session. "
-                   + (dropped > 0 ? dropped + " earlier turn" + (dropped == 1 ? "" : "s")
-                                    + " are not shown; the " + kept.size() + " most recent follow."
-                                  : "The conversation so far follows.")
-                   + " This happened BEFORE the current request, which comes after it.]");
-        seeded.addAll(kept);
-        seeded.add("System: [End of the resumed conversation. What follows is new.]");
-        return seeded;
+    /** The line that marks what follows as an earlier session, and says how much of it is shown. */
+    private static String opening(int dropped, int shown) {
+        String extent = dropped > 0
+                ? dropped + " earlier turn" + (dropped == 1 ? "" : "s")
+                  + " are not shown; the " + shown + " most recent follow."
+                : "The conversation so far follows.";
+        return "System: [Resumed session. " + extent
+               + " This happened BEFORE the current request, which comes after it.]";
     }
 }

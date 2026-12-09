@@ -2,56 +2,97 @@ package com.eonmux.cadetcoder.prompts;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * A fluent builder for constructing prompts with variable substitution.
+ *
+ * <p>Not thread-safe: a builder is filled in and built by one caller.</p>
  */
-public class TemplatePromptBuilder {
+public final class TemplatePromptBuilder {
     private final String               promptName;
     private final Map<String, String>  variables = new HashMap<>();
     private final PromptTemplateEngine templateEngine;
 
-    public TemplatePromptBuilder(String promptName) {
+    /**
+     * @param templateEngine the engine the template is read from
+     * @param promptName     the prompt to build, as the template engine names it
+     */
+    public TemplatePromptBuilder(PromptTemplateEngine templateEngine, String promptName) {
         this.promptName     = promptName;
-        this.templateEngine = PromptTemplateEngine.getInstance();
+        this.templateEngine = Objects.requireNonNull(templateEngine, "templateEngine");
     }
 
-    public static TemplatePromptBuilder chat() {
-        return new TemplatePromptBuilder("chat");
+    /**
+     * @param engine the engine the template is read from
+     * @return a builder for the {@code chat} prompt
+     */
+    public static TemplatePromptBuilder chat(PromptTemplateEngine engine) {
+        return new TemplatePromptBuilder(engine, "chat");
     }
 
-    public static TemplatePromptBuilder edit() {
-        return new TemplatePromptBuilder("edit");
+    /**
+     * @param engine the engine the template is read from
+     * @return a builder for the {@code edit} prompt
+     */
+    public static TemplatePromptBuilder edit(PromptTemplateEngine engine) {
+        return new TemplatePromptBuilder(engine, "edit");
     }
 
-    public static TemplatePromptBuilder analyze() {
-        return new TemplatePromptBuilder("analyze");
+    /**
+     * @param engine the engine the template is read from
+     * @return a builder for the {@code analyze} prompt
+     */
+    public static TemplatePromptBuilder analyze(PromptTemplateEngine engine) {
+        return new TemplatePromptBuilder(engine, "analyze");
     }
 
-    public static TemplatePromptBuilder explain() {
-        return new TemplatePromptBuilder("explain");
+    /**
+     * @param engine the engine the template is read from
+     * @return a builder for the {@code explain} prompt
+     */
+    public static TemplatePromptBuilder explain(PromptTemplateEngine engine) {
+        return new TemplatePromptBuilder(engine, "explain");
     }
 
-    // Static factory methods for common prompts
-
-    public static TemplatePromptBuilder suggest() {
-        return new TemplatePromptBuilder("suggest");
+    /**
+     * @param engine the engine the template is read from
+     * @return a builder for the {@code suggest} prompt
+     */
+    public static TemplatePromptBuilder suggest(PromptTemplateEngine engine) {
+        return new TemplatePromptBuilder(engine, "suggest");
     }
 
-    public static TemplatePromptBuilder refactor() {
-        return new TemplatePromptBuilder("refactor");
+    /**
+     * @param engine the engine the template is read from
+     * @return a builder for the {@code refactor} prompt
+     */
+    public static TemplatePromptBuilder refactor(PromptTemplateEngine engine) {
+        return new TemplatePromptBuilder(engine, "refactor");
     }
 
-    public static TemplatePromptBuilder agent() {
-        return new TemplatePromptBuilder("agent");
+    /**
+     * @param engine the engine the template is read from
+     * @return a builder for the {@code agent} prompt
+     */
+    public static TemplatePromptBuilder agent(PromptTemplateEngine engine) {
+        return new TemplatePromptBuilder(engine, "agent");
     }
 
-    public static TemplatePromptBuilder webFetch() {
-        return new TemplatePromptBuilder("webfetch");
+    /**
+     * @param engine the engine the template is read from
+     * @return a builder for the {@code webfetch} prompt
+     */
+    public static TemplatePromptBuilder webFetch(PromptTemplateEngine engine) {
+        return new TemplatePromptBuilder(engine, "webfetch");
     }
 
-    public static TemplatePromptBuilder webSearch() {
-        return new TemplatePromptBuilder("websearch");
+    /**
+     * @param engine the engine the template is read from
+     * @return a builder for the {@code websearch} prompt
+     */
+    public static TemplatePromptBuilder webSearch(PromptTemplateEngine engine) {
+        return new TemplatePromptBuilder(engine, "websearch");
     }
 
     /**

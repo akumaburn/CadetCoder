@@ -1,6 +1,5 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
-import com.eonmux.cadetcoder.commands.ChatCommand;
 import org.junit.Test;
 
 import java.lang.reflect.Field;
@@ -32,9 +31,9 @@ public class ActionBlockParserGrepTest {
                 .parse(block, new ParsingContext.Builder("find the entry point").build());
 
         assertThat(response.getActions()).isNotEmpty();
-        ChatCommand.AIAction legacy = response.getActions().get(0).toLegacyAction();
+        AIAction legacy = response.getActions().get(0).toLegacyAction();
 
-        Field f = ChatCommand.AIAction.class.getDeclaredField("arguments");
+        Field f = AIAction.class.getDeclaredField("arguments");
         f.setAccessible(true);
         return Arrays.asList((String[]) f.get(legacy));
     }

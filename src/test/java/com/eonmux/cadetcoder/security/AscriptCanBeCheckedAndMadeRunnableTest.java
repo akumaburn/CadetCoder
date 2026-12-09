@@ -1,21 +1,17 @@
 package com.eonmux.cadetcoder.security;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.SecurityConfig;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import org.mockito.MockedStatic;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * A script that was just written can be checked, made runnable and shown to the safety check.
@@ -39,19 +35,13 @@ public class AscriptCanBeCheckedAndMadeRunnableTest {
     @Rule
     public TemporaryFolder tempFolder = new TemporaryFolder();
 
-    private ConfigManager mockConfigManager;
-    private String        originalWorkingDir;
-    private Path          root;
+    private SecurityConfig security;
+    private String                       originalWorkingDir;
+    private Path                         root;
 
     @Before
     public void setUp() throws Exception {
-        mockConfigManager = mock(ConfigManager.class);
-        Configuration                config   = mock(Configuration.class);
-        Configuration.SecurityConfig security = mock(Configuration.SecurityConfig.class);
-        when(mockConfigManager.getConfig()).thenReturn(config);
-        when(config.getSecurity()).thenReturn(security);
-        when(security.isAllowOutsideProject()).thenReturn(false);
-        when(security.isSandboxMode()).thenReturn(false);
+        security = new Configuration().getSecurity();
 
         root = tempFolder.getRoot().toPath().toRealPath();
         Files.writeString(root.resolve("reset.sh"), "echo reset\n");
@@ -67,15 +57,8 @@ public class AscriptCanBeCheckedAndMadeRunnableTest {
         }
     }
 
-    private <T> T withConfig(java.util.function.Supplier<T> work) {
-        try (MockedStatic<ConfigManager> configMock = mockStatic(ConfigManager.class)) {
-            configMock.when(ConfigManager::getInstance).thenReturn(mockConfigManager);
-            return work.get();
-        }
-    }
-
     private SecurityValidator.CommandScreening screen(String command) {
-        return withConfig(() -> new SecurityValidator().screenCommand(command));
+        return new SecurityValidator(security).screenCommand(command);
     }
 
     @Test
@@ -140,10 +123,8 @@ public class AscriptCanBeCheckedAndMadeRunnableTest {
         Files.writeString(root.resolve(".env"), "DB_PASSWORD=x\n");
         Files.writeString(root.resolve("notes.txt"), "notes\n");
 
-        String env   = withConfig(() -> new SecurityValidator()
-                .whyFileIsRefused(root.resolve(".env").toString()));
-        String notes = withConfig(() -> new SecurityValidator()
-                .whyFileIsRefused(root.resolve("notes.txt").toString()));
+        String env   = new SecurityValidator(security).whyFileIsRefused(root.resolve(".env").toString());
+        String notes = new SecurityValidator(security).whyFileIsRefused(root.resolve("notes.txt").toString());
 
         assertThat(env).contains("protected credential file").contains("Ask the user");
         assertThat(notes).isNull();

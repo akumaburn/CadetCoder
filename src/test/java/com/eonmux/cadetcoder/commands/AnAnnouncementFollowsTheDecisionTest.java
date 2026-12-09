@@ -1,6 +1,8 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.jobs.JobRegistry;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.ManualTicker;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -41,7 +43,7 @@ class AnAnnouncementFollowsTheDecisionTest {
     void ahostThatIsNotExitingIsNotToldThatItIs() {
         System.setProperty("cadet.interactive", "false");
 
-        int exitCode = new QuitCommand().execute(new String[] {});
+        int exitCode = new QuitCommand(new JobRegistry(ManualTicker.standing())).execute(new String[] {});
 
         assertThat(exitCode).isEqualTo(QuitCommand.EXIT_REQUESTED);
         assertThat(output.getAllOutput())
@@ -52,7 +54,8 @@ class AnAnnouncementFollowsTheDecisionTest {
     @Test
     void amodelAskingToStopEndsItsRunAndSaysSo() {
         System.setProperty("cadet.interactive", "true");
-        int exitCode = ModelDispatch.run("quit", () -> new QuitCommand().execute(new String[] {}));
+        int exitCode = ModelDispatch.run(
+                "quit", () -> new QuitCommand(new JobRegistry(ManualTicker.standing())).execute(new String[] {}));
 
         assertThat(exitCode).isEqualTo(QuitCommand.EXIT_REQUESTED);
 

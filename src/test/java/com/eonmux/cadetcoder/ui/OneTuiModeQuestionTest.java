@@ -39,9 +39,12 @@ public class OneTuiModeQuestionTest {
     private static final String RED   = ESC + "[31m";
     private static final String RESET = ESC + "[0m";
 
-    private final ColorTheme theme = new ColorTheme(
-            "probe", "for this test",
-            RED, RED, RED, RED, RED, RED, RED, RED, RED, RED, RED, RED);
+    private final ColorTheme theme = ColorTheme.named("probe", "for this test")
+            .headers(RED, RED)
+            .notices(RED, RED, RED, RED)
+            .code(RED, RED, RED)
+            .accents(RED, RED, RED)
+            .build();
 
     private TestOutputCapture outputCapture;
 

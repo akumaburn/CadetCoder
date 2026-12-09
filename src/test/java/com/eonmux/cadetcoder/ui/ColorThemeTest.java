@@ -3,6 +3,7 @@ package com.eonmux.cadetcoder.ui;
 import org.junit.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Test class for ColorTheme
@@ -11,13 +12,12 @@ public class ColorThemeTest {
 
     @Test
     public void testColorTheme_Construction() {
-        ColorTheme theme = new ColorTheme(
-                "test-theme", "Test theme description",
-                "\u001B[34m", "\u001B[37m", "\u001B[32m",     // header, subheader, success
-                "\u001B[33m", "\u001B[31m", "\u001B[34m",     // warning, error, info
-                "\u001B[36m", "\u001B[32m", "\u001B[33m",     // command, string, path
-                "\u001B[35m", "\u001B[96m", "\u001B[90m"      // accent1, accent2, dim
-        );
+        ColorTheme theme = ColorTheme.named("test-theme", "Test theme description")
+                .headers("\u001B[34m", "\u001B[37m")
+                .notices("\u001B[32m", "\u001B[33m", "\u001B[31m", "\u001B[34m")
+                .code("\u001B[36m", "\u001B[32m", "\u001B[33m")
+                .accents("\u001B[35m", "\u001B[96m", "\u001B[90m")
+                .build();
 
         assertThat(theme.getName()).isEqualTo("test-theme");
         assertThat(theme.getDescription()).isEqualTo("Test theme description");
@@ -47,13 +47,54 @@ public class ColorThemeTest {
     }
 
     private ColorTheme createTestTheme() {
-        return new ColorTheme(
-                "test", "Test theme",
-                "\u001B[34m", "\u001B[37m", "\u001B[32m",     // header, subheader, success
-                "\u001B[33m", "\u001B[31m", "\u001B[34m",     // warning, error, info
-                "\u001B[36m", "\u001B[32m", "\u001B[33m",     // command, string, path
-                "\u001B[35m", "\u001B[96m", "\u001B[90m"      // accent1, accent2, dim
-        );
+        return ColorTheme.named("test", "Test theme")
+                .headers("\u001B[34m", "\u001B[37m")
+                .notices("\u001B[32m", "\u001B[33m", "\u001B[31m", "\u001B[34m")
+                .code("\u001B[36m", "\u001B[32m", "\u001B[33m")
+                .accents("\u001B[35m", "\u001B[96m", "\u001B[90m")
+                .build();
+    }
+
+    @Test
+    public void aThemeMissingAForegroundIsRefusedWhenBuilt() {
+        ColorTheme.Builder incomplete = ColorTheme.named("partial", "No accents")
+                .headers("\u001B[34m", "\u001B[37m")
+                .notices("\u001B[32m", "\u001B[33m", "\u001B[31m", "\u001B[34m")
+                .code("\u001B[36m", "\u001B[32m", "\u001B[33m");
+
+        assertThatThrownBy(incomplete::build)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("partial")
+                .hasMessageContaining("ACCENT1");
+    }
+
+    @Test
+    public void aThemeWithoutBackgroundsPaintsNone() {
+        ColorTheme theme = createTestTheme();
+
+        assertThat(theme.getSurfaceBg()).isNull();
+        assertThat(theme.getSurfaceStrongBg()).isNull();
+        assertThat(theme.getSuccessBg()).isNull();
+        assertThat(theme.getWarningBg()).isNull();
+        assertThat(theme.getErrorBg()).isNull();
+    }
+
+    @Test
+    public void surfacesAndTintsAreKeptByRole() {
+        ColorTheme theme = ColorTheme.named("painted", "With backgrounds")
+                .headers("h", "s")
+                .notices("ok", "warn", "err", "info")
+                .code("cmd", "str", "path")
+                .accents("a1", "a2", "dim")
+                .surfaces("surface", "strong")
+                .tints("okBg", "warnBg", "errBg")
+                .build();
+
+        assertThat(theme.getSurfaceBg()).isEqualTo("surface");
+        assertThat(theme.getSurfaceStrongBg()).isEqualTo("strong");
+        assertThat(theme.getSuccessBg()).isEqualTo("okBg");
+        assertThat(theme.getWarningBg()).isEqualTo("warnBg");
+        assertThat(theme.getErrorBg()).isEqualTo("errBg");
     }
 
     @Test

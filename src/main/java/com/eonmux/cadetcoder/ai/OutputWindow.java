@@ -2,12 +2,13 @@ package com.eonmux.cadetcoder.ai;
 
 import com.eonmux.cadetcoder.ai.catalog.ModelCatalog;
 import com.eonmux.cadetcoder.ai.catalog.ModelsDevModel;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.AiConfig;
 import com.eonmux.cadetcoder.logging.CadetLogger;
 import com.eonmux.cadetcoder.net.OutputBudget;
+import com.eonmux.cadetcoder.net.RequiredOutputCeiling;
 
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -40,43 +41,37 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>The wire that has to send a number asks {@link #forRequiredCeiling} instead, which follows the
  * same order and then asks the vendor whose protocol it speaks about the same model, because a
  * gateway reselling that model is a provider the catalog has never heard of.</p>
+ *
+ * <p>Thread-safe: the only state it keeps, which assumptions have been announced, is a concurrent
+ * set. The program builds one for a run, so each assumption is announced once a run.</p>
  */
-public final class OutputWindow {
+public final class OutputWindow implements RequiredOutputCeiling {
 
-    /**
-     * Output limit assumed when nothing better is known.
-     *
-     * <p>Chosen as the largest value no current API refuses. It is the whole allowance of the
-     * smallest Claude models, so the Anthropic wire can send it to any of them without earning a
-     * 400, and it is well under what every other provider permits.</p>
-     */
-    public static final int DEFAULT_TOKENS = 4096;
+    /** Output limit assumed when nothing better is known; see {@link OutputBudget#ASSUMED_CEILING}. */
+    public static final int DEFAULT_TOKENS = OutputBudget.ASSUMED_CEILING;
 
     private static final CadetLogger LOG = CadetLogger.getLogger(OutputWindow.class);
 
     /** Provider and model pairs the assumption has already been announced for, so it is said once. */
-    private static final Set<String> ASSUMED = ConcurrentHashMap.newKeySet();
+    private final Set<String> assumed = ConcurrentHashMap.newKeySet();
 
-    private OutputWindow() {
+    /** What the providers publish about their models. */
+    private final ModelCatalog catalog;
+
+    /** @param catalog what the providers publish about their models */
+    public OutputWindow(ModelCatalog catalog) {
+        this.catalog = Objects.requireNonNull(catalog, "catalog");
     }
 
     /**
+     * @param ai the AI settings, which name the model and any ceiling asked for
      * @return the output budget of the configured model, in tokens; always positive
      */
-    public static int tokens() {
-        try {
-            Configuration.AiConfig ai = ConfigManager.getInstance().getConfig().getAi();
-            if (ai == null) {
-                return DEFAULT_TOKENS;
-            }
-            if (OutputBudget.isLimited(ai.getMaxTokens())) {
-                return ai.getMaxTokens();
-            }
-            return forModel(ai.getProvider(), ai.getModel());
-        } catch (RuntimeException e) {
-            // Reading configuration or the catalog must not be able to fail a request.
-            return DEFAULT_TOKENS;
+    public int tokens(AiConfig ai) {
+        if (OutputBudget.isLimited(ai.getMaxTokens())) {
+            return ai.getMaxTokens();
         }
+        return forModel(ai.getProvider(), ai.getModel());
     }
 
     /**
@@ -86,7 +81,7 @@ public final class OutputWindow {
      * @param modelId    the model id
      * @return the published limit, or {@link #DEFAULT_TOKENS} when the catalog does not know it
      */
-    public static int forModel(String providerId, String modelId) {
+    public int forModel(String providerId, String modelId) {
         int published = publishedOutput(providerId, modelId);
         return published > 0 ? published : DEFAULT_TOKENS;
     }
@@ -111,20 +106,18 @@ public final class OutputWindow {
      * all is known does an assumption get made, and then it is said out loud rather than applied
      * quietly.</p>
      *
+     * <p>A ceiling the user set in {@code ai.maxTokens} never reaches here: every request carries
+     * it, filled in by {@link RequestSettings}, and a wire asks this only when the request names
+     * none.</p>
+     *
      * @param providerId the connector the request is going to
      * @param modelId    the model being asked
      * @param vendorId   the catalog id of the vendor whose protocol this wire speaks, asked when the
      *                   connector itself is not catalogued
      * @return the ceiling to send; always positive
      */
-    public static int forRequiredCeiling(String providerId, String modelId, String vendorId) {
-        // An explicit setting is an explicit instruction, and it is the number that would be sent
-        // anyway if the caller had passed it down. Asked first so that a user who has named a
-        // ceiling is never overruled by a catalog entry.
-        int configured = configuredCeiling();
-        if (configured > 0) {
-            return configured;
-        }
+    @Override
+    public int forRequiredCeiling(String providerId, String modelId, String vendorId) {
         int published = publishedOutput(providerId, modelId);
         if (published > 0) {
             return published;
@@ -139,19 +132,6 @@ public final class OutputWindow {
         }
         announceTheAssumption(providerId, modelId);
         return DEFAULT_TOKENS;
-    }
-
-    /**
-     * @return {@code ai.maxTokens} when a ceiling was asked for, otherwise {@code 0}
-     */
-    private static int configuredCeiling() {
-        try {
-            Configuration.AiConfig ai = ConfigManager.getInstance().getConfig().getAi();
-            return ai != null && OutputBudget.isLimited(ai.getMaxTokens()) ? ai.getMaxTokens() : 0;
-        } catch (RuntimeException unreadable) {
-            // Reading configuration must not be able to fail a request.
-            return 0;
-        }
     }
 
     /**
@@ -183,19 +163,14 @@ public final class OutputWindow {
      * @param providerId the connector being called
      * @param modelId    the model being asked
      */
-    private static void announceTheAssumption(String providerId, String modelId) {
-        if (!ASSUMED.add((providerId + "/" + modelId).toLowerCase(Locale.ROOT))) {
+    private void announceTheAssumption(String providerId, String modelId) {
+        if (!assumed.add((providerId + "/" + modelId).toLowerCase(Locale.ROOT))) {
             return;
         }
         LOG.warn("No published output limit is known for " + providerId + "/" + modelId
                  + ", and this provider's API requires one, so " + DEFAULT_TOKENS
                  + " is being sent. Set ai.maxTokens to the ceiling this model really has if its"
                  + " answers are being cut short.");
-    }
-
-    /** Forgets which assumptions have been announced. Intended for tests. */
-    static void resetForTesting() {
-        ASSUMED.clear();
     }
 
     /**
@@ -205,21 +180,17 @@ public final class OutputWindow {
      * @param modelId    the model id
      * @return the limit in tokens, or {@code 0} when it is not known
      */
-    static int publishedOutput(String providerId, String modelId) {
+    int publishedOutput(String providerId, String modelId) {
         if (providerId == null || providerId.isBlank() || modelId == null || modelId.isBlank()) {
             return 0;
         }
-        try {
-            ModelsDevModel model = ModelCatalog.getInstance().findServedModel(providerId, modelId);
-            if (model == null || model.getLimit() == null) {
-                return 0;
-            }
-            long output = model.getLimit().getOutput();
-            // Clamped for the same reason ContextWindow clamps its own: the arithmetic downstream
-            // subtracts this from a window, and a wrapped negative would read as extra room.
-            return output <= 0 ? 0 : (int) Math.min(output, Integer.MAX_VALUE);
-        } catch (RuntimeException e) {
+        ModelsDevModel model = catalog.findServedModel(providerId, modelId);
+        if (model == null || model.getLimit() == null) {
             return 0;
         }
+        long output = model.getLimit().getOutput();
+        // Clamped for the same reason ContextWindow clamps its own: the arithmetic downstream
+        // subtracts this from a window, and a wrapped negative would read as extra room.
+        return output <= 0 ? 0 : (int) Math.min(output, Integer.MAX_VALUE);
     }
 }

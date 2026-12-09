@@ -1,12 +1,12 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
-import com.eonmux.cadetcoder.OutputFormatter;
+import com.eonmux.cadetcoder.config.PermissionMode;
 import com.eonmux.cadetcoder.logging.SessionLogger;
-import com.eonmux.cadetcoder.security.PermissionMode;
 import com.eonmux.cadetcoder.security.PermissionModes;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
 import picocli.CommandLine.Command;
 
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.Callable;
 
@@ -16,9 +16,20 @@ import java.util.concurrent.Callable;
  * <p>{@code Shift+Tab} in the shell does the same as {@code permissions <next mode>}. A model may
  * read the mode and may not change it: a model that could choose {@code allow} could approve its
  * own commands.</p>
+ *
+ * <p>Holds no state, so one instance serves every thread; the mode itself is kept by
+ * {@link PermissionModes}.</p>
  */
 @Command (name = "permissions", description = "Show or change who approves commands and edits")
-public class PermissionsCommand implements CommandRegistry.Command, Callable<Integer> {
+public final class PermissionsCommand implements CommandRegistry.Command, Callable<Integer> {
+
+    /** The run's permission modes, which this shows and changes. */
+    private final PermissionModes modes;
+
+    /** @param modes the run's permission modes, which this shows and changes */
+    public PermissionsCommand(PermissionModes modes) {
+        this.modes = Objects.requireNonNull(modes, "modes");
+    }
 
     @Override
     public Integer call() {
@@ -54,8 +65,8 @@ public class PermissionsCommand implements CommandRegistry.Command, Callable<Int
      *
      * @param mode the mode to change to
      */
-    static void choose(PermissionMode mode) {
-        PermissionModes.choose(mode);
+    private void choose(PermissionMode mode) {
+        modes.choose(mode);
         SessionLogger.getInstance().logSessionEvent("PERMISSION_MODE",
                 "Permission mode is now " + mode.label());
         OutputFormatter.printSuccess("Permission mode: " + describe(mode));
@@ -69,8 +80,8 @@ public class PermissionsCommand implements CommandRegistry.Command, Callable<Int
         return mode.label() + " (" + mode.meaning() + ")";
     }
 
-    private static void show() {
-        PermissionMode current = PermissionModes.current();
+    private void show() {
+        PermissionMode current = modes.current();
         OutputFormatter.printHeader("Permission mode: " + describe(current));
         for (PermissionMode mode : PermissionMode.values()) {
             OutputFormatter.println("  " + (mode == current ? "* " : "  ")
@@ -95,11 +106,6 @@ public class PermissionsCommand implements CommandRegistry.Command, Callable<Int
             default:
                 return "Nothing in the project is changed: writes, edits and commands are refused.";
         }
-    }
-
-    @Override
-    public String getDescription() {
-        return "Show or change who approves commands and edits";
     }
 
     @Override

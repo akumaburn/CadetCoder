@@ -1,31 +1,63 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.ExitCode;
-import com.eonmux.cadetcoder.CommandRegistry;
-import com.eonmux.cadetcoder.OutputFormatter;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
-import com.eonmux.cadetcoder.error.ErrorHandler;
+import com.eonmux.cadetcoder.config.UiConfig;
+import com.eonmux.cadetcoder.security.SecurityValidator;
+import com.eonmux.cadetcoder.ui.ActiveThemes;
+import com.eonmux.cadetcoder.ui.CommandUsage;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.util.PlaceholderPath;
-import com.eonmux.cadetcoder.util.PosixClasses;
+import com.eonmux.cadetcoder.util.ProjectTreeWalk;
 import picocli.CommandLine;
 
 import java.io.IOException;
-import java.nio.file.*;
-import java.util.*;
-import java.util.regex.*;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 @CommandLine.Command (
         name = "grep",
         description = "Search file contents with a regular expression"
 )
-public class GrepCommand extends LoggingCommandSupport implements CommandRegistry.Command, CommandRegistry.InterruptibleCommand, java.util.concurrent.Callable<Integer> {
+public final class GrepCommand extends LoggingCommandSupport implements CommandRegistry.Command, CommandRegistry.InterruptibleCommand, java.util.concurrent.Callable<Integer> {
 
     private CommandRegistry.InterruptionContext interruptionContext;
 
     @Override
     public void setInterruptionContext(CommandRegistry.InterruptionContext context) {
         this.interruptionContext = context;
+    }
+
+    /** The file rules every file is put to, and what the walk skips. */
+    private final FileAccess             access;
+    /** The interface settings, which say whether a match is highlighted. */
+    private final UiConfig ui;
+    /** The themes in force in the run; a match is highlighted in the console's. */
+    private final ActiveThemes           themes;
+
+    /**
+     * @param rules    the run's file rules, which every file is put to
+     * @param treeWalk what the walk skips, and what a placeholder path is resolved past
+     * @param ui       the interface settings, which say whether a match is highlighted
+     * @param themes   the themes in force in the run; a match is highlighted in the console's
+     */
+    public GrepCommand(SecurityValidator rules, ProjectTreeWalk treeWalk,
+                       UiConfig ui, ActiveThemes themes) {
+        this(new FileAccess(rules, treeWalk), ui, themes);
+    }
+
+    private GrepCommand(FileAccess access, UiConfig ui, ActiveThemes themes) {
+        this.access = access;
+        this.ui     = Objects.requireNonNull(ui, "ui");
+        this.themes = Objects.requireNonNull(themes, "themes");
     }
 
     @CommandLine.Parameters (index = "0..*", description = "Regular expression pattern to search for (multiple words will be joined)")
@@ -106,9 +138,6 @@ public class GrepCommand extends LoggingCommandSupport implements CommandRegistr
     @CommandLine.Option (names = {"-h", "--help"}, usageHelp = true, description = "Show this help message")
     private boolean helpRequested;
 
-    private Configuration config;
-    private PathMatcher   includeMatcher;
-    private PathMatcher   excludeMatcher;
 
     /**
      * The directory an argument vector asks {@code grep} to search, when it names one.
@@ -121,89 +150,64 @@ public class GrepCommand extends LoggingCommandSupport implements CommandRegistr
      * @return the directory as written, or {@code null} when the search is of the working directory
      */
     static String searchRoot(String[] args) {
-        String root = null;
-        for (int i = 0; args != null && i < args.length; i++) {
-            String token = args[i];
-            if ("--".equals(token)) {
-                break;
-            }
-            if (("-p".equals(token) || "--path".equals(token)) && i + 1 < args.length) {
-                root = args[++i];
-            } else if (token != null && token.startsWith("--path=")) {
-                root = token.substring("--path=".length());
-            }
-        }
-        return root == null || root.isBlank() ? null : root;
+        return GrepScope.rootNamedIn(args);
     }
 
+    /**
+     * Runs the search picocli has already bound into this instance.
+     *
+     * <p>The argument vector is rebuilt from the bound fields and handed to {@link #execute}, so
+     * this path shares the same command-logging lifecycle, checks and per-exception messages as the
+     * registry's. Options come first, then a {@code --}, so a pattern beginning with '-' stays a
+     * pattern.</p>
+     */
     @Override
-    public Integer call() throws Exception {
-        // Reconstruct the argument vector from the already-parsed picocli fields and delegate
-        // to execute(), so the Callable (picocli subcommand dispatch) path shares the exact
-        // same command-logging lifecycle, validateParameters() handling, and per-exception
-        // user messaging as the CommandRegistry path. Options are emitted first, followed by a
-        // "--" separator so a pattern beginning with '-' is treated as a positional.
-        List<String> reconstructed = new ArrayList<>();
-
-        if (searchPath != null && !searchPath.equals(".")) {
-            reconstructed.add("--path");
-            reconstructed.add(searchPath);
-        }
-        if (includePattern != null) {
-            reconstructed.add("--include");
-            reconstructed.add(includePattern);
-        }
-        if (excludePattern != null) {
-            reconstructed.add("--exclude");
-            reconstructed.add(excludePattern);
-        }
-        if (countOnly) {
-            reconstructed.add("--count");
-        }
-        if (filesOnly) {
-            reconstructed.add("--files-with-matches");
-        }
-        if (!showLineNumbers) {
-            reconstructed.add("--no-line-number");
-        }
-        if (invertMatch) {
-            reconstructed.add("--invert-match");
-        }
-        if (wholeWord) {
-            reconstructed.add("--word");
-        }
-        if (wholeLine) {
-            reconstructed.add("--line");
-        }
-        if (ignoreCase) {
-            reconstructed.add("--ignore-case");
-        }
-        if (afterContext > 0) {
-            reconstructed.add("--after-context");
-            reconstructed.add(Integer.toString(afterContext));
-        }
-        if (beforeContext > 0) {
-            reconstructed.add("--before-context");
-            reconstructed.add(Integer.toString(beforeContext));
-        }
-        if (aroundContext > 0) {
-            reconstructed.add("--context");
-            reconstructed.add(Integer.toString(aroundContext));
-        }
-        if (showColumns) {
-            reconstructed.add("--column");
-        }
-        if (maxDepth != Integer.MAX_VALUE) {
-            reconstructed.add("--max-depth");
-            reconstructed.add(Integer.toString(maxDepth));
-        }
-
-        reconstructed.add("--");
+    public Integer call() {
+        List<String> argv = new ArrayList<>();
+        appendOption(argv, "--path", ".".equals(searchPath) ? null : searchPath);
+        appendOption(argv, "--include", includePattern);
+        appendOption(argv, "--exclude", excludePattern);
+        argv.addAll(flagsGiven());
+        appendOption(argv, "--after-context", positive(afterContext));
+        appendOption(argv, "--before-context", positive(beforeContext));
+        appendOption(argv, "--context", positive(aroundContext));
+        appendOption(argv, "--max-depth",
+                     maxDepth == Integer.MAX_VALUE ? null : Integer.toString(maxDepth));
+        argv.add("--");
         if (patternParts != null) {
-            Collections.addAll(reconstructed, patternParts);
+            Collections.addAll(argv, patternParts);
         }
+        return execute(argv.toArray(new String[0]));
+    }
 
-        return execute(reconstructed.toArray(new String[0]));
+    /** The on/off options this run differs from the defaults by, in the order they are written. */
+    private List<String> flagsGiven() {
+        Map<String, Boolean> flags = new LinkedHashMap<>();
+        flags.put("--count", countOnly);
+        flags.put("--files-with-matches", filesOnly);
+        flags.put("--no-line-number", !showLineNumbers);
+        flags.put("--invert-match", invertMatch);
+        flags.put("--word", wholeWord);
+        flags.put("--line", wholeLine);
+        flags.put("--ignore-case", ignoreCase);
+        flags.put("--column", showColumns);
+        return flags.entrySet().stream()
+                    .filter(Map.Entry::getValue)
+                    .map(Map.Entry::getKey)
+                    .collect(Collectors.toList());
+    }
+
+    /** Appends an option and its value to an argument vector, when there is a value. */
+    private static void appendOption(List<String> argv, String option, String value) {
+        if (value != null) {
+            argv.add(option);
+            argv.add(value);
+        }
+    }
+
+    /** A count as an option value, or {@code null} when it asks for nothing. */
+    private static String positive(int count) {
+        return count > 0 ? Integer.toString(count) : null;
     }
 
     /**
@@ -212,298 +216,239 @@ public class GrepCommand extends LoggingCommandSupport implements CommandRegistr
      * <p>The registry builds a single {@code GrepCommand} and hands it every {@code grep} for the
      * life of the session, so every field of this class -- the parsed options, the compiled
      * matchers, the lists of files the walk could not read or the denylist refused -- is otherwise
-     * shared between runs. That used to be answered by putting each field back by hand before
-     * parsing, which is a second statement of the defaults the declarations already make, and the
-     * second statement drifted: the credential files a search refused were never cleared, so the
-     * next search announced files it had never looked at, in directories it had never entered, and
-     * the count grew with every run.</p>
+     * shared between runs. Putting each field back by hand before parsing is a second statement of
+     * the defaults the declarations already make, and a second statement drifts: leave the
+     * credential files a search refused uncleared, and the next search announces files it never
+     * looked at, in directories it never entered, with the count growing every run. So each run
+     * gets a fresh instance.</p>
      *
      * @param args the argument vector
      * @return the exit code
      */
     @Override
     public int execute(String[] args) {
-        GrepCommand invocation = new GrepCommand();
+        GrepCommand invocation = new GrepCommand(access, ui, themes);
         invocation.interruptionContext = interruptionContext;
         return invocation.executeOnce(args);
     }
 
-    /**
-     * How many lines either side of each match this run asked for.
-     *
-     * <p>{@code -C} sets both sides, and a side named on its own wins over it, which is how every
-     * other grep reads {@code -C 3 -A 1}.</p>
-     */
+    /** How many lines either side of each match this run asked for. */
     private GrepContext wantedContext() {
-        return new GrepContext(beforeContext > 0 ? beforeContext : aroundContext,
-                               afterContext > 0 ? afterContext : aroundContext);
+        return GrepContext.asked(beforeContext, afterContext, aroundContext);
     }
 
     private int executeOnce(String[] args) {
         try {
             startCommandLogging("grep", args);
             logStep("Initializing grep command");
-
-            // Parse command line arguments
-            CommandLine cmd = new CommandLine(this);
-            try {
-                // Asked of the parse rather than of the field. `caseSensitive` DEFAULTS to true and
-                // the flag can only ever set it to true, so the field cannot tell a run that asked
-                // for case sensitivity from one that said nothing -- which is why the conflict
-                // below has to be read off what was actually typed.
-                caseSensitiveAsked = cmd.parseArgs(args).hasMatchedOption("--case-sensitive");
-                if (helpRequested) {
-                    logStep("Help requested, displaying usage");
-                    // The same text `help grep` shows. Two spellings of one command's options,
-                    // reachable by two routes, is one to keep in step for no gain.
-                    OutputFormatter.println(CommandUsage.render(getUsage()));
-                    completeCommandLogging(0);
-                    return 0;
-                }
-            } catch (CommandLine.ParameterException e) {
-                // The user-facing line is picocli's own sentence, followed by the usage text.
-                // Reporting through logError as well printed a second, developer-shaped line above
-                // it -- naming the internal operation and the Java exception class -- and, before
-                // that, a stack trace.
-                logErrorQuietly("execute", "Command line parsing failed", e);
-                OutputFormatter.printError(e.getMessage());
-                OutputFormatter.printInfo("Usage: " + CommandUsage.render(getUsage()));
-                
-                completeCommandLogging(1);
-                return 1;
+            OptionalInt parsed = parsed(args);
+            if (parsed.isPresent()) {
+                return parsed.getAsInt();
             }
-
-            config = ConfigManager.getInstance().getConfig();
-
-            if (ignoreCase) {
-                caseSensitive = false;
-            }
-
-            // Validate and build pattern
             if (patternParts == null || patternParts.length == 0) {
-                logErrorQuietly("execute", "Missing required parameter: pattern");
-                OutputFormatter.printError("Missing required parameter: pattern");
-                OutputFormatter.printInfo("Usage: " + CommandUsage.render(getUsage()));
-                completeCommandLogging(1);
-                return 1;
+                return missingPattern();
             }
-            
-            // Apply fuzzy parsing to pattern parts
-            patternParts = GrepPattern.cleaned(patternParts, this);
-            String pattern = GrepPattern.withBarsAsAlternation(String.join(" ", patternParts));
-            logStep("Pattern parsing", "Final pattern: '" + pattern + "'");
-            
-            // Check if search path is a placeholder and try to substitute it
-            String originalPath = searchPath;
-            searchPath = PlaceholderPath.resolved(searchPath, message -> logWarning("Directory search", message));
-            if (!searchPath.equals(originalPath)) {
-                logStep("Path substitution", "Substituted '" + originalPath + "' with '" + searchPath + "'");
-                OutputFormatter.printInfo("Substituted path: '" + originalPath + "' → '" + searchPath + "'");
-            }
-            
-            logStep("Grep configuration", String.format("Pattern: '%s', Path: %s, Case sensitive: %b, Include: %s, Exclude: %s", 
-                pattern, searchPath, caseSensitive, includePattern, excludePattern));
-            logStep("Grep options", String.format("Count only: %b, Files only: %b, Line numbers: %b, Invert: %b, Whole word: %b", 
-                countOnly, filesOnly, showLineNumbers, invertMatch, wholeWord));
-            logStep("Grep context", String.format("Before: %d, After: %d, Columns: %b",
-                wantedContext().before(), wantedContext().after(), showColumns));
-
-            // Validate parameters before proceeding
-            if (!validateParameters()) {
-                completeCommandLogging(1);
-                return 1;
-            }
-            
-            // No failing branch here any more: a pattern that does not compile as an expression is
-            // searched for as plain text instead. See compilePattern.
-            long    compileStartTime = System.currentTimeMillis();
-            Pattern regexPattern     = compilePattern(pattern);
-
-            long compileDuration = System.currentTimeMillis() - compileStartTime;
-            logPerformance("Pattern compilation", compileDuration);
-            
-            try {
-                setupMatchers();
-            } catch (Exception e) {
-                logErrorQuietly("execute", "Error setting up file pattern matchers", e);
-                OutputFormatter.printError("Invalid file pattern: " + e.getMessage());
-                if (includePattern != null) {
-                    OutputFormatter.printInfo("Include pattern: " + includePattern + " may be invalid");
-                }
-                if (excludePattern != null) {
-                    OutputFormatter.printInfo("Exclude pattern: " + excludePattern + " may be invalid");
-                }
-                OutputFormatter.printInfo("File patterns should be valid glob patterns like *.java or **/*.txt");
-                completeCommandLogging(1);
-                return 1;
-            }
-
-            logStep("Beginning file search", String.format("Max depth: %d", maxDepth));
-            long searchStartTime = System.currentTimeMillis();
-
-            // Normalized so relative-glob matching and the start-directory equality check behave
-            // consistently even when searchPath is "." or contains "." / "..".
-            GrepScope scope = new GrepScope(Paths.get(searchPath).toAbsolutePath().normalize(),
-                                            maxDepth, includePattern, includeMatcher,
-                                            excludeMatcher);
-            GrepMatching matching = new GrepMatching(invertMatch, countOnly, filesOnly);
-            GrepContext  context  = wantedContext();
-            GrepSearch   search   = new GrepSearch(scope, matching, context, this::shouldInterrupt,
-                                                   this);
-            GrepReport   report   = new GrepReport(matching, showLineNumbers, showColumns,
-                                                   config.getUi().isColorEnabled(), this);
-
-            Map<Path, List<GrepMatch>> results = search.matches(regexPattern);
-            long searchDuration = System.currentTimeMillis() - searchStartTime;
-
-            logPerformance("File search", searchDuration);
-            logDataProcessing("search", "files with matches", results.size(), searchDuration);
-
-            // The lines each file contributed include the ones kept for what they surround, so the
-            // figure comes from the one rule that separates the two. Sized instead, the warning
-            // below announced a -C 2 run's forty-five lines as forty-five matches, directly under
-            // the per-file line that had counted the same nine correctly.
-            int totalMatches = GrepMatch.matchedIn(results.values());
-            logDataProcessing("search", "total matches", totalMatches, 0);
-
-            // What a search that did not finish found is not what is in the project. Asked before
-            // the results are characterised, because both descriptions below are wrong for it: an
-            // empty map means "stopped before the first match", not "there are none", and a
-            // non-empty one is a floor rather than a count. Reported either way, and exited 0, the
-            // user was told a search had been done that had not.
-            boolean cutShort = search.wasCutShort();
-
-            if (results.isEmpty() && !cutShort) {
-                // Zero matches is a successful search, not an error: keep exit code 0 (siblings do
-                // not treat empty results as failure). One line -- the warning already says "ran,
-                // found nothing", which is what a second info line below it existed to say.
-                logWarning("No matches found", String.format("No matches found for pattern: %s", pattern));
-                OutputFormatter.printWarning("No matches found for pattern: " + pattern);
-            } else if (!results.isEmpty()) {
-                logStep("Displaying results",
-                        String.format("Files: %d, Matches: %d", results.size(), totalMatches));
-                report.show(results, pattern, searchPath);
-            }
-
-            // What could not be read is reported exactly once, after the results, so a problem file
-            // never displaces the matches themselves.
-            report.showDegradations(search);
-            report.showRefusals(search);
-
-            if (cutShort) {
-                OutputFormatter.printWarning(
-                        "Search stopped before it had looked everywhere; " + totalMatches
-                        + (totalMatches == 1 ? " match" : " matches")
-                        + " found so far. There may be more.");
-                completeCommandLogging(ExitCode.INTERRUPTED);
-                return ExitCode.INTERRUPTED;
-            }
-            completeCommandLogging(0);
-            return 0;
+            return searchedFor(cleanedPattern());
         } catch (NoSuchFileException e) {
-            logErrorQuietly("execute", "File or directory not found", e);
-            OutputFormatter.printError("File or directory not found: " + e.getMessage());
-            OutputFormatter.printInfo("Check if the path exists or try using a different path");
-            
-            // Suggest alternative paths if this was a placeholder path
-            if (PlaceholderPath.looksLikeStandIn(searchPath)) {
-                OutputFormatter.printInfo("You used what appears to be a placeholder path. Try using an actual path like 'src' or '.'");
-            }
-            
-            completeCommandLogging(1);
-            return 1;
-        } catch (AccessDeniedException e) {
-            logErrorQuietly("execute", "Access denied to file or directory", e);
-            OutputFormatter.printError("Access denied: " + e.getMessage());
-            OutputFormatter.printInfo("Check file permissions or try running with elevated privileges");
-            completeCommandLogging(1);
-            return 1;
+            return notFound(e);
         } catch (IOException e) {
-            logErrorQuietly("execute", "File system operation failed", e);
-            OutputFormatter.printError("File system error: " + e.getMessage());
-            OutputFormatter.printInfo("Check if the file system is accessible and has sufficient permissions");
-            completeCommandLogging(1);
-            return 1;
-        } catch (Exception e) {
-            logErrorQuietly("execute", "Grep command execution failed", e);
-            OutputFormatter.printError("Error executing grep command: " + e.getMessage());
-            OutputFormatter.printInfo("Usage: " + CommandUsage.render(getUsage()));
-            completeCommandLogging(1);
-            return 1;
+            FileSystemFailure.report(this, e);
+            return finished(1);
+        } catch (IllegalArgumentException e) {
+            return failed(e);
         }
     }
 
+    /** Says that the search path is not there, and what to use instead when it is a stand-in. */
+    private int notFound(NoSuchFileException e) {
+        FileSystemFailure.report(this, e);
+        if (PlaceholderPath.looksLikeStandIn(searchPath)) {
+            OutputFormatter.printInfo("You used what appears to be a placeholder path. Try using an actual path like 'src' or '.'");
+        }
+        return finished(1);
+    }
+
+    /** Says that the run could not go ahead, for a reason other than the file system's. */
+    private int failed(IllegalArgumentException e) {
+        // A path the file system cannot represent, such as one holding a NUL character.
+        logErrorQuietly("execute", "Grep command execution failed", e);
+        OutputFormatter.printError("Error executing grep command: " + e.getMessage());
+        OutputFormatter.printInfo("Usage: " + CommandUsage.render(getUsage()));
+        return finished(1);
+    }
+
     /**
-     * The caller's expression with {@code -w} and {@code -x} applied around it.
+     * Reads the argument vector into this instance.
      *
-     * <h2>Why the expression is bracketed before anything is put either side of it</h2>
-     *
-     * <p>Alternation binds more loosely than anything else in a regular expression, so wrapping by
-     * plain concatenation does not wrap: {@code \b} + {@code cat|dog} + {@code \b} reads as "a
-     * word-initial cat" or "a word-final dog", and a whole-word search for {@code cat|dog} matched
-     * {@code catalog}. {@code -x} broke the same way, {@code ^cat|dog$} being "starts with cat" or
-     * "ends with dog".</p>
-     *
-     * <p>The bracket is non-capturing, so it adds no group: a plain {@code (...)} would become
-     * group one and renumber every back-reference the caller wrote behind it, which is a quieter
-     * way of breaking the same search.</p>
+     * @param args the argument vector
+     * @return the exit code when the run ends here -- help was asked for, or the arguments do not
+     *         parse -- and nothing when it goes on
      */
-    private Pattern compilePattern(String pattern) {
+    private OptionalInt parsed(String[] args) {
         try {
-            // grep's own class names, such as [[:space:]], in the form Java reads: see PosixClasses.
-            return compiledFrom(PosixClasses.inJavaForm(pattern));
-        } catch (PatternSyntaxException notAnExpression) {
-            // Searched for as plain text instead of refused. A pattern that does not compile is by
-            // definition not a working regular expression, so no search that used to work can
-            // change meaning -- and what the caller wrote is almost always exactly what they meant
-            // to find. `grep placeBuy(` cost a whole turn to be told its bracket was unclosed, and
-            // the turn after that the search was abandoned rather than corrected.
-            OutputFormatter.printWarning(
-                    "'" + pattern + "' is not a regular expression ("
-                    + notAnExpression.getDescription()
-                    + "), so it was searched for as plain text. Write \\( for a literal bracket, "
-                    + "\\. for a literal dot, and so on, to search for an expression instead.");
-            return compiledFrom(Pattern.quote(pattern));
+            // Asked of the parse rather than of the field. `caseSensitive` DEFAULTS to true and the
+            // flag can only ever set it to true, so the field cannot tell a run that asked for case
+            // sensitivity from one that said nothing -- which is why the conflict has to be read
+            // off what was actually typed.
+            caseSensitiveAsked = new CommandLine(this).parseArgs(args)
+                                                      .hasMatchedOption("--case-sensitive");
+        } catch (CommandLine.ParameterException e) {
+            // The user-facing line is picocli's own sentence, followed by the usage text.
+            // Reporting through logError as well printed a second, developer-shaped line above it
+            // -- naming the internal operation and the Java exception class -- and, before that, a
+            // stack trace.
+            logErrorQuietly("execute", "Command line parsing failed", e);
+            OutputFormatter.printError(e.getMessage());
+            OutputFormatter.printInfo("Usage: " + CommandUsage.render(getUsage()));
+            return OptionalInt.of(finished(1));
         }
+        if (!helpRequested) {
+            return OptionalInt.empty();
+        }
+        logStep("Help requested, displaying usage");
+        // The same text `help grep` shows. Two spellings of one command's options, reachable by two
+        // routes, is one to keep in step for no gain.
+        OutputFormatter.println(CommandUsage.render(getUsage()));
+        return OptionalInt.of(finished(0));
+    }
+
+    /** Closes this run's log with an exit code, and returns it. */
+    private int finished(int exitCode) {
+        completeCommandLogging(exitCode);
+        return exitCode;
+    }
+
+    private int missingPattern() {
+        logErrorQuietly("execute", "Missing required parameter: pattern");
+        OutputFormatter.printError("Missing required parameter: pattern");
+        OutputFormatter.printInfo("Usage: " + CommandUsage.render(getUsage()));
+        return finished(1);
+    }
+
+    /** The pattern parts as one expression, with the quoting a model adds taken back off. */
+    private String cleanedPattern() {
+        String pattern = GrepPattern.withBarsAsAlternation(
+                String.join(" ", GrepPattern.cleaned(patternParts, this)));
+        logStep("Pattern parsing", "Final pattern: '" + pattern + "'");
+        return pattern;
     }
 
     /**
-     * One pattern compiled with this run's options applied to it.
+     * Checks what the run asked for, then searches.
      *
-     * @param regex the expression, already quoted if it is to be taken literally
-     * @return the compiled pattern
+     * @param pattern the cleaned pattern
+     * @return the exit code
+     * @throws IOException if the walk cannot start
      */
-    private Pattern compiledFrom(String regex) {
-        String withOptions = regex;
+    private int searchedFor(String pattern) throws IOException {
+        substitutePlaceholderPath();
+        GrepExpression expression = new GrepExpression(wholeWord, wholeLine,
+                                                       caseSensitive && !ignoreCase);
+        logConfiguration(pattern, expression);
 
-        if (wholeWord) {
-            withOptions = "\\b" + grouped(withOptions) + "\\b";
+        GrepScopeRequest request = new GrepScopeRequest(searchPath, includePattern, excludePattern,
+                                                        maxDepth).checked(this);
+        searchPath = request.searchPath();
+        GrepMatching matching = new GrepMatching(invertMatch, countOnly, filesOnly, wantedContext())
+                .withOneOutputShape(this);
+        warnOfCaseConflict();
+
+        Pattern             regexPattern = timedCompile(expression, pattern);
+        Optional<GrepScope> scope        = request.compiled(this);
+        if (scope.isEmpty()) {
+            return finished(1);
         }
-
-        if (wholeLine) {
-            withOptions = "^" + grouped(withOptions) + "$";
-        }
-
-        int flags = caseSensitive ? 0 : Pattern.CASE_INSENSITIVE;
-        if (wholeLine) {
-            flags |= Pattern.MULTILINE;
-        }
-
-        return Pattern.compile(withOptions, flags);
+        logStep("Beginning file search", String.format("Max depth: %d", scope.get().maxDepth()));
+        return searched(new GrepSearch(scope.get(), matching, access,
+                                       new GrepSearch.Caller(this::shouldInterrupt, this)),
+                        matching, pattern, regexPattern);
     }
 
-    /** One expression as a single term, without becoming a group anything can refer back to. */
-    private static String grouped(String regex) {
-        return "(?:" + regex + ")";
+    /**
+     * The pattern compiled, with how long that took recorded.
+     *
+     * <p>No failing branch: a pattern that does not compile as an expression is searched for as
+     * plain text instead. See {@link GrepExpression}.</p>
+     */
+    private Pattern timedCompile(GrepExpression expression, String pattern) {
+        long    compileStartTime = System.currentTimeMillis();
+        Pattern regexPattern     = expression.compile(pattern);
+        logPerformance("Pattern compilation", System.currentTimeMillis() - compileStartTime);
+        return regexPattern;
     }
 
-    /** Compiles the {@code --include} and {@code --exclude} globs, if this run gave any. */
-    private void setupMatchers() {
-        FileSystem fs = FileSystems.getDefault();
-        includeMatcher = (includePattern != null) ? fs.getPathMatcher("glob:" + includePattern) : null;
-        excludeMatcher = (excludePattern != null) ? fs.getPathMatcher("glob:" + excludePattern) : null;
+    /** Swaps a placeholder search path, such as {@code <path>}, for a directory that exists. */
+    private void substitutePlaceholderPath() {
+        String originalPath = searchPath;
+        searchPath = PlaceholderPath.resolvedDirectory(
+                searchPath, message -> logWarning("Directory search", message), access.treeWalk());
+        if (!searchPath.equals(originalPath)) {
+            logStep("Path substitution", "Substituted '" + originalPath + "' with '" + searchPath + "'");
+            OutputFormatter.printInfo("Substituted path: '" + originalPath + "' → '" + searchPath + "'");
+        }
     }
-    
+
+    private void logConfiguration(String pattern, GrepExpression expression) {
+        logStep("Grep configuration", String.format("Pattern: '%s', Path: %s, Case sensitive: %b, Include: %s, Exclude: %s",
+            pattern, searchPath, expression.caseSensitive(), includePattern, excludePattern));
+        logStep("Grep options", String.format("Count only: %b, Files only: %b, Line numbers: %b, Invert: %b, Whole word: %b",
+            countOnly, filesOnly, showLineNumbers, invertMatch, wholeWord));
+        GrepContext context = wantedContext();
+        logStep("Grep context", String.format("Before: %d, After: %d, Columns: %b",
+            context.before(), context.after(), showColumns));
+    }
+
+    /**
+     * Says so when both {@code --case-sensitive} and {@code --ignore-case} were given.
+     *
+     * <p>Asked of what the user TYPED, not of what has since been normalised. Asked of the
+     * normalised value, one half of the conflict had already been erased, the condition could never
+     * hold, and {@code grep foo --case-sensitive --ignore-case} searched case-insensitively without
+     * a word about the flag it had discarded.</p>
+     */
+    private void warnOfCaseConflict() {
+        if (!caseSensitiveAsked || !ignoreCase) {
+            return;
+        }
+        logWarning("validateParameters", "Both case-sensitive and ignore-case options specified");
+        OutputFormatter.printWarning("Both --case-sensitive and --ignore-case options specified");
+        OutputFormatter.printInfo("Using --ignore-case option (case insensitive search)");
+    }
+
+    /**
+     * Walks the scope, then reports what it found, what it missed, and whether it finished.
+     *
+     * @param search       the walk to run
+     * @param matching     what counts as a match, and the shape of the output
+     * @param pattern      what was looked for, as the caller sees it
+     * @param regexPattern what was looked for, compiled
+     * @return the exit code
+     * @throws IOException if the walk cannot start
+     */
+    private int searched(GrepSearch search, GrepMatching matching, String pattern,
+                         Pattern regexPattern) throws IOException {
+        Map<Path, List<GrepMatch>> results = timedWalk(search, regexPattern);
+        GrepReport                 report  = new GrepReport(matching, lineFormat(), this);
+        return finished(report.concluded(search, results, pattern, searchPath));
+    }
+
+    /** Runs the walk, and records how long it took and how many files it found something in. */
+    private Map<Path, List<GrepMatch>> timedWalk(GrepSearch search, Pattern regexPattern)
+            throws IOException {
+        long                       searchStartTime = System.currentTimeMillis();
+        Map<Path, List<GrepMatch>> results         = search.matches(regexPattern);
+        long                       searchDuration  = System.currentTimeMillis() - searchStartTime;
+        logPerformance("File search", searchDuration);
+        logDataProcessing("search", "files with matches", results.size(), searchDuration);
+        return results;
+    }
+
+    /** How each result line is written, with colour as the configuration has it. */
+    private GrepLineFormat lineFormat() {
+        return new GrepLineFormat(showLineNumbers, showColumns, ui.isColorEnabled(),
+                                  themes.consoleTheme());
+    }
+
     /**
      * Checks if the command should be interrupted
      * @return true if the command should be interrupted
@@ -541,82 +486,5 @@ public class GrepCommand extends LoggingCommandSupport implements CommandRegistr
              + "  and -- marks a gap between two groups.\n"
              + "  -h, --help              Show this option list\n"
              + "  Options accept --flag=value or --flag value. Quote a pattern containing spaces.";
-    }
-    
-    /**
-     * Validates command parameters and provides helpful error messages
-     * @return true if parameters are valid, false otherwise
-     */
-    private boolean validateParameters() {
-        boolean valid = true;
-        
-        // Validate search path
-        if (searchPath == null || searchPath.trim().isEmpty()) {
-            logErrorQuietly("validateParameters", "Search path is empty");
-            OutputFormatter.printError("Search path cannot be empty");
-            OutputFormatter.printInfo("Using current directory (.) as fallback");
-            searchPath = ".";
-        }
-        
-        // Check if search path exists
-        Path path = Paths.get(searchPath);
-        if (!Files.exists(path)) {
-            logWarning("validateParameters", "Search path does not exist: " + searchPath);
-            OutputFormatter.printWarning("Search path does not exist: " + searchPath);
-            
-            // Try to suggest alternatives
-            if (PlaceholderPath.looksLikeStandIn(searchPath)) {
-                OutputFormatter.printInfo("The path appears to be a placeholder. Try using an actual path like 'src' or '.'");
-            } else {
-                OutputFormatter.printInfo("Check if the path exists or try using a different path");
-            }
-            
-            // Don't fail immediately, let the command try to resolve the path
-        }
-        
-        // Validate max depth
-        if (maxDepth < 0) {
-            logErrorQuietly("validateParameters", "Invalid max depth: " + maxDepth);
-            OutputFormatter.printError("Max depth cannot be negative");
-            OutputFormatter.printInfo("Using default max depth (unlimited)");
-            // Self-corrected to an unlimited depth, so the search can still proceed.
-            // Keep 'valid' true so both entry points (execute and call) behave consistently.
-            maxDepth = Integer.MAX_VALUE;
-        }
-        
-        // Validate include/exclude patterns
-        if (includePattern != null && includePattern.trim().isEmpty()) {
-            logWarning("validateParameters", "Include pattern is empty");
-            OutputFormatter.printWarning("Include pattern is empty, ignoring");
-            includePattern = null;
-        }
-        
-        if (excludePattern != null && excludePattern.trim().isEmpty()) {
-            logWarning("validateParameters", "Exclude pattern is empty");
-            OutputFormatter.printWarning("Exclude pattern is empty, ignoring");
-            excludePattern = null;
-        }
-        
-        // Check for conflicting options
-        if (countOnly && filesOnly) {
-            logWarning("validateParameters", "Both count-only and files-only options specified");
-            OutputFormatter.printWarning("Both --count and --files-with-matches options specified");
-            OutputFormatter.printInfo("Using --files-with-matches option (showing file names only)");
-            countOnly = false;
-        }
-        
-        // Asked of what the user TYPED, not of what has since been normalised. The run resolves
-        // --ignore-case by clearing caseSensitive before this method is called, so by the time the
-        // conflict was tested for, one half of it had already been erased: the condition could never
-        // hold, the whole block was dead, and `grep foo --case-sensitive --ignore-case` searched
-        // case-insensitively without a word about the flag it had discarded.
-        if (caseSensitiveAsked && ignoreCase) {
-            logWarning("validateParameters", "Both case-sensitive and ignore-case options specified");
-            OutputFormatter.printWarning("Both --case-sensitive and --ignore-case options specified");
-            OutputFormatter.printInfo("Using --ignore-case option (case insensitive search)");
-            caseSensitive = false;
-        }
-        
-        return valid;
     }
 }

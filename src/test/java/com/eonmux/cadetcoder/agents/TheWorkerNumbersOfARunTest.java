@@ -1,10 +1,15 @@
 package com.eonmux.cadetcoder.agents;
 
-import org.junit.After;
 import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.jobs.BackgroundWork;
+import com.eonmux.cadetcoder.jobs.JobRegistry;
+import com.eonmux.cadetcoder.testing.ManualTicker;
+import com.eonmux.cadetcoder.testing.TestClock;
+import com.eonmux.cadetcoder.timers.TimerRegistry;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -28,10 +33,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class TheWorkerNumbersOfARunTest {
 
-    @After
-    public void tearDown() {
-        WorkerRegistry.clear();
-    }
+    private final BackgroundWork background = new BackgroundWork(new TimerRegistry(TestClock.standing()),
+                                                                 new JobRegistry(ManualTicker.standing()),
+                                                                 new WorkerRegistry());
+    private final WorkerRegistry workers    = background.workers();
+    private final WorkerPool     pool       = new WorkerPool(new Configuration().getPerformance(),
+                                                             background::scopeEnded);
 
     private static List<WorkerTask> tasks(int... numbers) {
         List<WorkerTask> tasks = new ArrayList<>();
@@ -41,25 +48,23 @@ public class TheWorkerNumbersOfARunTest {
         return tasks;
     }
 
-    private static WorkerRun runOf(int... numbers) {
-        WorkerRun run = WorkerPool.start(tasks(numbers), 0, null, (task, steps) -> 0);
-        WorkerRegistry.setActive(run);
+    private WorkerRun runOf(int... numbers) {
+        WorkerRun run = pool.start(tasks(numbers), 0, null, (task, steps) -> 0);
+        workers.setActive(run);
         run.await(10_000);
         return run;
     }
 
     @Test
     public void withNothingHavingRunThereAreNoNumbers() {
-        WorkerRegistry.clear();
-
-        assertThat(WorkerRegistry.numbers()).isEmpty();
+        assertThat(workers.numbers()).isEmpty();
     }
 
     @Test
     public void theyAreTheWorkersOwnNumbersInTheOrderTheyWereLaunched() {
         runOf(1, 2, 3);
 
-        assertThat(WorkerRegistry.numbers()).containsExactly(1, 2, 3);
+        assertThat(workers.numbers()).containsExactly(1, 2, 3);
     }
 
     @Test
@@ -68,7 +73,7 @@ public class TheWorkerNumbersOfARunTest {
         // printed beside it in the transcript and accepted by `workers show`.
         runOf(1, 2, 4);
 
-        assertThat(WorkerRegistry.numbers()).containsExactly(1, 2, 4);
+        assertThat(workers.numbers()).containsExactly(1, 2, 4);
     }
 
     @Test
@@ -76,7 +81,7 @@ public class TheWorkerNumbersOfARunTest {
         runOf(1, 2, 3);
         runOf(1, 2);
 
-        assertThat(WorkerRegistry.numbers()).containsExactly(1, 2);
+        assertThat(workers.numbers()).containsExactly(1, 2);
     }
 
     @Test
@@ -85,6 +90,6 @@ public class TheWorkerNumbersOfARunTest {
         WorkerRun run = runOf(1, 2);
 
         assertThat(run.isDone()).isTrue();
-        assertThat(WorkerRegistry.numbers()).containsExactly(1, 2);
+        assertThat(workers.numbers()).containsExactly(1, 2);
     }
 }

@@ -4,6 +4,7 @@ import org.junit.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+
 /**
  * A provider that refuses a prompt for being longer than the model's context window.
  *
@@ -23,8 +24,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class ApromptTooLongForTheModelIsToldApartTest {
 
     private static LLMException mapped(int status, String body) {
-        return LLMErrorMapper.fromStatus("local", "qwen", "http://localhost:8000/v1", status, body,
-                                         null);
+        return LLMErrorMapper.fromStatus(ProviderExchange.to("local", "qwen", "http://localhost:8000/v1"),
+                                         status, body, null);
     }
 
     /** The body the user's vLLM server sent, word for word. */

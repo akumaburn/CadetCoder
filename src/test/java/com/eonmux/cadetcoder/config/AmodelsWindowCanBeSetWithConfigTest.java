@@ -31,7 +31,7 @@ class AmodelsWindowCanBeSetWithConfigTest {
     @Test
     void ablankOrZeroWindowRemovesIt() {
         Configuration config = new Configuration();
-        config.getAi().getModelContextTokens().put("local/qwen2.5-coder", 32_768);
+        config.getAi().giveModelWindow("local/qwen2.5-coder", 32_768);
 
         ConfigOverrides.apply(config, "ai.modelContextTokens.local/qwen2.5-coder", "0");
 
@@ -53,7 +53,7 @@ class AmodelsWindowCanBeSetWithConfigTest {
     @Test
     void asettingWhoseLastKeyHoldsDotsIsFound() {
         Configuration config = new Configuration();
-        config.getAi().getModelContextTokens().put("local/qwen2.5-coder", 32_768);
+        config.getAi().giveModelWindow("local/qwen2.5-coder", 32_768);
         JsonNode rendered = ConfigFile.rendered(config);
 
         JsonPointer path = RunOnlySettings.pointerTo(rendered,

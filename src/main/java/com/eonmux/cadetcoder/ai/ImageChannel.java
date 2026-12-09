@@ -2,6 +2,8 @@ package com.eonmux.cadetcoder.ai;
 
 import com.eonmux.cadetcoder.ai.catalog.ModelCatalog;
 import com.eonmux.cadetcoder.ai.catalog.ModelsDevModel;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.ai.request.PromptImage;
 import com.eonmux.cadetcoder.logging.CadetLogger;
 import com.eonmux.cadetcoder.net.LLMBackend;
 
@@ -9,6 +11,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -39,6 +42,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * after the cache was written. Refusing those would make this the reason a working setup stopped
  * sending images. When the catalogue has no entry the request goes out as it is, and the provider
  * decides.</p>
+ *
+ * <p>Thread-safe: the only state it keeps, which warnings have been given, is a concurrent set. The
+ * program builds one for a run, and every client of the run fits its requests through it.</p>
  */
 public final class ImageChannel {
 
@@ -49,15 +55,20 @@ public final class ImageChannel {
      *
      * <h2>Why the files are part of what makes a warning new</h2>
      *
-     * <p>A latch on the provider, the model and the reason alone said it once for the life of the
-     * process. The second screenshot dropped by the same model, and every one after it, was dropped
-     * in silence -- so a user who had been told once, forty turns earlier, went on attaching
-     * pictures to a model that was reading none of them and saw nothing to suggest it. The reason
-     * repeats; the files do not, and it is the files the sentence is about.</p>
+     * <p>A latch on the provider, the model and the reason alone says it once for the life of the
+     * process. The second screenshot dropped by the same model, and every one after it, is dropped
+     * in silence -- so a user who was told once, forty turns earlier, goes on attaching pictures to
+     * a model that is reading none of them and sees nothing to suggest it. The reason repeats; the
+     * files do not, and it is the files the sentence is about.</p>
      */
-    private static final Set<String> WARNED = ConcurrentHashMap.newKeySet();
+    private final Set<String> warned = ConcurrentHashMap.newKeySet();
 
-    private ImageChannel() {
+    /** What the providers publish about their models, among it which ones read images. */
+    private final ModelCatalog catalog;
+
+    /** @param catalog what the providers publish about their models */
+    public ImageChannel(ModelCatalog catalog) {
+        this.catalog = Objects.requireNonNull(catalog, "catalog");
     }
 
     /**
@@ -70,7 +81,7 @@ public final class ImageChannel {
      * @return {@code promptData} unchanged when every image can be sent, otherwise a copy carrying
      *         only the ones that can
      */
-    public static PromptData fit(PromptData promptData,
+    public PromptData fit(PromptData promptData,
                                  LLMBackend backend,
                                  String providerId,
                                  String modelId) {
@@ -112,10 +123,10 @@ public final class ImageChannel {
      * @return {@code promptData} unchanged when the wire takes every image, otherwise a copy
      *         carrying only the ones it takes
      */
-    private static PromptData withoutUnreadableTypes(PromptData promptData,
-                                                     LLMBackend backend,
-                                                     String providerId,
-                                                     String modelId) {
+    private PromptData withoutUnreadableTypes(PromptData promptData,
+                                              LLMBackend backend,
+                                              String providerId,
+                                              String modelId) {
         Set<String> carried = backend.imageMediaTypes();
         List<PromptImage> keep = new ArrayList<>();
         List<PromptImage> drop = new ArrayList<>();
@@ -142,26 +153,20 @@ public final class ImageChannel {
      * @param modelId    the model
      * @return {@code true} when it does, or when the catalogue does not know the model
      */
-    static boolean modelReadsImages(String providerId, String modelId) {
-        try {
-            ModelsDevModel model = ModelCatalog.getInstance().findServedModel(providerId, modelId);
-            return model == null || model.isAttachment();
-        } catch (Exception unreadable) {
-            // The catalogue is an optimisation here, never a gate: if it cannot be read, the
-            // provider decides.
-            LOG.debug("Could not read the model catalogue for " + providerId + "/" + modelId
-                      + "; sending the images anyway: " + unreadable.getMessage());
-            return true;
-        }
+    boolean modelReadsImages(String providerId, String modelId) {
+        // The catalogue is an optimisation here, never a gate: a model it does not list is left
+        // to the provider to decide.
+        ModelsDevModel model = catalog.findServedModel(providerId, modelId);
+        return model == null || model.isAttachment();
     }
 
     /** Says what was dropped and why, once per provider, model, reason and set of files. */
-    private static void warnOnce(String providerId, String modelId, List<PromptImage> dropped,
+    private void warnOnce(String providerId, String modelId, List<PromptImage> dropped,
                                  String reason) {
         String names = namesOf(dropped);
         String key   = (providerId + "/" + modelId + ": " + reason + ": " + names)
                 .toLowerCase(Locale.ROOT);
-        if (!WARNED.add(key)) {
+        if (!warned.add(key)) {
             return;
         }
         LOG.warn("Not sending " + names + " to " + providerId + "/" + modelId + ": " + reason
@@ -200,10 +205,5 @@ public final class ImageChannel {
             types.append(image.mediaType());
         }
         return types.toString();
-    }
-
-    /** Clears the latch. Intended for tests. */
-    static void resetForTesting() {
-        WARNED.clear();
     }
 }

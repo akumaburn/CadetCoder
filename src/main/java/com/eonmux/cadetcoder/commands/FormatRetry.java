@@ -10,17 +10,19 @@ import com.eonmux.cadetcoder.commands.IterativeCommand.StepResult;
  * <h2>Why this is one class and not three branches</h2>
  *
  * <p>Three steps of the chat machine can hit an unreadable reply -- the first analysis, a correction
- * that was itself unreadable, and a follow-up turn -- and each used to carry its own copy of the
- * ceiling, its own corrective prompt and its own give-up message. The copies had already drifted:
- * the same situation was described to the model in two different sentences, and the ceiling was the
- * bare number {@code 2} written out three times, so raising it in one place would have raised it
- * nowhere. The rule belongs in one place because it is one rule.</p>
+ * that was itself unreadable, and a follow-up turn. Copies of the ceiling, the corrective prompt and
+ * the give-up message in each would drift apart: the same situation described to the model in
+ * different sentences, and a ceiling raised in one place and nowhere else. The rule belongs in one
+ * place because it is one rule.</p>
  *
  * <h2>Why the counter is bumped here</h2>
  *
  * <p>Asking again and recording that it was asked are the same act. Keeping them apart is what lets
  * a step ask a fourth time by forgetting the increment, which is the failure this ceiling exists to
  * prevent.</p>
+ *
+ * <p>Thread-safe as far as this class goes: it holds no state; the context it changes belongs to
+ * the one thread that drives the run.</p>
  */
 final class FormatRetry {
 
@@ -80,7 +82,7 @@ final class FormatRetry {
         int attempt = context.getFormatRetryCount() + 1;
         context.setFormatRetryCount(attempt);
         context.setStep(STEP);
-        return new StepResult(false, label + " " + attempt, context.toMap(), correction)
+        return StepResult.continuing(label + " " + attempt, context.toMap(), correction)
                 .addressedToModel();
     }
 

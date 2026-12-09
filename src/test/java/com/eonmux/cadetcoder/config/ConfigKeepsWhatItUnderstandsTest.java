@@ -36,10 +36,14 @@ public class ConfigKeepsWhatItUnderstandsTest {
     @Rule
     public TemporaryFolder folder = new TemporaryFolder();
 
+    private CadetHome home() {
+        return new CadetHome(folder.getRoot().toPath());
+    }
+
     private ConfigFile.Loaded read(String json) throws IOException {
         Path file = folder.getRoot().toPath().resolve("config.json");
         Files.write(file, json.getBytes(StandardCharsets.UTF_8));
-        return ConfigFile.read(file);
+        return ConfigFile.read(file, home());
     }
 
     @Test
@@ -85,7 +89,7 @@ public class ConfigKeepsWhatItUnderstandsTest {
         Path file = folder.getRoot().toPath().resolve("config.json");
         Files.write(file, "this is not a configuration".getBytes(StandardCharsets.UTF_8));
 
-        assertThatThrownBy(() -> ConfigFile.read(file))
+        assertThatThrownBy(() -> ConfigFile.read(file, home()))
                 .as("there is nothing in it to keep, so the caller must hear about it")
                 .isInstanceOf(IOException.class);
     }
@@ -98,7 +102,7 @@ public class ConfigKeepsWhatItUnderstandsTest {
 
         Path file = folder.getRoot().toPath().resolve("config.json");
         ConfigFile.write(file, written);
-        ConfigFile.Loaded loaded = ConfigFile.read(file);
+        ConfigFile.Loaded loaded = ConfigFile.read(file, home());
 
         assertThat(loaded.config().getBaseDir()).isEqualTo("/somewhere/of/my/own");
         assertThat(loaded.config().getContext().getMaxFiles()).isEqualTo(17);

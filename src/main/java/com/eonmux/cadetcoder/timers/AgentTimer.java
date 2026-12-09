@@ -56,18 +56,28 @@ public record AgentTimer(String id, String instruction, Duration interval, int l
     }
 
     /**
-     * A timer that has not yet fired.
+     * What a timer is asked to do, before it has an id or a moment it was set at.
      *
-     * @param id          how it will be addressed
      * @param instruction what it reminds the model to do
      * @param interval    how long between firings, and how long until the first one
      * @param limit       how many firings it gets, or {@link #UNLIMITED}
-     * @param now         when it was set
-     * @return the timer
      */
-    public static AgentTimer starting(String id, String instruction, Duration interval, int limit,
-                                      Instant now) {
-        return new AgentTimer(id, instruction, interval, limit, 0, now, now.plus(interval));
+    public record Reminder(String instruction, Duration interval, int limit) {
+    }
+
+    /**
+     * A timer that has not yet fired.
+     *
+     * @param id       how it will be addressed
+     * @param reminder what it reminds the model to do, and how often
+     * @param now      when it was set
+     * @return the timer
+     * @throws IllegalArgumentException when the reminder is not one a timer can carry
+     */
+    public static AgentTimer starting(String id, Reminder reminder, Instant now) {
+        Duration interval = reminder.interval();
+        return new AgentTimer(id, reminder.instruction(), interval, reminder.limit(), 0, now,
+                              interval == null ? null : now.plus(interval));
     }
 
     /**

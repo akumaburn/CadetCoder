@@ -1,26 +1,26 @@
 package com.eonmux.cadetcoder.util;
 
-import org.junit.After;
+import com.eonmux.cadetcoder.config.IndexingConfig;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Whether a path is a placeholder is one rule.
+ * Whether a path is a placeholder is one rule, for {@code grep}, {@code ls} and {@code read} alike.
  *
- * <p>{@code grep} and {@code ls} each carried their own copy of it, and the copies disagreed about
- * the only thing that matters: {@code grep} refused to rewrite a path that exists, while {@code ls}
- * asked the shape question first. So a project with a real {@code com/example} package -- or any
- * directory whose name contains "placeholder" -- had {@code ls} silently listing somewhere else
- * while {@code grep} looked exactly where it was told, and neither said anything had happened.</p>
+ * <p>A rule that asks the shape question before checking existence silently redirects a project
+ * with a real {@code com/example} package -- or any directory whose name contains "placeholder" --
+ * while a command that checks existence first looks exactly where it was told.</p>
  *
  * <h2>What is locked here</h2>
  *
@@ -31,20 +31,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class OnePlaceholderPathRuleTest {
 
     /** Somewhere inside the build directory, so the walk can see it and the repo never does. */
-    private static final Path PROBE_ROOT = Paths.get("target", "placeholder-probe");
+    @Rule
+    public TemporaryFolder probe = TemporaryFolder.builder()
+                                                  .parentFolder(new File("target"))
+                                                  .assureDeletion()
+                                                  .build();
 
     private final List<String> warnings = new ArrayList<>();
+    private final ProjectTreeWalk treeWalk = new ProjectTreeWalk(new IndexingConfig());
 
-    @After
-    public void removeProbe() throws IOException {
-        if (!Files.exists(PROBE_ROOT)) {
-            return;
-        }
-        try (var paths = Files.walk(PROBE_ROOT)) {
-            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
-                Files.deleteIfExists(path);
-            }
-        }
+    /** @return the probe's root, relative to the project as the paths a command is given are */
+    private Path probeRoot() {
+        return probe.getRoot().toPath();
     }
 
     @Test
@@ -52,13 +50,13 @@ public class OnePlaceholderPathRuleTest {
             throws IOException {
         // The last segment names a directory this project really has somewhere else, so a copy
         // that asked the shape question before the existence question would answer with that one.
-        Path real = PROBE_ROOT.resolve(Paths.get("com", "example", "java"));
+        Path real = probeRoot().resolve(Paths.get("com", "example", "java"));
         Files.createDirectories(real);
 
         assertThat(PlaceholderPath.looksLikeStandIn(real.toString()))
                 .as("this path has the shape the heuristic looks for")
                 .isTrue();
-        assertThat(PlaceholderPath.resolved(real.toString(), warnings::add))
+        assertThat(PlaceholderPath.resolvedDirectory(real.toString(), warnings::add, treeWalk))
                 .as("a directory that is really there is never redirected somewhere else")
                 .isEqualTo(real.toString());
     }
@@ -68,12 +66,12 @@ public class OnePlaceholderPathRuleTest {
         assertThat(Files.isDirectory(Paths.get("src")))
                 .as("this project has a src directory to ask about")
                 .isTrue();
-        assertThat(PlaceholderPath.resolved("src", warnings::add)).isEqualTo("src");
+        assertThat(PlaceholderPath.resolvedDirectory("src", warnings::add, treeWalk)).isEqualTo("src");
     }
 
     @Test
     public void aStandInIsResolvedToADirectoryThisProjectActuallyHas() {
-        String resolved = PlaceholderPath.resolved("path/to/java", warnings::add);
+        String resolved = PlaceholderPath.resolvedDirectory("path/to/java", warnings::add, treeWalk);
 
         assertThat(resolved).isNotEqualTo("path/to/java");
         assertThat(Files.isDirectory(Paths.get(resolved)))
@@ -87,14 +85,15 @@ public class OnePlaceholderPathRuleTest {
         String asked = "definitely/not/here";
 
         assertThat(PlaceholderPath.looksLikeStandIn(asked)).isFalse();
-        assertThat(PlaceholderPath.resolved(asked, warnings::add)).isEqualTo(asked);
+        assertThat(PlaceholderPath.resolvedDirectory(asked, warnings::add, treeWalk)).isEqualTo(asked);
     }
 
     @Test
     public void everyShapeTheTwoCopiesCalledAPlaceholderStillCountsAsOne() {
         for (String shape : new String[] {"path/to/src", "src/main/java/com/example/Foo.java",
                                           "found_path/thing", "some/placeholder/dir",
-                                          "a/example.txt", "/path/to/thing", "src", "test"}) {
+                                          "a/example.txt", "/path/to/thing", "src", "test",
+                                          "Foo.java"}) {
             assertThat(PlaceholderPath.looksLikeStandIn(shape))
                     .as("%s was a placeholder before the copies were merged and must still be", shape)
                     .isTrue();
@@ -103,6 +102,44 @@ public class OnePlaceholderPathRuleTest {
 
     @Test
     public void nothingIsResolvedWithoutAPathToResolve() {
-        assertThat(PlaceholderPath.resolved(null, warnings::add)).isEqualTo(".");
+        assertThat(PlaceholderPath.resolvedDirectory(null, warnings::add, treeWalk)).isEqualTo(".");
+    }
+
+    @Test
+    public void aBareJavaFileNameIsNoDirectoryToSearchSoItIsHandedBack() {
+        assertThat(PlaceholderPath.resolvedDirectory("NoFileIsCalledThis.java", warnings::add, treeWalk))
+                .isEqualTo("NoFileIsCalledThis.java");
+    }
+
+    @Test
+    public void aFileThatExistsIsReadExactlyAsWrittenEvenWhenItLooksLikeAnExample() throws IOException {
+        Path real = probeRoot().resolve("com/example/OnePlaceholderPathRuleTest.java");
+        Files.createDirectories(real.getParent());
+        Files.writeString(real, "probe");
+
+        assertThat(PlaceholderPath.resolvedFile(real.toString(), warnings::add, treeWalk))
+                .isEqualTo(real.toString());
+    }
+
+    @Test
+    public void anExampleFilePathIsReplacedByTheProjectsFileOfThatName() {
+        String resolved = PlaceholderPath.resolvedFile("path/to/OnePlaceholderPathRuleTest.java",
+                                                       warnings::add, treeWalk);
+
+        assertThat(resolved).endsWith("util/OnePlaceholderPathRuleTest.java").doesNotStartWith("path/to");
+        assertThat(warnings).isEmpty();
+    }
+
+    @Test
+    public void anExampleFilePathWithNoSuchFileIsHandedBack() {
+        String missing = "path/to/NoFileIsCalledThis-7f3c.txt";
+
+        assertThat(PlaceholderPath.resolvedFile(missing, warnings::add, treeWalk)).isEqualTo(missing);
+    }
+
+    @Test
+    public void aFilePathThatIsNoStandInIsHandedBackUntouched() {
+        assertThat(PlaceholderPath.resolvedFile("src/main/java/Real.java", warnings::add, treeWalk))
+                .isEqualTo("src/main/java/Real.java");
     }
 }

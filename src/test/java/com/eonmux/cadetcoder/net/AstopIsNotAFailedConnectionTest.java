@@ -1,6 +1,6 @@
 package com.eonmux.cadetcoder.net;
 
-import com.eonmux.cadetcoder.InterruptSignal;
+import com.eonmux.cadetcoder.util.InterruptSignal;
 
 import org.junit.After;
 import org.junit.Before;

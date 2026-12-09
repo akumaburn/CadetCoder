@@ -1,16 +1,14 @@
 package com.eonmux.cadetcoder.ai;
 
 import com.eonmux.cadetcoder.ai.metrics.ReportedUsage;
-import com.eonmux.cadetcoder.ai.metrics.RequestMetricsRecorder;
 import com.eonmux.cadetcoder.ai.metrics.TokenUsage;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.config.AiConfig;
 import com.eonmux.cadetcoder.net.LLMException;
-import com.eonmux.cadetcoder.session.SessionManager;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.MockedStatic;
 
 import java.util.HashMap;
 
@@ -19,11 +17,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 /**
- * What one request cost has to leave {@link AIManager} with the words it paid for.
+ * What one request cost has to leave {@link CompletionService} with the words it paid for.
  *
  * <h2>The defect these lock out</h2>
  *
@@ -43,58 +40,47 @@ class WhatACompletionCostIsHandedBackWithItTest {
     /** What the "provider" reports: 800 cached in, 200 new in, 55 out. */
     private static final TokenUsage REPORTED = new TokenUsage(800, 200, 55);
 
-    private AIClientFactory originalFactory;
+    /** The client the tool is connected to; each test says how it answers. */
+    private AIClient connected;
+
+    private final TestServices services = TestServices.answeredBy(new ModelChoice() {
+        @Override
+        public AIClient choose() {
+            return connected;
+        }
+
+        @Override
+        public AIClient forModel(String model) {
+            return connected;
+        }
+    });
 
     @BeforeEach
-    void setUp() throws Exception {
-        System.setProperty(AIManager.RETRY_BACKOFF_PROPERTY, "0");
-        resetManager();
-        RequestMetricsRecorder.getInstance().resetAll();
+    void setUp() {
+        System.setProperty(CompletionService.RETRY_BACKOFF_PROPERTY, "0");
         ReportedUsage.clear();
     }
 
     @AfterEach
-    void tearDown() throws Exception {
-        System.clearProperty(AIManager.RETRY_BACKOFF_PROPERTY);
-        resetManager();
-        if (originalFactory != null) {
-            AIManager.setClientFactory(originalFactory);
-        }
-        RequestMetricsRecorder.getInstance().resetAll();
+    void tearDown() {
+        System.clearProperty(CompletionService.RETRY_BACKOFF_PROPERTY);
         ReportedUsage.clear();
         // An interrupt left standing here would make the next test's first blocking call throw.
         Thread.interrupted();
     }
 
-    private void resetManager() throws Exception {
-        java.lang.reflect.Field instance = AIManager.class.getDeclaredField("instance");
-        instance.setAccessible(true);
-        instance.set(null, null);
-        java.lang.reflect.Field factoryField = AIManager.class.getDeclaredField("clientFactory");
-        factoryField.setAccessible(true);
-        if (originalFactory == null) {
-            originalFactory = (AIClientFactory) factoryField.get(null);
-        }
-    }
-
     /**
-     * Stands an {@link AIManager} up on a client that answers however the caller says.
+     * Stands a {@link CompletionService} up on a client that answers however the caller says.
      *
      * @param answering what the backend does when it is asked
      */
-    private AIManager managerAnswering(Answer answering) throws Exception {
-        AIClientFactory factory = mock(AIClientFactory.class);
-        LocalAIClient   local   = mock(LocalAIClient.class);
-        APIClient       api     = mock(APIClient.class);
-        when(factory.createLocalAIClient()).thenReturn(local);
-        when(factory.createAPIClient()).thenReturn(api);
-        when(local.isAvailable()).thenReturn(false);
+    private CompletionService managerAnswering(Answer answering) throws Exception {
+        AIClient api = mock(AIClient.class);
         when(api.isAvailable()).thenReturn(true);
         when(api.getModelName()).thenReturn("test-api-model");
         when(api.complete(any(PromptData.class), anyMap())).thenAnswer(call -> answering.answer());
-
-        AIManager.setClientFactory(factory);
-        return AIManager.getInstance();
+        connected = api;
+        return services.completions();
     }
 
     /** What the backend does when it is asked. */
@@ -102,39 +88,29 @@ class WhatACompletionCostIsHandedBackWithItTest {
         String answer() throws Exception;
     }
 
-    /** The configuration and session singletons every completion reaches through. */
-    private MockedStatic<ConfigManager> configured() {
-        MockedStatic<ConfigManager> configMock    = mockStatic(ConfigManager.class);
-        ConfigManager               configManager = mock(ConfigManager.class);
-        Configuration               config        = mock(Configuration.class);
-        Configuration.AiConfig      aiConfig      = mock(Configuration.AiConfig.class);
-        when(aiConfig.getApiEndpoint()).thenReturn("http://localhost:8012");
-        when(aiConfig.getModel()).thenReturn("test-model");
-        when(config.getAi()).thenReturn(aiConfig);
-        when(configManager.getConfig()).thenReturn(config);
-        configMock.when(ConfigManager::getInstance).thenReturn(configManager);
-        return configMock;
+    /** The settings every completion is made with, handed over the way the program hands them over. */
+    private void configured() {
+        AiConfig ai = services.settings().getAi();
+        ai.setApiEndpoint("http://localhost:8012");
+        ai.setModel("test-model");
     }
 
     @Test
     void theCountsAProviderReportedComeBackWithTheAnswerItReportedThemFor() throws Exception {
-        try (MockedStatic<ConfigManager> configMock = configured();
-             MockedStatic<SessionManager> sessionMock = mockStatic(SessionManager.class)) {
-            sessionMock.when(SessionManager::getInstance).thenReturn(mock(SessionManager.class));
+        configured();
 
-            AIManager manager = managerAnswering(() -> {
-                ReportedUsage.report(REPORTED);
-                return "an answer";
-            });
+        CompletionService manager = managerAnswering(() -> {
+            ReportedUsage.report(REPORTED);
+            return "an answer";
+        });
 
-            Completion completion =
-                    manager.completeMeasured(new PromptData("system", "user"), new HashMap<>());
+        Completion completion =
+                manager.completeMeasured(new PromptData("system", "user"), new HashMap<>());
 
-            assertThat(completion.text()).isEqualTo("an answer");
-            assertThat(completion.tokensIn()).isEqualTo(1_000L);
-            assertThat(completion.tokensOut()).isEqualTo(55L);
-            assertThat(completion.estimated()).isFalse();
-        }
+        assertThat(completion.text()).isEqualTo("an answer");
+        assertThat(completion.tokensIn()).isEqualTo(1_000L);
+        assertThat(completion.tokensOut()).isEqualTo(55L);
+        assertThat(completion.estimated()).isFalse();
     }
 
     /**
@@ -143,100 +119,87 @@ class WhatACompletionCostIsHandedBackWithItTest {
      */
     @Test
     void aRetriedRequestIsBilledPerAttemptAndItsPromptMeasuredOnce() throws Exception {
-        try (MockedStatic<ConfigManager> configMock = configured();
-             MockedStatic<SessionManager> sessionMock = mockStatic(SessionManager.class)) {
-            sessionMock.when(SessionManager::getInstance).thenReturn(mock(SessionManager.class));
-            java.util.concurrent.atomic.AtomicInteger attempts =
-                    new java.util.concurrent.atomic.AtomicInteger();
+        configured();
+        java.util.concurrent.atomic.AtomicInteger attempts =
+                new java.util.concurrent.atomic.AtomicInteger();
 
-            AIManager manager = managerAnswering(() -> {
-                ReportedUsage.report(REPORTED);
-                return attempts.incrementAndGet() == 1 ? "   " : "an answer";
-            });
+        CompletionService manager = managerAnswering(() -> {
+            ReportedUsage.report(REPORTED);
+            return attempts.incrementAndGet() == 1 ? "   " : "an answer";
+        });
 
-            Completion completion =
-                    manager.completeMeasured(new PromptData("system", "user"), new HashMap<>());
+        Completion completion =
+                manager.completeMeasured(new PromptData("system", "user"), new HashMap<>());
 
-            assertThat(completion.tokensIn()).isEqualTo(2_000L);
-            assertThat(completion.promptTokens()).isEqualTo(1_000L);
-        }
+        assertThat(completion.tokensIn()).isEqualTo(2_000L);
+        assertThat(completion.promptTokens()).isEqualTo(1_000L);
     }
 
     @Test
     void aProviderThatReportsNothingStillSaysWhatItCostAndSaysItIsAGuess() throws Exception {
-        try (MockedStatic<ConfigManager> configMock = configured();
-             MockedStatic<SessionManager> sessionMock = mockStatic(SessionManager.class)) {
-            sessionMock.when(SessionManager::getInstance).thenReturn(mock(SessionManager.class));
+        configured();
 
-            AIManager manager = managerAnswering(() -> "an answer");
+        CompletionService manager = managerAnswering(() -> "an answer");
 
-            Completion completion =
-                    manager.completeMeasured(new PromptData("system", "user"), new HashMap<>());
+        Completion completion =
+                manager.completeMeasured(new PromptData("system", "user"), new HashMap<>());
 
-            assertThat(completion.text()).isEqualTo("an answer");
-            assertThat(completion.tokensIn()).isPositive();
-            assertThat(completion.tokensOut()).isPositive();
-            assertThat(completion.estimated()).isTrue();
-        }
+        assertThat(completion.text()).isEqualTo("an answer");
+        assertThat(completion.tokensIn()).isPositive();
+        assertThat(completion.tokensOut()).isPositive();
+        assertThat(completion.estimated()).isTrue();
     }
 
     @Test
     void theCallThatOnlyWantedTheWordsStillGetsExactlyTheWords() throws Exception {
-        try (MockedStatic<ConfigManager> configMock = configured();
-             MockedStatic<SessionManager> sessionMock = mockStatic(SessionManager.class)) {
-            sessionMock.when(SessionManager::getInstance).thenReturn(mock(SessionManager.class));
+        configured();
 
-            AIManager manager = managerAnswering(() -> {
-                ReportedUsage.report(REPORTED);
-                return "an answer";
-            });
+        CompletionService manager = managerAnswering(() -> {
+            ReportedUsage.report(REPORTED);
+            return "an answer";
+        });
 
-            assertThat(manager.complete(new PromptData("system", "user"), new HashMap<>()))
-                    .isEqualTo("an answer");
-        }
+        assertThat(manager.complete(new PromptData("system", "user"), new HashMap<>()))
+                .isEqualTo("an answer");
     }
 
     @Test
     void aRequestThatWasInterruptedIsNotHandedBackAsSomethingTheModelSaid() throws Exception {
-        try (MockedStatic<ConfigManager> configMock = configured();
-             MockedStatic<SessionManager> sessionMock = mockStatic(SessionManager.class)) {
-            SessionManager session = mock(SessionManager.class);
-            sessionMock.when(SessionManager::getInstance).thenReturn(session);
+        configured();
 
-            AIManager manager = managerAnswering(() -> {
-                throw new InterruptedException("stopped");
-            });
+        CompletionService manager = managerAnswering(() -> {
+            throw new InterruptedException("stopped");
+        });
 
-            // The kind rather than the wording. What the caller acts on is that this one is not
-            // retryable: reported as a transport failure, as it once was, a deliberate stop was
-            // offered back to the user as something to try again.
-            assertThatThrownBy(() -> manager.complete(new PromptData("system", "user"),
-                                                      new HashMap<>()))
-                    .isInstanceOf(LLMException.class)
-                    .asInstanceOf(org.assertj.core.api.InstanceOfAssertFactories.type(LLMException.class))
-                    .satisfies(failure -> {
-                        assertThat(failure.getKind()).isEqualTo(LLMException.Kind.STOPPED);
-                        assertThat(failure.getKind().isRetryable()).isFalse();
-                        assertThat(failure.getMessage()).contains("stopped");
-                    });
+        // The kind rather than the wording. What the caller acts on is that this one is not
+        // retryable: reported as a transport failure, as it once was, a deliberate stop was
+        // offered back to the user as something to try again.
+        assertThatThrownBy(() -> manager.complete(new PromptData("system", "user"),
+                                                  new HashMap<>()))
+                .isInstanceOf(LLMException.class)
+                .asInstanceOf(org.assertj.core.api.InstanceOfAssertFactories.type(LLMException.class))
+                .satisfies(failure -> {
+                    assertThat(failure.getKind()).isEqualTo(LLMException.Kind.STOPPED);
+                    assertThat(failure.getKind().isRetryable()).isFalse();
+                    assertThat(failure.getMessage()).contains("stopped");
+                });
 
-            // The interrupt has to survive the call: swallowing it leaves a thread that has been
-            // asked to stop carrying on as though it had not.
-            assertThat(Thread.currentThread().isInterrupted()).isTrue();
-        }
+        // The interrupt has to survive the call: swallowing it leaves a thread that has been
+        // asked to stop carrying on as though it had not.
+        assertThat(Thread.currentThread().isInterrupted()).isTrue();
     }
 
     @Test
     void aCompletionCannotHaveCostLessThanNothing() {
-        assertThatThrownBy(() -> new Completion("said", -1L, 0L, false))
+        assertThatThrownBy(() -> new Completion("said", -1L, 0L, false, 0L))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new Completion("said", 0L, -1L, false))
+        assertThatThrownBy(() -> new Completion("said", 0L, -1L, false, 0L))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
     void aCompletionWithNothingInItIsEmptyRatherThanNull() {
-        assertThat(new Completion(null, 1L, 1L, true).text()).isEmpty();
+        assertThat(new Completion(null, 1L, 1L, true, 1L).text()).isEmpty();
     }
 
     /**
@@ -252,55 +215,46 @@ class WhatACompletionCostIsHandedBackWithItTest {
      */
     @Test
     void arequestThatFailedEveryAttemptIsNoLongerInFlight() throws Exception {
-        try (MockedStatic<ConfigManager> configMock = configured();
-             MockedStatic<SessionManager> sessionMock = mockStatic(SessionManager.class)) {
-            sessionMock.when(SessionManager::getInstance).thenReturn(mock(SessionManager.class));
+        configured();
 
-            AIManager manager = managerAnswering(() -> "Error: Request failed with status 503");
+        CompletionService manager = managerAnswering(() -> "Error: Request failed with status 503");
 
-            assertThatThrownBy(() -> manager.complete(new PromptData("system", "user"),
-                                                      new HashMap<>()))
-                    .isInstanceOf(LLMException.class)
-                    .hasMessageContaining("AI completion failed after");
+        assertThatThrownBy(() -> manager.complete(new PromptData("system", "user"),
+                                                  new HashMap<>()))
+                .isInstanceOf(LLMException.class)
+                .hasMessageContaining("AI completion failed after");
 
-            assertThat(RequestMetricsRecorder.getInstance().inFlightStatus()).isEmpty();
-            assertThat(RequestMetricsRecorder.getInstance().inFlightElapsedMillis()).isEmpty();
-        }
+        assertThat(manager.metrics().inFlightStatus()).isEmpty();
+        assertThat(manager.metrics().inFlightElapsedMillis()).isEmpty();
     }
 
     @Test
     void arequestEveryAttemptOfWhichThrewIsNoLongerInFlight() throws Exception {
-        try (MockedStatic<ConfigManager> configMock = configured();
-             MockedStatic<SessionManager> sessionMock = mockStatic(SessionManager.class)) {
-            sessionMock.when(SessionManager::getInstance).thenReturn(mock(SessionManager.class));
+        configured();
 
-            AIManager manager = managerAnswering(() -> {
-                throw new IllegalStateException("the socket went away");
-            });
+        CompletionService manager = managerAnswering(() -> {
+            throw new IllegalStateException("the socket went away");
+        });
 
-            assertThatThrownBy(() -> manager.complete(new PromptData("system", "user"),
-                                                      new HashMap<>()))
-                    .isInstanceOf(LLMException.class);
+        assertThatThrownBy(() -> manager.complete(new PromptData("system", "user"),
+                                                  new HashMap<>()))
+                .isInstanceOf(LLMException.class);
 
-            assertThat(RequestMetricsRecorder.getInstance().inFlightStatus()).isEmpty();
-            assertThat(RequestMetricsRecorder.getInstance().inFlightElapsedMillis()).isEmpty();
-        }
+        assertThat(manager.metrics().inFlightStatus()).isEmpty();
+        assertThat(manager.metrics().inFlightElapsedMillis()).isEmpty();
     }
 
     @Test
     void arequestThatWasAnsweredWithNothingEveryTimeIsNoLongerInFlight() throws Exception {
-        try (MockedStatic<ConfigManager> configMock = configured();
-             MockedStatic<SessionManager> sessionMock = mockStatic(SessionManager.class)) {
-            sessionMock.when(SessionManager::getInstance).thenReturn(mock(SessionManager.class));
+        configured();
 
-            AIManager manager = managerAnswering(() -> "   ");
+        CompletionService manager = managerAnswering(() -> "   ");
 
-            assertThatThrownBy(() -> manager.complete(new PromptData("system", "user"),
-                                                      new HashMap<>()))
-                    .isInstanceOf(LLMException.class);
+        assertThatThrownBy(() -> manager.complete(new PromptData("system", "user"),
+                                                  new HashMap<>()))
+                .isInstanceOf(LLMException.class);
 
-            assertThat(RequestMetricsRecorder.getInstance().inFlightStatus()).isEmpty();
-            assertThat(RequestMetricsRecorder.getInstance().inFlightElapsedMillis()).isEmpty();
-        }
+        assertThat(manager.metrics().inFlightStatus()).isEmpty();
+        assertThat(manager.metrics().inFlightElapsedMillis()).isEmpty();
     }
 }

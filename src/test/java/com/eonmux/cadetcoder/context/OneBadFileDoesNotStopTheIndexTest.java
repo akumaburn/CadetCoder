@@ -1,8 +1,8 @@
 package com.eonmux.cadetcoder.context;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
 
 import org.apache.lucene.analysis.standard.StandardAnalyzer;
 import org.apache.lucene.index.IndexWriter;
@@ -13,7 +13,6 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import org.mockito.MockedStatic;
 
 import java.io.File;
 import java.io.IOException;
@@ -25,9 +24,6 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.Assume.assumeTrue;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * One file the index cannot read, and one index another process is already using.
@@ -55,6 +51,9 @@ public class OneBadFileDoesNotStopTheIndexTest {
     private File              project;
     private File              indexDirectory;
 
+    private final OpenedEngines engines = new OpenedEngines();
+    private Configuration       config;
+
     @Before
     public void setUp() throws Exception {
         output         = new TestOutputCapture();
@@ -70,21 +69,14 @@ public class OneBadFileDoesNotStopTheIndexTest {
         if (wasWorkingDir != null) {
             System.setProperty("user.dir", wasWorkingDir);
         }
-        ContextEngine.resetInstance();
+        engines.close();
     }
 
-    private ConfigManager configuredManager() {
-        ConfigManager                manager  = mock(ConfigManager.class);
-        Configuration                config   = new Configuration();
-        Configuration.IndexingConfig indexing = new Configuration.IndexingConfig();
-        indexing.setEnabled(false);
-        indexing.setIndexLocation(indexDirectory.getAbsolutePath());
-        config.setIndexing(indexing);
-        Configuration.ContextConfig context = new Configuration.ContextConfig();
-        context.setMaxFiles(50);
-        config.setContext(context);
-        when(manager.getConfig()).thenReturn(config);
-        return manager;
+    private void configure() throws IOException {
+        config = TestServices.create(folder.newFolder().toPath()).settings();
+        config.getIndexing().setEnabled(false);
+        config.getIndexing().setIndexLocation(indexDirectory.getAbsolutePath());
+        config.getContext().setMaxFiles(50);
     }
 
     private static Path unreadableFileIn(File directory, String name) throws IOException {
@@ -104,11 +96,9 @@ public class OneBadFileDoesNotStopTheIndexTest {
         assumeTrue("needs a filesystem where a file can be made unreadable", blocked != null);
         Files.writeString(project.toPath().resolve("zzz.txt"), "the last file");
 
-        ConfigManager manager = configuredManager();
-        try (MockedStatic<ConfigManager> configured = mockStatic(ConfigManager.class)) {
-            configured.when(ConfigManager::getInstance).thenReturn(manager);
-
-            ContextEngine engine = ContextEngine.getInstance();
+        configure();
+        try {
+            ContextEngine engine = engines.open(config);
             ContextEngine.ReindexSummary summary = engine.reindex();
 
             assertThat(summary.getUnreadable())
@@ -133,15 +123,11 @@ public class OneBadFileDoesNotStopTheIndexTest {
             Set<String> before = Set.of(indexDirectory.list());
             assertThat(before).isNotEmpty();
 
-            ConfigManager manager = configuredManager();
-            try (MockedStatic<ConfigManager> configured = mockStatic(ConfigManager.class)) {
-                configured.when(ConfigManager::getInstance).thenReturn(manager);
-
-                assertThatThrownBy(ContextEngine::getInstance)
-                        .as("the index belongs to whoever holds the lock; it is not ours to discard")
-                        .isInstanceOf(IOException.class)
-                        .hasMessageContaining("another");
-            }
+            configure();
+            assertThatThrownBy(() -> engines.open(config))
+                    .as("the index belongs to whoever holds the lock; it is not ours to discard")
+                    .isInstanceOf(IOException.class)
+                    .hasMessageContaining("another");
 
             assertThat(Set.of(indexDirectory.list()))
                     .as("nothing in the other process's index directory was removed")

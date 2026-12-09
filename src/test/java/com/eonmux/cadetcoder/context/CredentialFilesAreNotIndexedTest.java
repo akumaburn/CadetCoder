@@ -1,22 +1,20 @@
 package com.eonmux.cadetcoder.context;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.ContextConfig;
+import com.eonmux.cadetcoder.config.IndexingConfig;
+import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import org.mockito.MockedStatic;
 
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * What the content index holds is what the model is shown, so the denylist reaches it too.
@@ -41,6 +39,9 @@ public class CredentialFilesAreNotIndexedTest {
     private File   projectDir;
     private String originalWorkingDir;
 
+    private final OpenedEngines engines = new OpenedEngines();
+    private Configuration       config;
+
     @Before
     public void setUp() throws Exception {
         originalWorkingDir = System.getProperty("user.dir");
@@ -53,7 +54,7 @@ public class CredentialFilesAreNotIndexedTest {
         if (originalWorkingDir != null) {
             System.setProperty("user.dir", originalWorkingDir);
         }
-        ContextEngine.resetInstance();
+        engines.close();
     }
 
     private File write(String name, String contents) throws IOException {
@@ -65,91 +66,78 @@ public class CredentialFilesAreNotIndexedTest {
 
     /**
      * Builds a configuration whose index lives in its own temporary directory.
-     *
-     * @return the mock control, to be closed by the caller
      */
-    private MockedStatic<ConfigManager> configuredEngine() throws IOException {
-        MockedStatic<ConfigManager> configMock  = mockStatic(ConfigManager.class);
-        ConfigManager               manager     = mock(ConfigManager.class);
-        Configuration               config      = new Configuration();
+    private void configuredEngine() throws IOException {
+        config = TestServices.create(tempFolder.newFolder().toPath()).settings();
 
-        Configuration.IndexingConfig indexing = new Configuration.IndexingConfig();
+        IndexingConfig indexing = config.getIndexing();
         indexing.setEnabled(false);
         indexing.setIndexLocation(tempFolder.newFolder("index-" + System.nanoTime()).getAbsolutePath());
         indexing.setExcludePatterns(new String[] {".git", "node_modules"});
-        config.setIndexing(indexing);
 
-        Configuration.ContextConfig context = new Configuration.ContextConfig();
+        ContextConfig context = config.getContext();
         context.setMaxFiles(50);
-        config.setContext(context);
-
-        when(manager.getConfig()).thenReturn(config);
-        configMock.when(ConfigManager::getInstance).thenReturn(manager);
-        return configMock;
     }
 
     @Test
     public void aCredentialFileIsNotIndexed() throws Exception {
-        try (MockedStatic<ConfigManager> ignored = configuredEngine()) {
-            write("deploy/prod.env", "DATABASE_PASSWORD=credentialmarkerone\n");
-            write("certs/server.key", "PRIVATE KEY credentialmarkertwo\n");
-            write("README.md", "ordinarymarker documents the deployment\n");
+        configuredEngine();
+        write("deploy/prod.env", "DATABASE_PASSWORD=credentialmarkerone\n");
+        write("certs/server.key", "PRIVATE KEY credentialmarkertwo\n");
+        write("README.md", "ordinarymarker documents the deployment\n");
 
-            ContextEngine engine = ContextEngine.getInstance();
-            engine.reindex();
+        ContextEngine engine = engines.open(config);
+        engine.reindex();
 
-            assertThat(engine.search("credentialmarkerone"))
-                    .as("agent and edit put indexed snippets into the prompt they send to the "
-                        + "provider; read refuses this file")
-                    .isEmpty();
-            assertThat(engine.search("credentialmarkertwo")).isEmpty();
-            assertThat(engine.search("ordinarymarker"))
-                    .as("ordinary project files must still be indexed")
-                    .isNotEmpty();
-        }
+        assertThat(engine.search("credentialmarkerone"))
+                .as("agent and edit put indexed snippets into the prompt they send to the "
+                    + "provider; read refuses this file")
+                .isEmpty();
+        assertThat(engine.search("credentialmarkertwo")).isEmpty();
+        assertThat(engine.search("ordinarymarker"))
+                .as("ordinary project files must still be indexed")
+                .isNotEmpty();
     }
 
     @Test
     public void aCredentialFileIndexedBeforeTheRuleIsRemovedFromTheIndex() throws Exception {
-        try (MockedStatic<ConfigManager> ignored = configuredEngine()) {
-            File secretFile = write("deploy/prod.env", "DATABASE_PASSWORD=staleindexedmarker\n");
-            write("README.md", "ordinarymarker documents the deployment\n");
+        configuredEngine();
+        File secretFile = write("deploy/prod.env", "DATABASE_PASSWORD=staleindexedmarker\n");
+        write("README.md", "ordinarymarker documents the deployment\n");
 
-            ContextEngine engine = ContextEngine.getInstance();
-            engine.indexFile(secretFile);
-            assertThat(engine.search("staleindexedmarker"))
-                    .as("precondition: the index really does hold it")
-                    .isNotEmpty();
+        ContextEngine engine = engines.open(config);
+        engine.indexFile(secretFile);
+        assertThat(engine.search("staleindexedmarker"))
+                .as("precondition: the index really does hold it")
+                .isNotEmpty();
 
-            engine.reindex();
+        engine.reindex();
 
-            assertThat(engine.search("staleindexedmarker"))
-                    .as("the index is durable, so a rule that only stops new writes leaves the "
-                        + "old ones being served")
-                    .isEmpty();
-        }
+        assertThat(engine.search("staleindexedmarker"))
+                .as("the index is durable, so a rule that only stops new writes leaves the "
+                    + "old ones being served")
+                .isEmpty();
     }
 
     @Test
     public void aFileDeletedFromTheProjectIsNoLongerServed() throws Exception {
-        try (MockedStatic<ConfigManager> ignored = configuredEngine()) {
-            File removed = write("src/Removed.java", "class Removed { String deletedmarker; }");
-            write("README.md", "ordinarymarker documents the deployment\n");
+        configuredEngine();
+        File removed = write("src/Removed.java", "class Removed { String deletedmarker; }");
+        write("README.md", "ordinarymarker documents the deployment\n");
 
-            ContextEngine engine = ContextEngine.getInstance();
-            engine.reindex();
-            assertThat(engine.search("deletedmarker")).isNotEmpty();
+        ContextEngine engine = engines.open(config);
+        engine.reindex();
+        assertThat(engine.search("deletedmarker")).isNotEmpty();
 
-            assertThat(removed.delete()).isTrue();
-            engine.reindex();
+        assertThat(removed.delete()).isTrue();
+        engine.reindex();
 
-            assertThat(engine.search("deletedmarker"))
-                    .as("a snippet from a file that no longer exists is stale context presented "
-                        + "as current")
-                    .isEmpty();
-            assertThat(engine.search("ordinarymarker"))
-                    .as("forgetting what is gone must not forget what is still there")
-                    .isNotEmpty();
-        }
+        assertThat(engine.search("deletedmarker"))
+                .as("a snippet from a file that no longer exists is stale context presented "
+                    + "as current")
+                .isEmpty();
+        assertThat(engine.search("ordinarymarker"))
+                .as("forgetting what is gone must not forget what is still there")
+                .isNotEmpty();
     }
 }

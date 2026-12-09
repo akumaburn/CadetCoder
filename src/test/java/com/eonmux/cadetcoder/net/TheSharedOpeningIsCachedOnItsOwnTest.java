@@ -1,14 +1,9 @@
 package com.eonmux.cadetcoder.net;
 
-import com.eonmux.cadetcoder.ai.PromptData;
-import com.eonmux.cadetcoder.ai.SharedOpening;
-import com.eonmux.cadetcoder.ai.SystemPromptProvider;
-import com.eonmux.cadetcoder.ai.providers.AuthScheme;
-import com.eonmux.cadetcoder.commands.CommandCatalog;
+import com.eonmux.cadetcoder.ai.request.PromptData;
+import com.eonmux.cadetcoder.testing.TestClock;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -30,63 +25,50 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * <h2>What is locked here</h2>
  *
- * <p>Where the opening ends; that Anthropic, Bedrock and OpenRouter split the system prompt there
- * into two marked parts that together are the system prompt unchanged; and that OpenAI's GPT-5.6
- * and later get one explicit breakpoint there, which older models would reject.</p>
+ * <p>That Anthropic, Bedrock and OpenRouter split the system prompt where their
+ * {@link SystemPromptOpening} says it ends, into two marked parts that together are the system
+ * prompt unchanged; and that OpenAI's GPT-5.6 and later get one explicit breakpoint there, which
+ * older models would reject. The wires are given a stand-in opening, so what they do with a cut is
+ * tested apart from where the real one falls, which {@code ai.SharedOpeningTest} locks.</p>
  */
 public class TheSharedOpeningIsCachedOnItsOwnTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    private static final String OPENING =
-            SystemPromptProvider.compose(CommandCatalog.promptBlock(CommandCatalog.coreCommands()));
+    /** Stands in for the opening every loop's system prompt shares. */
+    private static final String OPENING = "# Operating principles\n" + "P".repeat(3000)
+                                          + "\n\n# Commands\n" + "C".repeat(3000);
 
     private static final String REST   = "\n\n# Chat Command Prompt\n" + "R".repeat(3000);
     private static final String SYSTEM = OPENING + REST;
     private static final String USER   = "User request: list the files\n";
 
+    /** Cuts a prompt after {@link #OPENING}, as the layer that composes the prompts does. */
+    private static final SystemPromptOpening AFTER_OPENING = prompt -> {
+        if (prompt == null) {
+            return List.of();
+        }
+        String rest = prompt.startsWith(OPENING) ? prompt.substring(OPENING.length()) : "";
+        return rest.isBlank() ? List.of(prompt) : List.of(OPENING, rest);
+    };
+
     private static final Map<String, String> EPHEMERAL = Map.of("type", "ephemeral");
 
-    @BeforeEach
-    @AfterEach
-    public void clearLatch() {
-        PromptCachePolicy.resetForTesting();
-    }
-
-    // ------------------------------------------------------------------ where the opening ends
-
-    @Test
-    public void theOpeningEndsAfterTheCommandList() {
-        assertThat(SharedOpening.lengthIn(SYSTEM)).isEqualTo(OPENING.length());
-    }
-
-    @Test
-    public void aWorkersOpeningEndsAfterTheWorkerList() {
-        String worker = SystemPromptProvider.compose(
-                CommandCatalog.promptBlock(CommandCatalog.workerCommands()));
-
-        assertThat(SharedOpening.lengthIn(worker + REST)).isEqualTo(worker.length());
-    }
-
-    @Test
-    public void aPromptWithoutTheListHasNoOpeningToMark() {
-        assertThat(SharedOpening.lengthIn(SystemPromptProvider.compose("Explain this code."))).isZero();
-        assertThat(SharedOpening.lengthIn(null)).isZero();
-        // Nothing follows the opening, so the marker at the end of the system prompt already covers it.
-        assertThat(SharedOpening.lengthIn(OPENING)).isZero();
-        // A block of blank text is refused by Anthropic, and the refusal names no cache field, so no
-        // retry without markers would follow it.
-        assertThat(SharedOpening.lengthIn(OPENING + "\n\n")).isZero();
-        assertThat(SharedOpening.split(null)).isEmpty();
-    }
+    /** What the wires are told: the stand-in opening, and no model yet known to refuse anything. */
+    private final WireKnowledge wire = new WireKnowledge(AFTER_OPENING,
+                                                         WireKnowledge.none().ceilings(),
+                                                         new PromptCachePolicy(),
+                                                         new StreamRefusals());
 
     // ------------------------------------------------------------------ Anthropic Messages
 
     @Test
     @SuppressWarnings("unchecked")
     public void anthropicSplitsTheSystemPromptIntoTwoMarkedBlocks() throws Exception {
-        Map<String, Object> body = new AnthropicBackend("claude-x", "https://example.invalid/v1", "key")
-                .buildBody(SYSTEM, USER, 0.2f, 1024, true);
+        Map<String, Object> body = new AnthropicBackend(
+                settings("claude-x").baseUrl("https://example.invalid/v1").apiKey("key")
+                                    .wire(wire).build())
+                .buildBody(new PromptData(SYSTEM, USER), 0.2f, 1024, CacheBreakpoints.PLACED);
 
         List<Map<String, Object>> system = (List<Map<String, Object>>) body.get("system");
         assertThat(system).hasSize(2);
@@ -98,8 +80,10 @@ public class TheSharedOpeningIsCachedOnItsOwnTest {
 
     @Test
     public void anthropicSendsOneStringWithoutBreakpoints() {
-        Map<String, Object> body = new AnthropicBackend("claude-x", "https://example.invalid/v1", "key")
-                .buildBody(SYSTEM, USER, 0.2f, 1024, false);
+        Map<String, Object> body = new AnthropicBackend(
+                settings("claude-x").baseUrl("https://example.invalid/v1").apiKey("key")
+                                    .wire(wire).build())
+                .buildBody(new PromptData(SYSTEM, USER), 0.2f, 1024, CacheBreakpoints.NONE);
 
         assertThat(body.get("system")).isEqualTo(SYSTEM);
     }
@@ -108,8 +92,9 @@ public class TheSharedOpeningIsCachedOnItsOwnTest {
 
     @Test
     public void bedrockPutsACachePointAfterTheOpeningAndAfterTheRest() throws Exception {
-        Map<String, Object> body = new AmazonBedrockBackend("model-x", null, "us-east-1", "bearer", null)
-                .buildBody(SYSTEM, USER, 0.2f, 1024, true);
+        Map<String, Object> body = new AmazonBedrockBackend(
+                settings("model-x").region("us-east-1").apiKey("bearer").wire(wire).build())
+                .buildBody(new PromptData(SYSTEM, USER), 0.2f, 1024, CacheBreakpoints.PLACED);
 
         Map<String, Object> cachePoint = Map.of("cachePoint", Map.of("type", "default"));
         assertThat(body.get("system")).isEqualTo(List.of(
@@ -124,12 +109,12 @@ public class TheSharedOpeningIsCachedOnItsOwnTest {
     @SuppressWarnings("unchecked")
     public void openRouterSplitsTheSystemMessageIntoTwoMarkedParts() {
         OpenAICompatibleBackend backend = new OpenAICompatibleBackend(
-                "anthropic/claude-x", "https://example.invalid/v1", "key",
-                AuthScheme.BEARER, Map.of(), Map.of());
-        backend.setProviderId("openrouter");
+                settings("anthropic/claude-x").providerId("openrouter")
+                                              .baseUrl("https://example.invalid/v1").apiKey("key")
+                                              .authScheme(AuthScheme.BEARER).wire(wire).build());
 
         List<Map<String, Object>> messages =
-                backend.buildMessages(new PromptData(SYSTEM, USER, "plain"), true);
+                backend.buildMessages(new PromptData(SYSTEM, USER, "plain"), InlineCacheMarker.CACHE_CONTROL);
 
         List<Map<String, Object>> parts = (List<Map<String, Object>>) messages.get(0).get("content");
         assertThat(parts).hasSize(2);
@@ -141,12 +126,12 @@ public class TheSharedOpeningIsCachedOnItsOwnTest {
     @Test
     public void openRouterSendsOneStringWithoutBreakpoints() {
         OpenAICompatibleBackend backend = new OpenAICompatibleBackend(
-                "anthropic/claude-x", "https://example.invalid/v1", "key",
-                AuthScheme.BEARER, Map.of(), Map.of());
-        backend.setProviderId("openrouter");
+                settings("anthropic/claude-x").providerId("openrouter")
+                                              .baseUrl("https://example.invalid/v1").apiKey("key")
+                                              .authScheme(AuthScheme.BEARER).wire(wire).build());
 
         List<Map<String, Object>> messages =
-                backend.buildMessages(new PromptData(SYSTEM, USER, "plain"), false);
+                backend.buildMessages(new PromptData(SYSTEM, USER, "plain"), InlineCacheMarker.NONE);
 
         assertThat(messages.get(0)).containsEntry("content", SYSTEM);
     }
@@ -189,7 +174,7 @@ public class TheSharedOpeningIsCachedOnItsOwnTest {
         // OpenAI marks the latest message itself, so there is nothing left to mark.
         List<Map<String, Object>> messages = ChatCompletionMessages.of(
                 new PromptData("Explain this code. " + "x".repeat(5000), USER, "plain"),
-                InlineCacheMarker.OPENING_BREAKPOINT);
+                InlineCacheMarker.OPENING_BREAKPOINT, AFTER_OPENING);
 
         assertThat(messages.get(0).get("content")).isInstanceOf(String.class);
         assertThat(messages.get(1)).containsEntry("content", USER);
@@ -225,11 +210,10 @@ public class TheSharedOpeningIsCachedOnItsOwnTest {
                 + "prompt_cache_breakpoint\"}}")).isTrue();
     }
 
-    private static OpenAICompatibleBackend openAi(String provider, String model) {
-        OpenAICompatibleBackend backend = new OpenAICompatibleBackend(
-                model, "https://example.invalid/v1", "key", AuthScheme.BEARER, Map.of(), Map.of());
-        backend.setProviderId(provider);
-        return backend;
+    private OpenAICompatibleBackend openAi(String provider, String model) {
+        return new OpenAICompatibleBackend(
+                settings(model).providerId(provider).baseUrl("https://example.invalid/v1")
+                               .apiKey("key").authScheme(AuthScheme.BEARER).wire(wire).build());
     }
 
     private static int promptChars() {
@@ -238,5 +222,10 @@ public class TheSharedOpeningIsCachedOnItsOwnTest {
 
     private static int markers(Map<String, Object> body, String field) throws Exception {
         return MAPPER.writeValueAsString(body).split(field, -1).length - 1;
+    }
+
+    /** @return the settings of a backend for {@code model}, on a clock that stands still */
+    private static BackendSettings.Builder settings(String model) {
+        return BackendSettings.builder(model).clock(TestClock.standing());
     }
 }

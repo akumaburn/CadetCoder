@@ -1,5 +1,6 @@
 package com.eonmux.cadetcoder.build;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
@@ -91,7 +92,7 @@ public final class BuildInfo {
             if (in != null) {
                 props.load(in);
             }
-        } catch (Exception e) {
+        } catch (IOException | IllegalArgumentException ignored) {
             // Absent or unreadable is answered the same way as never written: a build of unknown
             // origin. Nothing here is allowed to cost the program its start-up.
         }

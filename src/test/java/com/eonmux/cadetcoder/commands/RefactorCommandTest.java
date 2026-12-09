@@ -1,19 +1,17 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.ai.AIManager;
-import com.eonmux.cadetcoder.ai.PromptData;
+import com.eonmux.cadetcoder.test.StubbedProvider;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
 import com.eonmux.cadetcoder.test.ProjectFolder;
-import org.mockito.MockedStatic;
+import com.eonmux.cadetcoder.testing.TestServices;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.*;
 
 public class RefactorCommandTest {
 
@@ -25,7 +23,7 @@ public class RefactorCommandTest {
 
     @Before
     public void setUp() {
-        refactorCommand = new RefactorCommand();
+        refactorCommand = refactorCommandAnsweredBy(StubbedProvider.answering("No refactoring is needed."));
         outputCapture   = new TestOutputCapture();
         outputCapture.startCapture();
         // Set non-interactive mode for tests
@@ -37,6 +35,11 @@ public class RefactorCommandTest {
         outputCapture.stopCapture();
         // Clear system property
         System.clearProperty("cadet.interactive");
+    }
+
+    /** A refactor command over services of its own, whose every request {@code model} answers. */
+    private static RefactorCommand refactorCommandAnsweredBy(StubbedProvider model) {
+        return new RefactorCommand(TestServices.answeredBy(model).tasks());
     }
 
     @Test
@@ -52,54 +55,48 @@ public class RefactorCommandTest {
                               "}";
         Files.writeString(testFile, originalCode);
 
-        // Mock AIManager
-        try (MockedStatic<AIManager> aiManagerMock = mockStatic(AIManager.class)) {
-            AIManager mockManager = mock(AIManager.class);
-            aiManagerMock.when(AIManager::getInstance).thenReturn(mockManager);
+        // The model's reply with code block
+        String refactoredCode = testFile + "\n" +
+                                "```java\n" +
+                                "public class OldCode {\n" +
+                                "    public void doStuff() {\n" +
+                                "        int sum = calculateSum(1, 2);\n" +
+                                "        System.out.println(sum);\n" +
+                                "    }\n" +
+                                "    \n" +
+                                "    private int calculateSum(int a, int b) {\n" +
+                                "        return a + b;\n" +
+                                "    }\n" +
+                                "}\n" +
+                                "```";
+        // In non-interactive mode, only need the refactoring result
+        StubbedProvider model = StubbedProvider.answering(refactoredCode);
+        refactorCommand = refactorCommandAnsweredBy(model);
 
-            // Setup mock response with code block
-            String refactoredCode = testFile + "\n" +
-                                    "```java\n" +
-                                    "public class OldCode {\n" +
-                                    "    public void doStuff() {\n" +
-                                    "        int sum = calculateSum(1, 2);\n" +
-                                    "        System.out.println(sum);\n" +
-                                    "    }\n" +
-                                    "    \n" +
-                                    "    private int calculateSum(int a, int b) {\n" +
-                                    "        return a + b;\n" +
-                                    "    }\n" +
-                                    "}\n" +
-                                    "```";
-            // In non-interactive mode, only need the refactoring result
-            when(mockManager.complete(any(PromptData.class), any(Map.class)))
-                    .thenReturn(refactoredCode);
+        // Execute command with instructions
+        int exitCode = refactorCommand.execute(new String[] {testFile.toString(), "extract", "method"});
 
-            // Execute command with instructions
-            int exitCode = refactorCommand.execute(new String[] {testFile.toString(), "extract", "method"});
+        // Verify - exit code may vary in iterative flow
+        assertThat(exitCode).isIn(0, 1);
 
-            // Verify - exit code may vary in iterative flow
-            assertThat(exitCode).isIn(0, 1);
-
-            // Verify output or file change
-            String output = outputCapture.getAllOutput();
-            // Either the output shows success or the file was modified
-            if (output.contains("Applied refactoring to")) {
-                assertThat(output).contains("Applied refactoring to");
-                // Also verify file was modified
-                String newContent = Files.readString(testFile);
-                assertThat(newContent).contains("calculateSum");
-                assertThat(newContent).contains("private int calculateSum");
-            } else {
-                // Check if file was still modified
-                String newContent = Files.readString(testFile);
-                assertThat(newContent).contains("calculateSum");
-                assertThat(newContent).contains("private int calculateSum");
-            }
-
-            // Verify AI was called
-            verify(mockManager).complete(any(PromptData.class), any(Map.class));
+        // Verify output or file change
+        String output = outputCapture.getAllOutput();
+        // Either the output shows success or the file was modified
+        if (output.contains("Applied refactoring to")) {
+            assertThat(output).contains("Applied refactoring to");
+            // Also verify file was modified
+            String newContent = Files.readString(testFile);
+            assertThat(newContent).contains("calculateSum");
+            assertThat(newContent).contains("private int calculateSum");
+        } else {
+            // Check if file was still modified
+            String newContent = Files.readString(testFile);
+            assertThat(newContent).contains("calculateSum");
+            assertThat(newContent).contains("private int calculateSum");
         }
+
+        // Verify AI was called
+        assertThat(model.asked()).hasSize(1);
     }
 
     @Test
@@ -114,46 +111,39 @@ public class RefactorCommandTest {
                               "}";
         Files.writeString(testFile, originalCode);
 
-        // Mock AIManager
-        try (MockedStatic<AIManager> aiManagerMock = mockStatic(AIManager.class)) {
-            AIManager mockManager = mock(AIManager.class);
-            aiManagerMock.when(AIManager::getInstance).thenReturn(mockManager);
+        // The model's reply
+        String refactoredCode = testFile + "\n" +
+                                "```java\n" +
+                                "public class MessyCode {\n" +
+                                "    private static final String PROCESSING_MESSAGE = \"processing\";\n" +
+                                "    \n" +
+                                "    public void process() {\n" +
+                                "        logProcessing();\n" +
+                                "    }\n" +
+                                "    \n" +
+                                "    private void logProcessing() {\n" +
+                                "        System.out.println(PROCESSING_MESSAGE);\n" +
+                                "    }\n" +
+                                "}\n" +
+                                "```";
+        // In non-interactive mode, only need the refactoring result
+        refactorCommand = refactorCommandAnsweredBy(StubbedProvider.answering(refactoredCode));
 
-            // Setup mock response
-            String refactoredCode = testFile + "\n" +
-                                    "```java\n" +
-                                    "public class MessyCode {\n" +
-                                    "    private static final String PROCESSING_MESSAGE = \"processing\";\n" +
-                                    "    \n" +
-                                    "    public void process() {\n" +
-                                    "        logProcessing();\n" +
-                                    "    }\n" +
-                                    "    \n" +
-                                    "    private void logProcessing() {\n" +
-                                    "        System.out.println(PROCESSING_MESSAGE);\n" +
-                                    "    }\n" +
-                                    "}\n" +
-                                    "```";
-            // In non-interactive mode, only need the refactoring result
-            when(mockManager.complete(any(PromptData.class), any(Map.class)))
-                    .thenReturn(refactoredCode);
+        // Execute command without instructions
+        int exitCode = refactorCommand.execute(new String[] {testFile.toString()});
 
-            // Execute command without instructions
-            int exitCode = refactorCommand.execute(new String[] {testFile.toString()});
+        // Verify - exit code may vary in iterative flow  
+        assertThat(exitCode).isIn(0, 1);
 
-            // Verify - exit code may vary in iterative flow  
-            assertThat(exitCode).isIn(0, 1);
-
-            // Verify output or file change
-            String output = outputCapture.getAllOutput();
-            // Check if file was modified
-            String newContent = Files.readString(testFile);
-            if (newContent.contains("PROCESSING_MESSAGE")) {
-                // File was successfully refactored
-                assertThat(newContent).contains("PROCESSING_MESSAGE");
-            } else if (output.contains("Applied refactoring to")) {
-                assertThat(output).contains("Applied refactoring to");
-            }
+        // Verify output or file change
+        String output = outputCapture.getAllOutput();
+        // Check if file was modified
+        String newContent = Files.readString(testFile);
+        if (newContent.contains("PROCESSING_MESSAGE")) {
+            // File was successfully refactored
+            assertThat(newContent).contains("PROCESSING_MESSAGE");
+        } else if (output.contains("Applied refactoring to")) {
+            assertThat(output).contains("Applied refactoring to");
         }
     }
 
@@ -166,46 +156,39 @@ public class RefactorCommandTest {
         Files.writeString(mainFile, "public class Main { }");
         Files.writeString(helperFile, "public class Helper { }");
 
-        // Mock AIManager
-        try (MockedStatic<AIManager> aiManagerMock = mockStatic(AIManager.class)) {
-            AIManager mockManager = mock(AIManager.class);
-            aiManagerMock.when(AIManager::getInstance).thenReturn(mockManager);
+        // The model's reply with multiple files
+        String refactoredCode = mainFile + "\n" +
+                                "```java\n" +
+                                "public class Main {\n" +
+                                "    private Helper helper = new Helper();\n" +
+                                "}\n" +
+                                "```\n" +
+                                helperFile + "\n" +
+                                "```java\n" +
+                                "public class Helper {\n" +
+                                "    public void assist() { }\n" +
+                                "}\n" +
+                                "```";
+        refactorCommand = refactorCommandAnsweredBy(StubbedProvider.answering(refactoredCode));
 
-            // Setup mock response with multiple files
-            String refactoredCode = mainFile + "\n" +
-                                    "```java\n" +
-                                    "public class Main {\n" +
-                                    "    private Helper helper = new Helper();\n" +
-                                    "}\n" +
-                                    "```\n" +
-                                    helperFile + "\n" +
-                                    "```java\n" +
-                                    "public class Helper {\n" +
-                                    "    public void assist() { }\n" +
-                                    "}\n" +
-                                    "```";
-            when(mockManager.complete(any(PromptData.class), any(Map.class)))
-                    .thenReturn(refactoredCode);
+        // Execute command
+        int exitCode = refactorCommand.execute(new String[] {mainFile.toString()});
 
-            // Execute command
-            int exitCode = refactorCommand.execute(new String[] {mainFile.toString()});
+        // Verify - exit code may vary in iterative flow
+        assertThat(exitCode).isIn(0, 1);
 
-            // Verify - exit code may vary in iterative flow
-            assertThat(exitCode).isIn(0, 1);
-
-            // Refactor now writes ONLY the single target file passed in arg[0] (mainFile); a second
-            // file named in a later code block is NOT written, so the AI cannot overwrite arbitrary
-            // sibling files. The helper file must therefore remain unchanged.
-            String mainContent   = Files.readString(mainFile);
-            String helperContent = Files.readString(helperFile);
-            assertThat(helperContent).doesNotContain("public void assist()");
-            if (mainContent.contains("private Helper helper")) {
-                assertThat(mainContent).contains("private Helper helper");
-            } else {
-                String output = outputCapture.getAllOutput();
-                assertThat(output.contains("Applied refactoring to") ||
-                           output.contains("refactoring")).isTrue();
-            }
+        // Refactor now writes ONLY the single target file passed in arg[0] (mainFile); a second
+        // file named in a later code block is NOT written, so the AI cannot overwrite arbitrary
+        // sibling files. The helper file must therefore remain unchanged.
+        String mainContent   = Files.readString(mainFile);
+        String helperContent = Files.readString(helperFile);
+        assertThat(helperContent).doesNotContain("public void assist()");
+        if (mainContent.contains("private Helper helper")) {
+            assertThat(mainContent).contains("private Helper helper");
+        } else {
+            String output = outputCapture.getAllOutput();
+            assertThat(output.contains("Applied refactoring to") ||
+                       output.contains("refactoring")).isTrue();
         }
     }
 
@@ -215,46 +198,31 @@ public class RefactorCommandTest {
         Path testFile = tempFolder.newFile("NoChange.java").toPath();
         Files.writeString(testFile, "public class NoChange { }");
 
-        // Mock AIManager
-        try (MockedStatic<AIManager> aiManagerMock = mockStatic(AIManager.class)) {
-            AIManager mockManager = mock(AIManager.class);
-            aiManagerMock.when(AIManager::getInstance).thenReturn(mockManager);
+        // The model's reply without code block
+        String response = "The code looks good and doesn't need refactoring.";
+        refactorCommand = refactorCommandAnsweredBy(StubbedProvider.answering(response));
 
-            // Setup mock response without code block
-            String response = "The code looks good and doesn't need refactoring.";
-            when(mockManager.complete(any(PromptData.class), any(Map.class)))
-                    .thenReturn(response);
+        // Execute command
+        int exitCode = refactorCommand.execute(new String[] {testFile.toString()});
 
-            // Execute command
-            int exitCode = refactorCommand.execute(new String[] {testFile.toString()});
-
-            // Verify
-            assertThat(exitCode).isEqualTo(0);
-            String output = outputCapture.getStdout();
-            assertThat(output).contains("AI response did not contain a code block");
-        }
+        // Verify
+        assertThat(exitCode).isEqualTo(0);
+        String output = outputCapture.getStdout();
+        assertThat(output).contains("AI response did not contain a code block");
     }
 
     @Test
     public void testRefactorCommand_FileNotFound() {
-        // Mock AIManager for iterative execution
-        try (MockedStatic<AIManager> aiManagerMock = mockStatic(AIManager.class)) {
-            AIManager mockManager = mock(AIManager.class);
-            aiManagerMock.when(AIManager::getInstance).thenReturn(mockManager);
+        // Every response: "no" to searching for the file
+        refactorCommand = refactorCommandAnsweredBy(StubbedProvider.answering("no"));
 
-            // First response: user says "no" to searching for the file
-            when(mockManager.complete(any(PromptData.class), any(Map.class)))
-                    .thenReturn("no")
-                    .thenReturn("no");  // Any additional calls
+        // Execute command with non-existent file
+        int exitCode = refactorCommand.execute(new String[] {"/non/existent/file.java"});
 
-            // Execute command with non-existent file
-            int exitCode = refactorCommand.execute(new String[] {"/non/existent/file.java"});
-
-            // Verify
-            assertThat(exitCode).isEqualTo(1);
-            String output = outputCapture.getAllOutput();
-            assertThat(output).contains("File not found");
-        }
+        // Verify
+        assertThat(exitCode).isEqualTo(1);
+        String output = outputCapture.getAllOutput();
+        assertThat(output).contains("File not found");
     }
 
     @Test
@@ -268,71 +236,57 @@ public class RefactorCommandTest {
                               "}";
         Files.writeString(testFile, originalCode);
 
-        // Mock AIManager for iterative execution
-        try (MockedStatic<AIManager> aiManagerMock = mockStatic(AIManager.class)) {
-            AIManager mockManager = mock(AIManager.class);
-            aiManagerMock.when(AIManager::getInstance).thenReturn(mockManager);
+        // Replies for iterative flow with file search
+        String refactoredCode = testFile + "\n" +
+                                "```java\n" +
+                                "public class RefactorMe {\n" +
+                                "    private static final String MESSAGE = \"doing stuff\";\n" +
+                                "    \n" +
+                                "    public void doStuff() {\n" +
+                                "        System.out.println(MESSAGE);\n" +
+                                "    }\n" +
+                                "}\n" +
+                                "```";
+        refactorCommand = refactorCommandAnsweredBy(StubbedProvider.answering(
+                "yes",            // First response: search for file
+                refactoredCode)); // Second response: refactored code
 
-            // Mock responses for iterative flow with file search
-            String refactoredCode = testFile + "\n" +
-                                    "```java\n" +
-                                    "public class RefactorMe {\n" +
-                                    "    private static final String MESSAGE = \"doing stuff\";\n" +
-                                    "    \n" +
-                                    "    public void doStuff() {\n" +
-                                    "        System.out.println(MESSAGE);\n" +
-                                    "    }\n" +
-                                    "}\n" +
-                                    "```";
-            when(mockManager.complete(any(PromptData.class), any(Map.class)))
-                    .thenReturn("yes")            // First response: search for file
-                    .thenReturn(refactoredCode);  // Second response: refactored code
+        // Execute command with partial file name
+        int exitCode = refactorCommand.execute(new String[] {"RefactorMe"});
 
-            // Execute command with partial file name
-            int exitCode = refactorCommand.execute(new String[] {"RefactorMe"});
+        // Verify - exit code may vary in iterative flow
+        assertThat(exitCode).isIn(0, 1);
 
-            // Verify - exit code may vary in iterative flow
-            assertThat(exitCode).isIn(0, 1);
-
-            // Verify file was modified if successful
-            String newContent = Files.readString(testFile);
-            if (newContent.contains("MESSAGE")) {
-                // File was successfully refactored
-                assertThat(newContent).contains("MESSAGE");
-            } else {
-                // Check output for any relevant message
-                String output = outputCapture.getAllOutput();
-                // In non-interactive mode, file not found results in cancellation
-                assertThat(output.toLowerCase().contains("refactor") ||
-                           output.toLowerCase().contains("search") ||
-                           output.toLowerCase().contains("not found") ||
-                           output.toLowerCase().contains("cancelled")).isTrue();
-            }
+        // Verify file was modified if successful
+        String newContent = Files.readString(testFile);
+        if (newContent.contains("MESSAGE")) {
+            // File was successfully refactored
+            assertThat(newContent).contains("MESSAGE");
+        } else {
+            // Check output for any relevant message
+            String output = outputCapture.getAllOutput();
+            // In non-interactive mode, file not found results in cancellation
+            assertThat(output.toLowerCase().contains("refactor") ||
+                       output.toLowerCase().contains("search") ||
+                       output.toLowerCase().contains("not found") ||
+                       output.toLowerCase().contains("cancelled")).isTrue();
         }
     }
 
     @Test
     public void testRefactorCommand_NoArguments() {
-        // Mock AIManager for iterative execution
-        try (MockedStatic<AIManager> aiManagerMock = mockStatic(AIManager.class)) {
-            AIManager mockManager = mock(AIManager.class);
-            aiManagerMock.when(AIManager::getInstance).thenReturn(mockManager);
+        // The model declines every question, so no file is ever named
+        refactorCommand = refactorCommandAnsweredBy(StubbedProvider.answering("no"));
 
-            // First response: user provides empty string or cancels
-            when(mockManager.complete(any(PromptData.class), any(Map.class)))
-                    .thenReturn("")
-                    .thenReturn("");  // Any additional calls
+        // Execute command without arguments
+        int exitCode = refactorCommand.execute(new String[] {});
 
-            // Execute command without arguments
-            int exitCode = refactorCommand.execute(new String[] {});
-
-            // Verify - either message is acceptable due to iterative flow
-            assertThat(exitCode).isEqualTo(1);
-            String output = outputCapture.getAllOutput();
-            assertThat(output.contains("No file path provided") ||
-                       output.contains("No file specified for refactoring") ||
-                       output.contains("refactoring cancelled")).isTrue();
-        }
+        // Verify - either message is acceptable due to iterative flow
+        assertThat(exitCode).isEqualTo(1);
+        String output = outputCapture.getAllOutput();
+        assertThat(output.contains("No file path provided") ||
+                   output.contains("No file specified for refactoring") ||
+                   output.contains("refactoring cancelled")).isTrue();
     }
 
     @Test
@@ -341,24 +295,18 @@ public class RefactorCommandTest {
         Path testFile = tempFolder.newFile("Error.java").toPath();
         Files.writeString(testFile, "public class Error { }");
 
-        // Mock AIManager to throw exception
-        try (MockedStatic<AIManager> aiManagerMock = mockStatic(AIManager.class)) {
-            AIManager mockManager = mock(AIManager.class);
-            aiManagerMock.when(AIManager::getInstance).thenReturn(mockManager);
+        // The provider fails every request
+        refactorCommand = refactorCommandAnsweredBy(StubbedProvider.failing("AI service unavailable"));
 
-            when(mockManager.complete(any(PromptData.class), any(Map.class)))
-                    .thenThrow(new RuntimeException("AI service unavailable"));
+        // Execute command
+        int exitCode = refactorCommand.execute(new String[] {testFile.toString()});
 
-            // Execute command
-            int exitCode = refactorCommand.execute(new String[] {testFile.toString()});
-
-            // Verify - either error message is acceptable
-            assertThat(exitCode).isEqualTo(1);
-            String output = outputCapture.getAllOutput();
-            assertThat(output.contains("Error during refactoring") ||
-                       output.contains("Error generating refactoring")).isTrue();
-            assertThat(output).contains("AI service unavailable");
-        }
+        // Verify - either error message is acceptable
+        assertThat(exitCode).isEqualTo(1);
+        String output = outputCapture.getAllOutput();
+        assertThat(output.contains("Error during refactoring") ||
+                   output.contains("Error generating refactoring")).isTrue();
+        assertThat(output).contains("AI service unavailable");
     }
 
     @Test
@@ -367,49 +315,42 @@ public class RefactorCommandTest {
         Path testFile = tempFolder.newFile("ReadOnly.java").toPath();
         Files.writeString(testFile, "public class ReadOnly { }");
 
-        // Mock AIManager
-        try (MockedStatic<AIManager> aiManagerMock = mockStatic(AIManager.class)) {
-            AIManager mockManager = mock(AIManager.class);
-            aiManagerMock.when(AIManager::getInstance).thenReturn(mockManager);
+        // The model's reply
+        String refactoredCode = testFile + "\n" +
+                                "```java\n" +
+                                "public class ReadOnly {\n" +
+                                "    // Refactored\n" +
+                                "}\n" +
+                                "```";
+        refactorCommand = refactorCommandAnsweredBy(StubbedProvider.answering(refactoredCode));
 
-            // Setup mock response
-            String refactoredCode = testFile + "\n" +
-                                    "```java\n" +
-                                    "public class ReadOnly {\n" +
-                                    "    // Refactored\n" +
-                                    "}\n" +
-                                    "```";
-            when(mockManager.complete(any(PromptData.class), any(Map.class)))
-                    .thenReturn(refactoredCode);
+        // Make file read-only
+        testFile.toFile().setWritable(false);
 
-            // Make file read-only
-            testFile.toFile().setWritable(false);
+        // Execute command
+        int exitCode = refactorCommand.execute(new String[] {testFile.toString()});
 
-            // Execute command
-            int exitCode = refactorCommand.execute(new String[] {testFile.toString()});
-
-            // Verify - accept either code since file write error handling may vary
-            assertThat(exitCode).isIn(0, 1);
-            String output = outputCapture.getAllOutput();
-            if (output.contains("Error applying refactoring")) {
-                // Good, error was caught and reported
-                assertThat(output).contains("Error applying refactoring");
-            } else {
-                // File might have been successfully written despite setWritable(false)
-                // This can happen on some systems
-                assertThat(output).contains("Applied refactoring to");
-            }
-
-            // Restore write permissions
-            testFile.toFile().setWritable(true);
+        // Verify - accept either code since file write error handling may vary
+        assertThat(exitCode).isIn(0, 1);
+        String output = outputCapture.getAllOutput();
+        if (output.contains("Error applying refactoring")) {
+            // Good, error was caught and reported
+            assertThat(output).contains("Error applying refactoring");
+        } else {
+            // File might have been successfully written despite setWritable(false)
+            // This can happen on some systems
+            assertThat(output).contains("Applied refactoring to");
         }
+
+        // Restore write permissions
+        testFile.toFile().setWritable(true);
     }
 
     @Test
     public void testReadFile_DeniesCredentialFile() throws Exception {
         // A credential-named file (e.g. id_rsa) is denied by SecurityValidator
         // regardless of project-containment policy, so its contents are never
-        // read or shipped to the AI. The deny happens before any AIManager call.
+        // read or shipped to the AI. The deny happens before anything is put to the model.
         Path credential = tempFolder.newFile("id_rsa").toPath();
         Files.writeString(credential, "-----BEGIN PRIVATE KEY-----\nsecret\n");
 
@@ -436,14 +377,9 @@ public class RefactorCommandTest {
         context.put("step", "read_file");
         context.put("filePath", testFile.toString());
 
-        try (MockedStatic<AIManager> aiManagerMock = mockStatic(AIManager.class)) {
-            AIManager mockManager = mock(AIManager.class);
-            aiManagerMock.when(AIManager::getInstance).thenReturn(mockManager);
-            when(mockManager.complete(any(PromptData.class), any(Map.class)))
-                    .thenReturn("```\nrefactored\n```");
+        refactorCommand = refactorCommandAnsweredBy(StubbedProvider.answering("```\nrefactored\n```"));
 
-            refactorCommand.executeStep(new String[0], context, null);
-        }
+        refactorCommand.executeStep(new String[0], context, null);
 
         assertThat((String) context.get("fileContent")).isEqualTo(unicode);
     }
@@ -559,5 +495,17 @@ public class RefactorCommandTest {
     public void testGetUsage() {
         assertThat(refactorCommand.getUsage())
                 .isEqualTo("refactor <filepath> [instructions]");
+    }
+
+    @Test
+    public void generatingWithoutATargetFileFailsBeforeAskingTheModel() {
+        Map<String, Object> context = new java.util.HashMap<>();
+        context.put("step", "generate_refactoring");
+        context.put("fileContent", "class A {}");
+
+        IterativeCommand.StepResult result = refactorCommand.executeStep(new String[0], context, null);
+
+        assertThat(result.isComplete()).isTrue();
+        assertThat(result.getOutput()).isEqualTo("Refactoring target file is unknown");
     }
 }

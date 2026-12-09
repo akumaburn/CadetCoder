@@ -1,13 +1,10 @@
 package com.eonmux.cadetcoder.context;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
 import com.eonmux.cadetcoder.config.Configuration;
-import org.junit.After;
-import org.junit.Before;
+import com.eonmux.cadetcoder.security.SecurityValidator;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import org.mockito.MockedStatic;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -15,9 +12,6 @@ import java.nio.file.Path;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 /**
  * {@code context.priorityFiles} names the files that go in front of the model every time.
@@ -43,24 +37,9 @@ public class TheFilesTheProjectAlwaysWantsInContextTest {
     @Rule
     public TemporaryFolder project = new TemporaryFolder();
 
-    private MockedStatic<ConfigManager> configManager;
-    private Configuration               config;
-
-    @Before
-    public void setUp() {
-        config = new Configuration();
-
-        ConfigManager configured = mock(ConfigManager.class);
-        when(configured.getConfig()).thenReturn(config);
-
-        configManager = mockStatic(ConfigManager.class);
-        configManager.when(ConfigManager::getInstance).thenReturn(configured);
-    }
-
-    @After
-    public void tearDown() {
-        configManager.close();
-    }
+    private final Configuration config = new Configuration();
+    private final ContextFiles  files  = new ContextFiles(config.getContext(),
+                                                          new SecurityValidator(config.getSecurity()));
 
     @Test
     public void aConfiguredFileIsIncludedWhenTheRequestNeverMentionsIt() throws IOException {
@@ -169,11 +148,11 @@ public class TheFilesTheProjectAlwaysWantsInContextTest {
 
     @Test
     public void nothingIsWantedByNothing() {
-        assertThat(ContextFiles.forRequest(null, null)).isEmpty();
+        assertThat(files.forRequest(null, null)).isEmpty();
     }
 
     private List<Path> forRequest(String request) {
-        return ContextFiles.forRequest(request, project.getRoot().toPath());
+        return files.forRequest(request, project.getRoot().toPath());
     }
 
     private Path file(String name, String content) throws IOException {

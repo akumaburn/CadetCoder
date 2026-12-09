@@ -2,6 +2,7 @@ package com.eonmux.cadetcoder.commands;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * The {@code SEARCH}/{@code REPLACE} block format, read and applied.
@@ -12,7 +13,7 @@ import java.util.List;
  * blocks do not close is unparseable, and a {@code SEARCH} that is not in the file describes an
  * edit to something that is not there -- in both cases the model was describing a file other than
  * the one on disk. Applying what could be matched would leave a file half-edited in a way nothing
- * downstream can detect, so the answer is {@code null} and the file is left alone.</p>
+ * downstream can detect, so nothing is applied and the file is left alone.</p>
  *
  * <h2>Why the divider is seven characters and not five</h2>
  *
@@ -53,35 +54,55 @@ final class SearchReplaceBlocks {
      * >>>>>>> REPLACE}.</p>
      *
      * @param body the fenced block's contents
-     * @return the pairs, or {@code null} when markers are present but a block does not close
+     * @return the pairs; empty when the body holds no block, or when any block does not close,
+     *         because applying the blocks before a broken one would leave the file half-edited
      */
     static List<String[]> parse(String body) {
         List<String[]> blocks = new ArrayList<>();
         // Split on CRLF or LF so a CRLF response body still matches an LF-on-disk file.
         String[]       lines  = body.split("\r?\n", -1);
         int            i      = 0;
-
         while (i < lines.length) {
             if (!isFence(lines[i], '<', "SEARCH")) {
                 i++;
                 continue;
             }
-            i++; // consume the SEARCH marker line
-
-            StringBuilder search = new StringBuilder();
-            i = readUntil(lines, i, search, line -> isDivider(line));
-            if (i < 0) {
-                return null;
+            Optional<Block> block = readBlock(lines, i + 1);
+            if (block.isEmpty()) {
+                return List.of();
             }
-            StringBuilder replace = new StringBuilder();
-            i = readUntil(lines, i, replace, line -> isFence(line, '>', "REPLACE"));
-            if (i < 0) {
-                return null;
-            }
-            blocks.add(new String[] {withoutTrailingNewline(search.toString()),
-                                     withoutTrailingNewline(replace.toString())});
+            blocks.add(block.get().pair());
+            i = block.get().next();
         }
-        return blocks.isEmpty() ? null : blocks;
+        return blocks;
+    }
+
+    /** One block's {@code [search, replace]} pair, and the index of the line after it. */
+    private record Block(String[] pair, int next) {
+    }
+
+    /**
+     * Reads one block's two halves, starting just after its {@code SEARCH} marker line.
+     *
+     * @param lines every line of the body
+     * @param from  the index of the line after the {@code SEARCH} marker
+     * @return the block, or empty when the body ends before it closes
+     */
+    private static Optional<Block> readBlock(String[] lines, int from) {
+        StringBuilder search  = new StringBuilder();
+        int           divided = readUntil(lines, from, search, SearchReplaceBlocks::isDivider);
+        if (divided < 0) {
+            return Optional.empty();
+        }
+        StringBuilder replace = new StringBuilder();
+        int           closed  = readUntil(lines, divided, replace,
+                                          line -> isFence(line, '>', "REPLACE"));
+        if (closed < 0) {
+            return Optional.empty();
+        }
+        String[] pair = {withoutTrailingNewline(search.toString()),
+                         withoutTrailingNewline(replace.toString())};
+        return Optional.of(new Block(pair, closed));
     }
 
     /**

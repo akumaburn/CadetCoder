@@ -2,6 +2,7 @@ package com.eonmux.cadetcoder.commands;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.List;
 
@@ -65,6 +66,6 @@ final class GrepLines {
 
     /** Every line this file contributes, in file order. */
     List<GrepMatch> collected() {
-        return collected;
+        return Collections.unmodifiableList(collected);
     }
 }

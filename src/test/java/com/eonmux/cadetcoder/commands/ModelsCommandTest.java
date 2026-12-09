@@ -2,10 +2,13 @@ package com.eonmux.cadetcoder.commands;
 
 import com.eonmux.cadetcoder.ai.providers.ProviderConnector;
 import com.eonmux.cadetcoder.ai.providers.ProviderRegistry;
-import com.eonmux.cadetcoder.config.ConfigManager;
-import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.config.AiConfig;
+import com.eonmux.cadetcoder.config.CadetHome;
+import com.eonmux.cadetcoder.config.ConfigStore;
 import com.eonmux.cadetcoder.test.PinnedCatalog;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
+import com.eonmux.cadetcoder.testing.TestServices;
+import com.eonmux.cadetcoder.ui.ConsoleNotices;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -13,9 +16,9 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import java.io.File;
-import java.lang.reflect.Field;
 import java.nio.file.Path;
 import java.util.Map;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -25,31 +28,32 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class ModelsCommandTest {
 
+    /** The id a model listing from a gateway that routes by conversation would carry. */
+    private static final Supplier<String> SESSION = () -> "session-under-test";
+
     @Rule
     public TemporaryFolder tempFolder = new TemporaryFolder();
 
+    private Path              home;
+    private TestServices      services;
+    private ConfigStore       store;
     private ModelsCommand     modelsCommand;
     private TestOutputCapture outputCapture;
     private String            originalUserHome;
-    private String            originalBaseDir;
 
     @Before
-    public void setUp() throws Exception {
-        modelsCommand = new ModelsCommand();
+    public void setUp() {
+        // Process-wide, and outlives this class unless it is put back: surefire runs every test in
+        // one reused fork, so whatever is left here is what the next 90-odd classes see.
+        originalUserHome = System.getProperty("user.home");
+        System.setProperty("user.home", tempFolder.getRoot().getAbsolutePath());
+
+        home          = tempFolder.getRoot().toPath().resolve(".cadet");
+        services      = TestServices.create(home);
+        store         = services.services().config();
+        modelsCommand = services.command(ModelsCommand.class);
         outputCapture = new TestOutputCapture();
         outputCapture.startCapture();
-
-        // Both are process-wide and both outlive this class unless they are put back: surefire
-        // runs every test in one reused fork, so whatever is left here is what the next 90-odd
-        // classes see.
-        originalUserHome = System.getProperty("user.home");
-        originalBaseDir  = Configuration.defaultBaseDir;
-        System.setProperty("user.home", tempFolder.getRoot().getAbsolutePath());
-        Configuration.defaultBaseDir = tempFolder.getRoot().getAbsolutePath() + "/.cadet";
-
-        java.lang.reflect.Field configInstance = ConfigManager.class.getDeclaredField("instance");
-        configInstance.setAccessible(true);
-        configInstance.set(null, null);
     }
 
     @After
@@ -58,7 +62,6 @@ public class ModelsCommandTest {
         if (originalUserHome != null) {
             System.setProperty("user.home", originalUserHome);
         }
-        Configuration.defaultBaseDir = originalBaseDir;
     }
 
     @Test
@@ -92,28 +95,22 @@ public class ModelsCommandTest {
      * is worth being able to check before it costs a run.</p>
      */
     @Test
-    public void current_saysWhatTheInputWindowIsAndWhereItCameFrom() throws Exception {
-        Configuration.AiConfig ai = ConfigManager.getInstance().getConfig().getAi();
+    public void current_saysWhatTheInputWindowIsAndWhereItCameFrom() {
+        AiConfig ai = store.getConfig().getAi();
         ai.setProvider("anthropic");
         ai.setModel("claude-sonnet-4-5");
         ai.setContextTokens(0);
         // Pinned, because models.dev retires a model and the live catalog then has no entry to
         // name; the window's source is what this test is about.
-        try (PinnedCatalog pin = PinnedCatalog.of(Map.of("anthropic", PinnedCatalog.provider(
-                PinnedCatalog.model("claude-sonnet-4-5", 200_000, 64_000))))) {
-            assertThat(modelsCommand.execute(new String[] {"current"})).isEqualTo(0);
+        PinnedCatalog.pin(services.services().baseDir(), Map.of("anthropic", PinnedCatalog.provider(
+                PinnedCatalog.model("claude-sonnet-4-5", 200_000, 64_000))));
 
-            assertThat(outputCapture.getAllOutput())
-                    .contains("Window:")
-                    .contains("input tokens")
-                    .contains("published for anthropic/claude-sonnet-4-5");
-        } finally {
-            // The singleton outlives this class, and what was set here is not what the next one
-            // should see.
-            Field configInstance = ConfigManager.class.getDeclaredField("instance");
-            configInstance.setAccessible(true);
-            configInstance.set(null, null);
-        }
+        assertThat(modelsCommand.execute(new String[] {"current"})).isEqualTo(0);
+
+        assertThat(outputCapture.getAllOutput())
+                .contains("Window:")
+                .contains("input tokens")
+                .contains("published for anthropic/claude-sonnet-4-5");
     }
 
     @Test
@@ -139,7 +136,7 @@ public class ModelsCommandTest {
         assertThat(exitCode).isEqualTo(0);
         assertThat(outputCapture.getAllOutput()).contains("Active model set to local/llama-test");
 
-        Configuration.AiConfig ai = ConfigManager.getInstance().getConfig().getAi();
+        AiConfig ai = store.getConfig().getAi();
         assertThat(ai.getProvider()).isEqualTo("local");
         assertThat(ai.getModel()).isEqualTo("llama-test");
     }
@@ -152,20 +149,20 @@ public class ModelsCommandTest {
         String out = outputCapture.getAllOutput();
         assertThat(out).contains("No credential found for anthropic");
         assertThat(out).contains("Active model set to anthropic/claude-test");
-        assertThat(ConfigManager.getInstance().getConfig().getAi().getProvider()).isEqualTo("anthropic");
+        assertThat(store.getConfig().getAi().getProvider()).isEqualTo("anthropic");
     }
 
     /**
      * config-models-4: the success confirmation emitted by {@code applyActiveModel} must not
      * disclose the absolute on-disk config path. (The catalog/path message originates in
-     * ConfigManager.saveConfig, owned elsewhere; this asserts the command-level message stays
+     * ConfigStore.saveConfig, owned elsewhere; this asserts the command-level message stays
      * path-free.)
      */
     @Test
     public void use_successMessage_doesNotDiscloseConfigPath() {
         modelsCommand.execute(new String[] {"use", "local", "llama-test"});
 
-        String configPath = Configuration.defaultBaseDir;
+        String configPath = home.toString();
         // The "Active model set to ..." confirmation line must not embed the config directory.
         for (String line : outputCapture.getAllOutput().split("\\R")) {
             if (line.contains("Active model set to")) {
@@ -181,19 +178,16 @@ public class ModelsCommandTest {
      */
     @Test
     public void use_whenSaveFails_reportsErrorAndReturnsNonZero() throws Exception {
-        // Force ConfigManager to materialise so we can corrupt its target path.
-        ConfigManager manager = ConfigManager.getInstance();
-
-        // Point the private config path at a location whose parent is a regular file, so
-        // Files.createDirectories(parent) fails and saveConfig() returns false.
-        File blockingFile = tempFolder.newFile("blocking-parent");
-        Path unwritable = blockingFile.toPath().resolve("nested").resolve("config.json");
-
-        Field configPathField = ConfigManager.class.getDeclaredField("configPath");
-        configPathField.setAccessible(true);
-        configPathField.set(manager, unwritable);
-
-        int exitCode = modelsCommand.execute(new String[] {"use", "local", "llama-test"});
+        // A configuration file whose directory sits under a regular file can never be written, so
+        // every save of a store opened on it fails.
+        File        blockingFile = tempFolder.newFile("blocking-parent");
+        Path        unwritable   = blockingFile.toPath().resolve("nested").resolve("config.json");
+        ConfigStore unsaveable   = ConfigStore.openNamed(unwritable,
+                                                         new CadetHome(tempFolder.newFolder("home").toPath()),
+                                                         new ConsoleNotices());
+        ModelsCommand models = new ModelsCommand(new ProviderSettings(
+                unsaveable, SESSION, services.directory(), services.completions()));
+        int exitCode = models.execute(new String[] {"use", "local", "llama-test"});
 
         assertThat(exitCode).isEqualTo(1);
         String out = outputCapture.getAllOutput();
@@ -216,23 +210,23 @@ public class ModelsCommandTest {
      */
     @Test
     public void theTableSaysWhereZeroRetentionActuallyBites() {
-        ProviderRegistry registry     = ProviderRegistry.getInstance();
+        ProviderRegistry registry     = new ProviderRegistry();
         ProviderConnector commandcode = registry.get("commandcode");
         ProviderConnector openrouter  = registry.get("openrouter");
         ProviderConnector openai      = registry.get("openai");
         ProviderConnector xai         = registry.get("xai");
 
-        assertThat(ModelsCommand.retentionLabel(commandcode, true)).isEqualTo("zero retention");
-        assertThat(ModelsCommand.retentionLabel(openrouter, true)).isEqualTo("zero retention");
-        assertThat(ModelsCommand.retentionLabel(commandcode, false)).contains("off");
+        assertThat(ConnectorTable.retentionLabel(commandcode)).isEqualTo("zero retention");
+        assertThat(ConnectorTable.retentionLabel(openrouter)).isEqualTo("zero retention");
+        assertThat(ConnectorTable.retentionLabelWhileOff(commandcode)).contains("off");
 
         // OpenAI has no per-request zero retention: store=false is all a request can say, and
         // calling that "zero retention" would report a guarantee OpenAI never gave.
-        assertThat(ModelsCommand.retentionLabel(openai, true)).isEqualTo("no storage");
-        assertThat(ModelsCommand.retentionLabel(openai, false)).contains("off");
+        assertThat(ConnectorTable.retentionLabel(openai)).isEqualTo("no storage");
+        assertThat(ConnectorTable.retentionLabelWhileOff(openai)).contains("off");
 
         // Nothing to ask of it, so the setting changes nothing either way.
-        assertThat(ModelsCommand.retentionLabel(xai, true)).isEqualTo("provider default");
-        assertThat(ModelsCommand.retentionLabel(xai, false)).isEqualTo("provider default");
+        assertThat(ConnectorTable.retentionLabel(xai)).isEqualTo("provider default");
+        assertThat(ConnectorTable.retentionLabelWhileOff(xai)).isEqualTo("provider default");
     }
 }

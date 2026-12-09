@@ -1,7 +1,7 @@
 package com.eonmux.cadetcoder.commands;
 
 import com.eonmux.cadetcoder.ui.Glyphs;
-import com.eonmux.cadetcoder.ui.TuiThemeManager;
+import com.eonmux.cadetcoder.ui.TuiThemes;
 
 import dev.tamboui.buffer.Buffer;
 import dev.tamboui.layout.Rect;
@@ -43,10 +43,18 @@ public class TheInputLineDrawsWhatIsBeingTypedTest {
         return state;
     }
 
-    private String draw(TextInputState state, ShellInputLine.View view) {
+    private static ShellInputLine.View idle(TextInputState state, String ghostText) {
+        return new ShellInputLine.View(state, false, null, ghostText, false);
+    }
+
+    private static ShellInputLine.View asking(TextInputState state, String question) {
+        return new ShellInputLine.View(state, true, question, "", false);
+    }
+
+    private String draw(ShellInputLine.View view) {
         Buffer buffer = Buffer.empty(new Rect(0, 0, WIDTH, HEIGHT));
         Frame  frame  = Frame.forTesting(buffer);
-        inputLine.render(frame, frame.area(), TuiThemeManager.getCurrentTheme(), state, view);
+        inputLine.render(frame, frame.area(), TuiThemes.getTheme(TuiThemes.DEFAULT_THEME), view);
         return text(buffer);
     }
 
@@ -63,14 +71,14 @@ public class TheInputLineDrawsWhatIsBeingTypedTest {
 
     @Test
     public void whatHasBeenTypedIsOnScreen() {
-        assertThat(draw(typed("/ls src"), new ShellInputLine.View(false, null, "")))
+        assertThat(draw(idle(typed("/ls src"), "")))
                 .contains("/ls src");
     }
 
     @Test
     public void aSecretIsDrawnAsOneMarkPerCharacter() {
-        String drawn = draw(typed("sekret-key"),
-                            new ShellInputLine.View(true, "Paste the API key", "-key-more", true));
+        String drawn = draw(new ShellInputLine.View(typed("sekret-key"), true, "Paste the API key",
+                                                    "-key-more", true));
 
         assertThat(drawn).doesNotContain("sekret")
                          .doesNotContain("key-more")
@@ -79,19 +87,19 @@ public class TheInputLineDrawsWhatIsBeingTypedTest {
 
     @Test
     public void theHeadingNamesWhereCommandsWillRun() {
-        assertThat(draw(typed(""), new ShellInputLine.View(false, null, ""))).contains("Command");
+        assertThat(draw(idle(typed(""), ""))).contains("Command");
     }
 
     @Test
     public void theSuggestionIsDrawnAfterWhatHasBeenTyped() {
-        String drawn = draw(typed("/mod"), new ShellInputLine.View(false, null, "els"));
+        String drawn = draw(idle(typed("/mod"), "els"));
 
         assertThat(drawn).contains("/models");
     }
 
     @Test
     public void thereIsNoSuggestionWhenThereIsNothingToSuggest() {
-        String drawn = draw(typed("/models"), new ShellInputLine.View(false, null, ""));
+        String drawn = draw(idle(typed("/models"), ""));
 
         assertThat(drawn).contains("/models");
     }
@@ -103,7 +111,7 @@ public class TheInputLineDrawsWhatIsBeingTypedTest {
         TextInputState state = typed("/models");
         state.moveCursorToStart();
 
-        String drawn = draw(state, new ShellInputLine.View(false, null, " select"));
+        String drawn = draw(idle(state, " select"));
 
         assertThat(drawn).doesNotContain("select");
     }
@@ -112,8 +120,7 @@ public class TheInputLineDrawsWhatIsBeingTypedTest {
     public void aPromptReplacesTheHeadingAndTheHint() {
         // The placeholder explains how to type a command; while a command is asking a question, that
         // is not what the row is for.
-        String drawn = draw(typed(""),
-                            new ShellInputLine.View(true, "Overwrite src/Main.java?", ""));
+        String drawn = draw(asking(typed(""), "Overwrite src/Main.java?"));
 
         assertThat(drawn).contains("Overwrite src/Main.java?");
         assertThat(drawn).doesNotContain("Type '/'");
@@ -121,7 +128,7 @@ public class TheInputLineDrawsWhatIsBeingTypedTest {
 
     @Test
     public void anIdleLineOffersTheHint() {
-        String drawn = draw(typed(""), new ShellInputLine.View(false, null, ""));
+        String drawn = draw(idle(typed(""), ""));
 
         assertThat(drawn).contains("Type '/'");
     }
@@ -131,25 +138,38 @@ public class TheInputLineDrawsWhatIsBeingTypedTest {
         Buffer buffer = Buffer.empty(new Rect(0, 0, WIDTH, HEIGHT));
         Frame  frame  = Frame.forTesting(buffer);
 
-        inputLine.render(frame, frame.area(), TuiThemeManager.getCurrentTheme(), typed("/ls"),
-                         new ShellInputLine.View(false, null, ""));
+        inputLine.render(frame, frame.area(), TuiThemes.getTheme(TuiThemes.DEFAULT_THEME),
+                         idle(typed("/ls"), ""));
 
         assertThat(frame.cursorPosition()).isPresent();
     }
 
     @Test
     public void anInputLineWithNoRoomDrawsNothingRatherThanFailing() {
-        Buffer buffer = Buffer.empty(new Rect(0, 0, WIDTH, HEIGHT));
-        Frame  frame  = Frame.forTesting(buffer);
         TextInputState state = typed("/ls");
 
-        // A terminal mid-resize hands out degenerate rectangles.
-        inputLine.render(frame, new Rect(0, 0, 0, 0), TuiThemeManager.getCurrentTheme(), state,
-                         new ShellInputLine.View(false, null, "rc"));
-        inputLine.render(frame, new Rect(0, 0, WIDTH, 1), TuiThemeManager.getCurrentTheme(), state,
-                         new ShellInputLine.View(false, null, "rc"));
-        inputLine.render(frame, new Rect(0, 0, 1, HEIGHT), TuiThemeManager.getCurrentTheme(), state,
-                         new ShellInputLine.View(false, null, "rc"));
+        // A terminal mid-resize hands out degenerate rectangles; each is drawn in, or not at all,
+        // and nothing lands outside it.
+        for (Rect area : new Rect[] {new Rect(0, 0, 0, 0), new Rect(0, 0, WIDTH, 1), new Rect(0, 0, 1, HEIGHT)}) {
+            Buffer buffer = Buffer.empty(new Rect(0, 0, WIDTH, HEIGHT));
+            inputLine.render(Frame.forTesting(buffer), area, TuiThemes.getTheme(TuiThemes.DEFAULT_THEME),
+                             idle(state, "rc"));
+
+            assertThat(drawnOutside(buffer, area)).as("drawn outside %s", area).isBlank();
+        }
+    }
+
+    /** @return every symbol drawn outside {@code area}, which a region must leave alone */
+    private static String drawnOutside(Buffer buffer, Rect area) {
+        StringBuilder out = new StringBuilder();
+        for (int y = 0; y < buffer.height(); y++) {
+            for (int x = 0; x < buffer.width(); x++) {
+                if (!area.contains(x, y)) {
+                    out.append(buffer.get(x, y).symbol());
+                }
+            }
+        }
+        return out.toString();
     }
 
     @Test
@@ -157,8 +177,7 @@ public class TheInputLineDrawsWhatIsBeingTypedTest {
         Buffer buffer = Buffer.empty(new Rect(0, 0, WIDTH, HEIGHT));
         Frame  frame  = Frame.forTesting(buffer);
 
-        inputLine.render(frame, frame.area(), null, typed("/ls src"),
-                         new ShellInputLine.View(false, null, ""));
+        inputLine.render(frame, frame.area(), null, idle(typed("/ls src"), ""));
 
         assertThat(text(buffer)).contains("/ls src");
     }
@@ -167,7 +186,7 @@ public class TheInputLineDrawsWhatIsBeingTypedTest {
     public void aRuleSeparatesWhatIsBeingTypedFromWhatHasHappened() {
         // The console above ends where this begins, and nothing else on the screen says so: the
         // heading reads as one more line of output without it.
-        String[] rows = draw(typed(""), new ShellInputLine.View(false, null, "")).split("\n");
+        String[] rows = draw(idle(typed(""), "")).split("\n");
 
         assertThat(rows[0].strip()).isEqualTo(Glyphs.ASCII.rule(WIDTH));
         assertThat(rows[1]).contains("Command");
@@ -175,7 +194,7 @@ public class TheInputLineDrawsWhatIsBeingTypedTest {
 
     @Test
     public void theRuleIsDrawnAboveAquestionToo() {
-        String[] rows = draw(typed(""), new ShellInputLine.View(true, "Run it anyway?", ""))
+        String[] rows = draw(asking(typed(""), "Run it anyway?"))
                 .split("\n");
 
         assertThat(rows[0].strip()).isEqualTo(Glyphs.ASCII.rule(WIDTH));

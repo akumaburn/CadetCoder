@@ -1,18 +1,18 @@
 package com.eonmux.cadetcoder.ai.parsing;
 
-
-import java.util.Map;
-import java.util.HashMap;
-import java.util.Set;
-import java.util.LinkedHashSet;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Represents a single parsed action from an AI response.
  * This class encapsulates command, parameters, reasoning, and validation results.
  */
-public class ParsedAction {
+public final class ParsedAction {
     
     public enum ValidationResult {
         VALID,              // Action is valid and ready for execution
@@ -35,8 +35,8 @@ public class ParsedAction {
         this(command, parameters, reasoning, 1.0, ValidationResult.VALID, null);
     }
     
-    public ParsedAction(String command, Map<String, Object> parameters, String reasoning, 
-                       double confidence, ValidationResult validation, String validationMessage) {
+    private ParsedAction(String command, Map<String, Object> parameters, String reasoning,
+                         double confidence, ValidationResult validation, String validationMessage) {
         this.command = command != null ? command.toLowerCase().trim() : "";
         this.parameters = new HashMap<>(parameters != null ? parameters : new HashMap<>());
         this.reasoning = reasoning != null ? reasoning.trim() : "";
@@ -46,15 +46,17 @@ public class ParsedAction {
         this.metadata = new HashMap<>();
     }
     
-    // Builder pattern for complex construction
+    /**
+     * Collects one action's parts step by step. Not thread-safe; each parse builds its own.
+     */
     public static class Builder {
-        private String command;
-        private Map<String, Object> parameters = new HashMap<>();
-        private String reasoning;
-        private double confidence = 1.0;
-        private ValidationResult validation = ValidationResult.VALID;
-        private String validationMessage;
-        private Map<String, Object> metadata = new HashMap<>();
+        private final String              command;
+        private       Map<String, Object> parameters = new HashMap<>();
+        private       String              reasoning;
+        private       double              confidence = 1.0;
+        private       ValidationResult    validation = ValidationResult.VALID;
+        private       String              validationMessage;
+        private final Map<String, Object> metadata   = new HashMap<>();
         
         public Builder(String command) {
             this.command = command;
@@ -92,9 +94,8 @@ public class ParsedAction {
         }
         
         public ParsedAction build() {
-            ParsedAction action = new ParsedAction(command, parameters, reasoning, confidence, validation, validationMessage);
-            action.metadata.putAll(this.metadata);
-            return action;
+            return new ParsedAction(command, parameters, reasoning, confidence, validation, validationMessage)
+                    .carrying(metadata);
         }
     }
     
@@ -187,13 +188,8 @@ public class ParsedAction {
     }
     
     public boolean requiresFileAccess() {
-        Map<String, Object> byNormalizedKey = normalizedKeys(parameters);
-        for (String key : FILE_PATH_KEYS) {
-            if (byNormalizedKey.get(key) != null) {
-                return true;
-            }
-        }
-        return false;
+        Map<String, Object> byNormalizedKey = ParameterValues.normalizedKeys(parameters);
+        return FILE_PATH_KEYS.stream().anyMatch(key -> byNormalizedKey.get(key) != null);
     }
 
     public String getFilePath() {
@@ -207,24 +203,18 @@ public class ParsedAction {
      * to be answerable only from a built {@link ParsedAction}, which is why every parser validating
      * a set of parameters kept a shortened copy of this list instead -- see {@link FilePathRule}.</p>
      *
+     * <p>Matched on the normalised spelling, so file_path, filePath, FilePath and file-path are one
+     * key: which of them a model writes is a house style, not a different parameter. The scalar
+     * aliases come first, then the list-valued ones, of which the first path is read: the harness
+     * runs one file per iteration and the model requests the remainder on the next turn.</p>
+     *
      * @param parameters the parameters as the model wrote them
      * @return the path the dispatcher would use, or {@code null} if there is none to use
      */
     static String filePathIn(Map<String, Object> parameters) {
-        // Matched on the normalised spelling, so file_path, filePath, FilePath and file-path are one
-        // key: which of them a model writes is a house style, not a different parameter.
-        Map<String, Object> byNormalizedKey = normalizedKeys(parameters);
-        // Scalar aliases first, in priority order.
-        for (String key : new String[] {"filepath", "path", "filename", "file"}) {
-            String path = firstPathString(byNormalizedKey.get(key));
-            if (path != null) {
-                return path;
-            }
-        }
-        // List-valued aliases (e.g. {"files": ["a","b"]}) — read the first path; the harness runs one
-        // file per iteration and the model requests the remainder on the next turn.
-        for (String key : new String[] {"files", "paths"}) {
-            String path = firstPathString(byNormalizedKey.get(key));
+        Map<String, Object> byNormalizedKey = ParameterValues.normalizedKeys(parameters);
+        for (String key : FILE_PATH_KEYS) {
+            String path = ParameterValues.firstPathString(byNormalizedKey.get(key));
             if (path != null) {
                 return path;
             }
@@ -232,127 +222,10 @@ public class ParsedAction {
         return null;
     }
 
-    /**
-     * Extracts a usable, trimmed path string from a parameter value that may be a plain String or a
-     * {@code List} (in which case the first non-blank element is used). Returns {@code null} when no
-     * non-blank path is available.
-     */
-    static String firstPathString(Object value) {
-        if (value instanceof java.util.Collection) {
-            for (Object element : (java.util.Collection<?>) value) {
-                String text = scalarText(element);
-                if (text != null && !text.trim().isEmpty()) {
-                    return text.trim();
-                }
-            }
-            return null;
-        }
-        String text = scalarText(value);
-        if (text != null && !text.trim().isEmpty()) {
-            return text.trim();
-        }
-        return null;
-    }
-
-    /**
-     * The text of a SCALAR parameter value, or {@code null} when the value is structured.
-     *
-     * <p>{@code JSONSchemaParser} preserves a JSON object as a {@code Map} and an array as a
-     * {@code List}, so a parameter can hold a structure that a scalar-shaped command arm has no way
-     * to use. Calling {@code toString()} on it would put {@code {old_string=a, new_string=b}} on the
-     * command line as one argument. An arm that does not understand a structure is better off
-     * treating it as absent -- it then falls back on whatever it does with a missing parameter,
-     * which is at worst a clear error rather than a plausible-looking wrong one.</p>
-     *
-     * @param value the raw parameter value (may be {@code null})
-     * @return the scalar text, or {@code null} for {@code null}, a collection or a map
-     */
-    static String scalarText(Object value) {
-        if (value == null || value instanceof java.util.Collection || value instanceof Map) {
-            return null;
-        }
-        return value.toString();
-    }
-
-    /**
-     * Coerces a parameter value to a single argument string without a hard {@code (String)} cast. A
-     * {@code List} (which the model may emit for a field expected to be scalar, e.g. a {@code pattern}
-     * array) yields its first non-blank element rather than throwing {@link ClassCastException} or
-     * emitting a {@code "[a, b]"} blob; any other non-null value is its {@code toString()}. Returns
-     * {@code null} when there is no usable value.
-     */
-    /**
-     * Coerces a parameter into a list of strings.
-     *
-     * <p>A model may supply a batch of paths as a JSON array, as a single whitespace- or
-     * comma-separated string, or as one plain value; all three mean the same thing, so all three are
-     * accepted rather than silently yielding an empty batch.</p>
-     *
-     * @param value the raw parameter value (may be {@code null})
-     * @return the coerced list, never {@code null}
-     */
-    static java.util.List<String> asStringList(Object value) {
-        java.util.List<String> result = new java.util.ArrayList<>();
-        if (value == null) {
-            return result;
-        }
-        if (value instanceof java.util.Collection) {
-            for (Object element : (java.util.Collection<?>) value) {
-                String text = asString(element);
-                if (text != null && !text.trim().isEmpty()) {
-                    result.add(text.trim());
-                }
-            }
-            return result;
-        }
-        String text = asString(value);
-        if (text == null || text.trim().isEmpty()) {
-            return result;
-        }
-        for (String part : text.trim().split("[,\\s]+")) {
-            if (!part.isEmpty()) {
-                result.add(part);
-            }
-        }
-        return result;
-    }
-
-    static String asString(Object value) {
-        if (value instanceof java.util.Collection) {
-            return firstPathString(value);
-        }
-        return scalarText(value);
-    }
-
-    /**
-     * Coerces a parameter value to a single shell command line. Unlike {@link #asString(Object)}, a
-     * {@code List} is JOINED with spaces rather than reduced to its first element: for a shell command
-     * the list is the argv of ONE command ({@code ["ls","-la"]}), so keeping only {@code "ls"} would
-     * execute a different command than the model requested. Returns {@code null} when there is no
-     * usable value.
-     */
-    static String asCommandLine(Object value) {
-        if (value instanceof java.util.Collection) {
-            StringBuilder joined = new StringBuilder();
-            for (Object element : (java.util.Collection<?>) value) {
-                String text = scalarText(element);
-                if (text == null || text.trim().isEmpty()) {
-                    continue;
-                }
-                if (joined.length() > 0) {
-                    joined.append(' ');
-                }
-                joined.append(text.trim());
-            }
-            return joined.length() > 0 ? joined.toString() : null;
-        }
-        return scalarText(value);
-    }
-    
     /**
      * The command this action will actually be dispatched to, whatever verb the model wrote.
      *
-     * <p>{@link com.eonmux.cadetcoder.commands.CommandAliases} is where the synonyms live, and
+     * <p>{@link com.eonmux.cadetcoder.ai.parsing.CommandAliases} is where the synonyms live, and
      * asking it is how a classification here stays the same classification the dispatcher makes.
      * Written out separately, the two drifted immediately: {@code view} and {@code display} were
      * reads to the dispatcher and not to {@link #isReadOperation}, {@code change} was an edit to one
@@ -362,7 +235,7 @@ public class ParsedAction {
      * @return the canonical command name, or {@code null} when this action names no command
      */
     public String dispatchedCommand() {
-        return com.eonmux.cadetcoder.commands.CommandAliases.canonicalize(command);
+        return com.eonmux.cadetcoder.ai.parsing.CommandAliases.canonicalize(command);
     }
 
     public boolean isReadOperation() {
@@ -424,15 +297,15 @@ public class ParsedAction {
     public static String shellCommandLineOf(String command, Map<String, Object> parameters) {
         if (parameters == null
             || !SHELL_RUNNER_COMMAND.equals(
-                    com.eonmux.cadetcoder.commands.CommandAliases.canonicalize(command))) {
+                    com.eonmux.cadetcoder.ai.parsing.CommandAliases.canonicalize(command))) {
             return null;
         }
         java.util.List<String> parts = new java.util.ArrayList<>();
-        String structured = asCommandLine(parameters.get("command"));
+        String structured = ParameterValues.asCommandLine(parameters.get("command"));
         if (structured != null && !structured.trim().isEmpty()) {
             parts.add(structured.trim());
         }
-        String rawArgs = asString(parameters.get(RAW_ARGS_KEY));
+        String rawArgs = ParameterValues.asString(parameters.get(RAW_ARGS_KEY));
         if (rawArgs != null && !rawArgs.trim().isEmpty()) {
             parts.add(rawArgs.trim());
         }
@@ -453,7 +326,7 @@ public class ParsedAction {
      *
      * @return the dispatchable action
      */
-    public com.eonmux.cadetcoder.commands.ChatCommand.AIAction toLegacyAction() {
+    public AIAction toLegacyAction() {
         return ActionArguments.legacyActionOf(this);
     }
 
@@ -490,47 +363,26 @@ public class ParsedAction {
      * <p>Includes the alias keys ({@code file}, {@code files}, {@code paths}) a model may use so
      * that, once the canonical path is taken, the aliases are not appended again -- a {@code files}
      * list does not duplicate the path it produced.</p>
+     *
+     * <p>In the order {@link #filePathIn} prefers them: the scalar spellings, then the lists.</p>
      */
     static final Set<String> FILE_PATH_KEYS =
-            new LinkedHashSet<>(Arrays.asList(
-                    "filepath", "path", "filename", "file", "files", "paths"));
-
-    /**
-     * Re-keys a map so that {@code old_string}, {@code oldString}, {@code OLD-STRING} and
-     * {@code oldstring} are all the same key. Spelling is the model's choice, not the schema's.
-     */
-    static Map<String, Object> normalizedKeys(Map<?, ?> source) {
-        Map<String, Object> normalized = new java.util.LinkedHashMap<>();
-        for (Map.Entry<?, ?> entry : source.entrySet()) {
-            if (entry.getKey() == null) {
-                continue;
-            }
-            normalized.putIfAbsent(normalizeKey(entry.getKey().toString()), entry.getValue());
-        }
-        return normalized;
-    }
-
-    /** The one spelling rule: lower case, with {@code _} and {@code -} removed. */
-    static String normalizeKey(String key) {
-        return key.toLowerCase().replace("_", "").replace("-", "");
-    }
+            Collections.unmodifiableSet(new LinkedHashSet<>(Arrays.asList(
+                    "filepath", "path", "filename", "file", "files", "paths")));
 
     /**
      * Creates a copy of this action with updated validation
      */
     public ParsedAction withValidation(ValidationResult validation, String message) {
-        ParsedAction updated = new ParsedAction(command, parameters, reasoning, confidence, validation, message);
-        updated.metadata.putAll(this.metadata);
-        return updated;
+        return new ParsedAction(command, parameters, reasoning, confidence, validation, message).carrying(metadata);
     }
     
     /**
      * Creates a copy of this action with updated confidence
      */
     public ParsedAction withConfidence(double newConfidence) {
-        ParsedAction updated = new ParsedAction(command, parameters, reasoning, newConfidence, validation, validationMessage);
-        updated.metadata.putAll(this.metadata);
-        return updated;
+        return new ParsedAction(command, parameters, reasoning, newConfidence, validation, validationMessage)
+                .carrying(metadata);
     }
     
     /**
@@ -539,9 +391,19 @@ public class ParsedAction {
     public ParsedAction withParameter(String key, Object value) {
         Map<String, Object> newParams = new HashMap<>(parameters);
         newParams.put(key, value);
-        ParsedAction updated = new ParsedAction(command, newParams, reasoning, confidence, validation, validationMessage);
-        updated.metadata.putAll(this.metadata);
-        return updated;
+        return new ParsedAction(command, newParams, reasoning, confidence, validation, validationMessage)
+                .carrying(metadata);
+    }
+
+    /**
+     * Gives an action that was just constructed the metadata it is to carry.
+     *
+     * @param source the metadata to copy in
+     * @return this action, which nothing else holds yet
+     */
+    private ParsedAction carrying(Map<String, Object> source) {
+        metadata.putAll(source);
+        return this;
     }
     
     @Override

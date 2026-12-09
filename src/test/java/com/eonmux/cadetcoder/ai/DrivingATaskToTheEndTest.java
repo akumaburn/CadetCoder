@@ -1,12 +1,14 @@
 package com.eonmux.cadetcoder.ai;
 
-import com.eonmux.cadetcoder.config.ConfigManager;
+import com.eonmux.cadetcoder.config.AiConfig;
 import com.eonmux.cadetcoder.config.ConfigOverrides;
 import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.prompts.PromptTemplateEngine;
 
-import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -31,20 +33,21 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 public class DrivingATaskToTheEndTest {
 
-    private boolean wasOn;
+    /** A base directory with no prompts of the person's own, so the shipped directive is read. */
+    @Rule
+    public final TemporaryFolder baseDir = new TemporaryFolder();
+
+    private final AiConfig ai = new AiConfig();
+
+    private PromptTemplateEngine prompts;
 
     @Before
-    public void rememberTheSetting() {
-        wasOn = ConfigManager.getInstance().getConfig().getAi().isUberMode();
+    public void setUp() {
+        prompts = new PromptTemplateEngine(baseDir.getRoot().toPath());
     }
 
-    @After
-    public void restoreTheSetting() {
-        ConfigManager.getInstance().getConfig().getAi().setUberMode(wasOn);
-    }
-
-    private static void turn(boolean on) {
-        ConfigManager.getInstance().getConfig().getAi().setUberMode(on);
+    private void turn(boolean on) {
+        ai.setUberMode(on);
     }
 
     /** It costs turns against someone else's tokens, so it is asked for and never assumed. */
@@ -56,30 +59,30 @@ public class DrivingATaskToTheEndTest {
     @Test
     public void theDirectiveReachesAPromptOnlyWhileTheModeIsOn() {
         turn(false);
-        assertThat(UberMode.directive()).isEmpty();
-        assertThat(UberMode.applyTo("the command's own contract")).isEqualTo("the command's own contract");
+        assertThat(UberMode.directive(ai, prompts)).isEmpty();
+        assertThat(UberMode.applyTo("the command's own contract", ai, prompts)).isEqualTo("the command's own contract");
 
         turn(true);
-        assertThat(UberMode.directive()).isNotEmpty();
-        assertThat(UberMode.applyTo("the command's own contract"))
+        assertThat(UberMode.directive(ai, prompts)).isNotEmpty();
+        assertThat(UberMode.applyTo("the command's own contract", ai, prompts))
                 .startsWith("the command's own contract")
-                .contains(UberMode.directive());
+                .contains(UberMode.directive(ai, prompts));
     }
 
     /** An instruction that qualifies another one has to be read after it, not before it. */
     @Test
     public void theDirectiveIsAppendedSoItQualifiesTheContractAboveIt() {
         turn(true);
-        String composed = UberMode.applyTo("ACTION_START ... ACTION_END");
+        String composed = UberMode.applyTo("ACTION_START ... ACTION_END", ai, prompts);
         assertThat(composed.indexOf("ACTION_START"))
-                .isLessThan(composed.indexOf(UberMode.directive()));
+                .isLessThan(composed.indexOf(UberMode.directive(ai, prompts)));
     }
 
     @Test
     public void acommandWithNoContractOfItsOwnStillGetsTheDirective() {
         turn(true);
-        assertThat(UberMode.applyTo("")).isEqualTo(UberMode.directive());
-        assertThat(UberMode.applyTo(null)).isEqualTo(UberMode.directive());
+        assertThat(UberMode.applyTo("", ai, prompts)).isEqualTo(UberMode.directive(ai, prompts));
+        assertThat(UberMode.applyTo(null, ai, prompts)).isEqualTo(UberMode.directive(ai, prompts));
     }
 
     /**
@@ -94,22 +97,23 @@ public class DrivingATaskToTheEndTest {
         turn(true);
 
         for (int answered = 0; answered < UberMode.questionCount(); answered++) {
-            assertThat(UberMode.shouldQuestion(answered)).isTrue();
+            assertThat(UberMode.shouldQuestion(answered, ai)).isTrue();
         }
-        assertThat(UberMode.shouldQuestion(UberMode.questionCount())).isFalse();
-        assertThat(UberMode.shouldQuestion(UberMode.questionCount() + 7)).isFalse();
+        assertThat(UberMode.shouldQuestion(UberMode.questionCount(), ai)).isFalse();
+        assertThat(UberMode.shouldQuestion(UberMode.questionCount() + 7, ai)).isFalse();
     }
 
     @Test
     public void nothingIsQuestionedWhileTheModeIsOff() {
         turn(false);
-        assertThat(UberMode.shouldQuestion(0)).isFalse();
+        assertThat(UberMode.shouldQuestion(0, ai)).isFalse();
     }
 
     @Test
     public void achallengeNamesTheRequestAndQuotesTheClaim() {
-        String challenge = UberMode.challenge(1, "add a retry to the uploader",
-                                              "SUCCESS: added the retry",
+        String challenge = UberMode.challenge(1,
+                                              UberMode.Claim.unplanned("add a retry to the uploader",
+                                                                       "SUCCESS: added the retry"),
                                               "reply SUCCESS: again to end the run");
 
         assertThat(challenge).contains("add a retry to the uploader");
@@ -155,7 +159,7 @@ public class DrivingATaskToTheEndTest {
     @Test
     public void thedirectiveExpandsTheRequestIntoAPlanBeforeAnyWork() {
         turn(true);
-        String directive = UberMode.directive();
+        String directive = UberMode.directive(ai, prompts);
 
         assertThat(directive).contains("Plan before you work");
         assertThat(directive).contains("comprehensive plan");
@@ -168,8 +172,10 @@ public class DrivingATaskToTheEndTest {
 
     @Test
     public void achallengeSurvivesKnowingNeitherTheRequestNorTheClaim() {
-        assertThat(UberMode.challenge(1, null, null, null)).isEqualTo(UberMode.questionFor(1));
-        assertThat(UberMode.challenge(1, "  ", "  ", "  ")).isEqualTo(UberMode.questionFor(1));
+        assertThat(UberMode.challenge(1, UberMode.Claim.unplanned(null, null), null))
+                .isEqualTo(UberMode.questionFor(1));
+        assertThat(UberMode.challenge(1, UberMode.Claim.unplanned("  ", "  "), "  "))
+                .isEqualTo(UberMode.questionFor(1));
     }
 
     @Test

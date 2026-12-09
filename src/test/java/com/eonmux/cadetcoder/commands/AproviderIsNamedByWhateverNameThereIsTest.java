@@ -5,8 +5,6 @@ import com.eonmux.cadetcoder.ai.providers.ProviderConnector;
 
 import org.junit.jupiter.api.Test;
 
-import java.lang.reflect.Method;
-
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -22,15 +20,12 @@ import static org.mockito.Mockito.when;
 class AproviderIsNamedByWhateverNameThereIsTest {
 
     private static String label(ModelsDevProvider provider, ProviderConnector connector,
-                                String providerId) throws Exception {
-        Method method = ModelsCommand.class.getDeclaredMethod(
-                "label", ModelsDevProvider.class, ProviderConnector.class, String.class);
-        method.setAccessible(true);
-        return (String) method.invoke(null, provider, connector, providerId);
+                                String providerId) {
+        return ModelCatalogView.label(provider, connector, providerId);
     }
 
     @Test
-    void thecatalogsNameIsUsedWhenItHasOne() throws Exception {
+    void thecatalogsNameIsUsedWhenItHasOne() {
         ModelsDevProvider provider = new ModelsDevProvider();
         provider.setName("Anthropic");
 
@@ -38,7 +33,7 @@ class AproviderIsNamedByWhateverNameThereIsTest {
     }
 
     @Test
-    void theconnectorsNameIsUsedWhenTheCatalogHasNone() throws Exception {
+    void theconnectorsNameIsUsedWhenTheCatalogHasNone() {
         ProviderConnector connector = mock(ProviderConnector.class);
         when(connector.getDisplayName()).thenReturn("Local Llama");
 
@@ -46,7 +41,7 @@ class AproviderIsNamedByWhateverNameThereIsTest {
     }
 
     @Test
-    void theIdIsTheNameOfLastResortRatherThanNothingAtAll() throws Exception {
+    void theIdIsTheNameOfLastResortRatherThanNothingAtAll() {
         assertThat(label(new ModelsDevProvider(), null, "some-gateway"))
                 .as("a catalog entry with no name and no connector is what used to throw")
                 .isEqualTo("some-gateway");

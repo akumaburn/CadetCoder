@@ -1,10 +1,15 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.CommandRegistry;
-import com.eonmux.cadetcoder.OutputFormatter;
+import com.eonmux.cadetcoder.ai.CompletionService;
+import com.eonmux.cadetcoder.auth.CopilotSignIn;
 import com.eonmux.cadetcoder.auth.GitHubCopilotAuth;
+import com.eonmux.cadetcoder.ui.CommandUsage;
+import com.eonmux.cadetcoder.ui.OutputFormatter;
+import java.io.IOException;
 
+import java.nio.file.Path;
 import java.util.Locale;
+import java.util.Objects;
 
 /**
  * Connects and disconnects GitHub Copilot through the OAuth device flow, so the
@@ -22,11 +27,29 @@ import java.util.Locale;
  * {@code copilot login} would look for it there: the command that connected an account is the one
  * its owner comes back to for disconnecting it, and an unknown-action error is a poor answer to a
  * request to revoke a credential. Both spellings run the same
- * {@link ConnectorSupport#logOutOfCopilot()}, so neither can drift into removing less than the
+ * {@link ConnectorCredentials#logOutOfCopilot(Path)}, so neither can drift into removing less than the
  * other.</p>
  */
 @picocli.CommandLine.Command (name = "copilot", description = "Connect or disconnect GitHub Copilot (OAuth device flow)")
-public class CopilotCommand implements CommandRegistry.Command {
+public final class CopilotCommand implements CommandRegistry.Command {
+
+    /** The base directory, which holds the login. */
+    private final Path              baseDir;
+    /** Told to choose its client again once the login is removed. */
+    private final CompletionService completions;
+    /** What the login is made with. */
+    private final CopilotSignIn     signIn;
+
+    /**
+     * @param baseDir     the base directory, which holds the login
+     * @param completions told to choose its client again once the login is removed
+     * @param signIn      what the login is made with
+     */
+    public CopilotCommand(Path baseDir, CompletionService completions, CopilotSignIn signIn) {
+        this.baseDir     = Objects.requireNonNull(baseDir, "baseDir");
+        this.completions = Objects.requireNonNull(completions, "completions");
+        this.signIn      = Objects.requireNonNull(signIn, "signIn");
+    }
 
     @Override
     public int execute(String[] args) {
@@ -44,7 +67,7 @@ public class CopilotCommand implements CommandRegistry.Command {
                 return status();
             case "logout":
             case "signout":
-                return ConnectorSupport.logOutOfCopilot();
+                return ConnectorCredentials.logOutOfCopilot(baseDir, completions);
             default:
                 OutputFormatter.printError("Unknown action: " + action);
                 OutputFormatter.printInfo("Usage: " + CommandUsage.render(getUsage()));
@@ -54,17 +77,24 @@ public class CopilotCommand implements CommandRegistry.Command {
 
     private int login() {
         try {
-            GitHubCopilotAuth.CopilotToken token = new GitHubCopilotAuth().login(System.out);
+            GitHubCopilotAuth.CopilotToken token = signIn.under(baseDir).login(System.out);
             OutputFormatter.printSuccess("GitHub Copilot connected. Token valid until epoch "
-                                         + token.expiresAt + ".");
+                                         + token.expiresAt() + ".");
             OutputFormatter.printInfo("Use it with: --provider github-copilot --model <model>");
             return 0;
-        } catch (Exception failure) {
-            String reason = failure.getMessage() != null ? failure.getMessage()
-                                                         : failure.getClass().getSimpleName();
-            OutputFormatter.printError("Copilot login failed: " + reason);
-            return 1;
+        } catch (InterruptedException failure) {
+            Thread.currentThread().interrupt();
+            return loginFailed(failure);
+        } catch (IOException | IllegalStateException failure) {
+            return loginFailed(failure);
         }
+    }
+
+    private static int loginFailed(Exception failure) {
+        String reason = failure.getMessage() != null ? failure.getMessage()
+                                                     : failure.getClass().getSimpleName();
+        OutputFormatter.printError("Copilot login failed: " + reason);
+        return 1;
     }
 
     /**
@@ -75,7 +105,7 @@ public class CopilotCommand implements CommandRegistry.Command {
      * {@code login status}.</p>
      */
     private int status() {
-        if (new GitHubCopilotAuth().hasStoredOAuthToken()) {
+        if (GitHubCopilotAuth.hasStoredLogin(baseDir)) {
             OutputFormatter.printSuccess("GitHub Copilot is authenticated.");
             return 0;
         }

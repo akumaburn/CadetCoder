@@ -3,6 +3,8 @@ package com.eonmux.cadetcoder.harness.model.lang;
 import com.eonmux.cadetcoder.harness.spec.Expect;
 
 import java.util.List;
+import java.util.Map;
+import java.util.function.BiFunction;
 import java.util.function.Predicate;
 
 /**
@@ -35,50 +37,44 @@ final class ExpectMethods {
         Expect add(Expect target, String path, String name);
     }
 
+    /** Every belief, by the name a model calls it, bound to the expectation it is added to. */
+    private static final Map<String, BiFunction<Expect, Interpreter, Builtin>> BELIEFS =
+            Map.ofEntries(
+                    Map.entry("eq", (target, interpreter) -> valued("eq", target, Expect::eq)),
+                    Map.entry("ne", (target, interpreter) -> valued("ne", target, Expect::ne)),
+                    Map.entry("gt", (target, interpreter) -> valued("gt", target, Expect::gt)),
+                    Map.entry("ge", (target, interpreter) -> valued("ge", target, Expect::ge)),
+                    Map.entry("lt", (target, interpreter) -> valued("lt", target, Expect::lt)),
+                    Map.entry("le", (target, interpreter) -> valued("le", target, Expect::le)),
+                    Map.entry("contains",
+                              (target, interpreter) -> valued("contains", target, Expect::contains)),
+                    Map.entry("matches", (target, interpreter) -> matches(target)),
+                    Map.entry("present",
+                              (target, interpreter) -> about("present", target, Expect::present)),
+                    Map.entry("absent",
+                              (target, interpreter) -> about("absent", target, Expect::absent)),
+                    Map.entry("where", ExpectMethods::where));
+
     private ExpectMethods() {
     }
 
     /**
-     * The method of this name on this expectation, ready to be called.
+     * The method a model reached for on an expectation, ready to be called.
      *
      * @param target      the expectation the belief is added to
-     * @param method      what the model wrote after the dot
+     * @param method      what the model wrote after the dot, and where
      * @param interpreter what runs a predicate the model supplies
-     * @param line        where the model wrote it
-     * @param column      where the model wrote it
      * @return the bound method
      * @throws ModelRuntimeException if the vocabulary has no such belief
      */
-    static Builtin bind(Expect target, String method, Interpreter interpreter,
-                        int line, int column) {
-        switch (method) {
-            case "eq":
-                return valued(method, target, Expect::eq);
-            case "ne":
-                return valued(method, target, Expect::ne);
-            case "gt":
-                return valued(method, target, Expect::gt);
-            case "ge":
-                return valued(method, target, Expect::ge);
-            case "lt":
-                return valued(method, target, Expect::lt);
-            case "le":
-                return valued(method, target, Expect::le);
-            case "contains":
-                return valued(method, target, Expect::contains);
-            case "matches":
-                return matches(target);
-            case "present":
-                return about(method, target, Expect::present);
-            case "absent":
-                return about(method, target, Expect::absent);
-            case "where":
-                return where(target, interpreter);
-            default:
-                throw new ModelRuntimeException(
-                        "an expectation has no belief called " + method + "; it has "
-                        + String.join(", ", names()), line, column);
+    static Builtin bind(Expect target, Expr.Field method, Interpreter interpreter) {
+        BiFunction<Expect, Interpreter, Builtin> belief = BELIEFS.get(method.name());
+        if (belief == null) {
+            throw new ModelRuntimeException(
+                    "an expectation has no belief called " + method.name() + "; it has "
+                    + String.join(", ", names()), method.line(), method.column());
         }
+        return belief.apply(target, interpreter);
     }
 
     /** Every belief a model may state, so a prompt can list them rather than leave them to guess. */

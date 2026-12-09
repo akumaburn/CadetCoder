@@ -1,5 +1,7 @@
 package com.eonmux.cadetcoder.commands;
 
+import com.eonmux.cadetcoder.config.Configuration;
+import com.eonmux.cadetcoder.security.SecurityValidator;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import com.eonmux.cadetcoder.util.TextFiles;
 import org.junit.After;
@@ -8,6 +10,7 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import com.eonmux.cadetcoder.test.ProjectFolder;
+import com.eonmux.cadetcoder.util.ProjectTreeWalk;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -51,7 +54,9 @@ public class ReadShowsEveryFileTheRestOfTheToolCallsTextTest {
 
     @Before
     public void setUp() {
-        read   = new ReadCommand();
+        read   = new ReadCommand(new SecurityValidator(new Configuration().getSecurity()),
+                                 new ProjectTreeWalk(new Configuration().getIndexing()),
+                                 new ReadBeforeEdit());
         output = new TestOutputCapture();
         output.startCapture();
     }
