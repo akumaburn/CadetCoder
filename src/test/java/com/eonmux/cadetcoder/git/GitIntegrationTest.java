@@ -24,7 +24,6 @@ public class GitIntegrationTest {
     public TemporaryFolder tempFolder = new TemporaryFolder();
 
     private TestOutputCapture outputCapture;
-    private String            originalUserDir;
 
     @Mock
     private Repository mockRepository;
@@ -59,7 +58,6 @@ public class GitIntegrationTest {
     public void setUp() throws Exception {
         mocks         = MockitoAnnotations.openMocks(this);
         outputCapture   = new TestOutputCapture();
-        originalUserDir = System.getProperty("user.dir");
 
         // Create a temporary directory with .git folder
         tempFolder.create();
@@ -69,12 +67,6 @@ public class GitIntegrationTest {
 
     @After
     public void tearDown() throws Exception {
-        // Nine of these tests point user.dir at the temp folder and none of them puts it back.
-        // The folder is then deleted, so every later class in the reused fork resolves relative
-        // paths against a directory that no longer exists. Restored here once, for all of them.
-        if (originalUserDir != null) {
-            System.setProperty("user.dir", originalUserDir);
-        }
         outputCapture.restore();
         if (mocks != null) {
             mocks.close();
@@ -102,10 +94,7 @@ public class GitIntegrationTest {
             when(mockAddCommand.addFilepattern(".")).thenReturn(mockAddCommand);
             when(mockAddCommand.setUpdate(true)).thenReturn(mockAddCommand);
         })) {
-            // Change to the temp directory
-            System.setProperty("user.dir", tempFolder.getRoot().getAbsolutePath());
-
-            GitIntegration gitIntegration = new GitIntegration();
+            GitIntegration gitIntegration = new GitIntegration(tempFolder.getRoot());
             gitIntegration.stageAllChanges();
 
             // Twice: what is on disk, and then what is no longer on disk. See stageAllChanges.
@@ -137,10 +126,7 @@ public class GitIntegrationTest {
                  when(mockProcess.exitValue()).thenReturn(1); // grep returns 1 when no matches found
              })) {
 
-            // Change to the temp directory
-            System.setProperty("user.dir", tempFolder.getRoot().getAbsolutePath());
-
-            GitIntegration gitIntegration = new GitIntegration();
+            GitIntegration gitIntegration = new GitIntegration(tempFolder.getRoot());
             gitIntegration.commit("Test commit message");
 
             verify(mockCommitCommand).setMessage("Test commit message");
@@ -164,9 +150,7 @@ public class GitIntegrationTest {
             when(mockCommitCommand.call()).thenReturn(mockCommit);
         })) {
 
-            System.setProperty("user.dir", tempFolder.getRoot().getAbsolutePath());
-
-            GitIntegration gitIntegration = new GitIntegration();
+            GitIntegration gitIntegration = new GitIntegration(tempFolder.getRoot());
             // The soft pre-commit TODO lint must WARN at most and NEVER abort a requested commit
             // (the previous whole-tree `grep -r TODO .` threw and aborted virtually every commit).
             gitIntegration.commit("Test commit message");
@@ -187,10 +171,7 @@ public class GitIntegrationTest {
             // WhatGitWasAskedToDoIsWhatItReportsTest exists for.
             when(mockPushCommand.call()).thenReturn(List.of());
         })) {
-            // Change to the temp directory
-            System.setProperty("user.dir", tempFolder.getRoot().getAbsolutePath());
-
-            GitIntegration gitIntegration = new GitIntegration();
+            GitIntegration gitIntegration = new GitIntegration(tempFolder.getRoot());
             assertThat(gitIntegration.push()).isEmpty();
 
             verify(mockPushCommand).call();
@@ -205,10 +186,7 @@ public class GitIntegrationTest {
             when(mockResetCommand.setMode(ResetCommand.ResetType.HARD)).thenReturn(mockResetCommand);
             when(mockResetCommand.setRef(anyString())).thenReturn(mockResetCommand);
         })) {
-            // Change to the temp directory
-            System.setProperty("user.dir", tempFolder.getRoot().getAbsolutePath());
-
-            GitIntegration gitIntegration = new GitIntegration();
+            GitIntegration gitIntegration = new GitIntegration(tempFolder.getRoot());
             gitIntegration.undo("abc123");
 
             verify(mockResetCommand).setMode(ResetCommand.ResetType.HARD);
@@ -235,10 +213,7 @@ public class GitIntegrationTest {
             when(mockLogCommand.setMaxCount(1)).thenReturn(mockLogCommand);
             when(mockLogCommand.call()).thenReturn(mockIterable);
         })) {
-            // Change to the temp directory
-            System.setProperty("user.dir", tempFolder.getRoot().getAbsolutePath());
-
-            GitIntegration gitIntegration = new GitIntegration();
+            GitIntegration gitIntegration = new GitIntegration(tempFolder.getRoot());
             String         hash           = gitIntegration.getLatestCommitHash();
 
             assertThat(hash).isEqualTo("def456");
@@ -258,10 +233,7 @@ public class GitIntegrationTest {
             when(mockLogCommand.setMaxCount(1)).thenReturn(mockLogCommand);
             when(mockLogCommand.call()).thenReturn(mockIterable);
         })) {
-            // Change to the temp directory
-            System.setProperty("user.dir", tempFolder.getRoot().getAbsolutePath());
-
-            GitIntegration gitIntegration = new GitIntegration();
+            GitIntegration gitIntegration = new GitIntegration(tempFolder.getRoot());
             String         hash           = gitIntegration.getLatestCommitHash();
 
             assertThat(hash).isNull();
@@ -285,9 +257,7 @@ public class GitIntegrationTest {
             when(mockCommitCommand.call()).thenReturn(mockCommit);
         })) {
 
-            System.setProperty("user.dir", tempFolder.getRoot().getAbsolutePath());
-
-            GitIntegration gitIntegration = new GitIntegration();
+            GitIntegration gitIntegration = new GitIntegration(tempFolder.getRoot());
             // Skipping the soft lint commits without it. Status is still read once, to find out
             // whether there is anything staged to commit at all; the lint's own read of it is the
             // one that is skipped.

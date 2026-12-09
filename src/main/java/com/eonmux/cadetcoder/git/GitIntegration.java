@@ -29,11 +29,6 @@ public final class GitIntegration {
     private final Repository repository;
     private final Git        git;
 
-    /** Opens the repository the tool is running in. */
-    public GitIntegration() throws IOException {
-        this(new File("."));
-    }
-
     /**
      * Opens the repository in a named directory.
      *
