@@ -11,7 +11,6 @@ import org.junit.rules.TemporaryFolder;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -39,8 +38,7 @@ public class AstartedRunWritesTheLogsItsConfigurationAsksForTest {
 
     @Before
     public void setUp() throws Exception {
-        forget(SessionLogger.class);
-        forget(DebugLogger.class);
+        retireTheLoggers();
         baseDir    = folder.newFolder("base").toPath();
         configFile = baseDir.resolve("config.json");
         Files.writeString(configFile, "{\"baseDir\":\"" + baseDir + "\","
@@ -49,15 +47,21 @@ public class AstartedRunWritesTheLogsItsConfigurationAsksForTest {
 
     @After
     public void tearDown() throws Exception {
+        retireTheLoggers();
+    }
+
+    /**
+     * Shuts down the process's loggers, whichever test started them, and forgets them, so the run
+     * under test starts its own and none is left holding its files open.
+     */
+    private static void retireTheLoggers() throws ReflectiveOperationException {
         SessionLogger session = instanceOf(SessionLogger.class);
         if (session != null) {
             session.shutdown();
         }
         DebugLogger debug = instanceOf(DebugLogger.class);
         if (debug != null) {
-            Method shutdown = DebugLogger.class.getDeclaredMethod("shutdown");
-            shutdown.setAccessible(true);
-            shutdown.invoke(debug);
+            debug.shutdown();
         }
         forget(SessionLogger.class);
         forget(DebugLogger.class);

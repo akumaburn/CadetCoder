@@ -3,6 +3,7 @@ package com.eonmux.cadetcoder.error;
 import com.eonmux.cadetcoder.config.LoggingConfig;
 import com.eonmux.cadetcoder.logging.CadetLogger;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
+import com.eonmux.cadetcoder.util.FailureReason;
 
 import java.util.Objects;
 
@@ -64,10 +65,12 @@ public final class FailureReporter {
      * Renders an exception as a line aimed at the person who ran the command.
      *
      * <p>An exception's message is usually the whole story ("Failed to push: ..."), and wrapping it
-     * in a fixed lead-in only pushes the sentence to the right. Two kinds of message are not the
-     * whole story, and for those the type is what supplies the missing noun: a message that is
-     * absent, and a message that is a single bare token -- Lucene and the file-system exceptions
-     * report a path and nothing else, which arrived as {@code An error occurred: /home/.../write.lock}.</p>
+     * in a fixed lead-in only pushes the sentence to the right, so a sentence the thrower wrote is
+     * shown as it is. Anything else is a reason, not a sentence, and is shown after a lead-in that
+     * says the command failed: the reason {@link FailureReason} gives for a wrapper, a defect or a
+     * failure with no message, and a message that is a single bare token -- Lucene and the
+     * file-system exceptions report a path and nothing else. The exception's Java type is never
+     * shown; it is in the log.</p>
      *
      * @param e the exception
      * @return one line of text, never {@code null}
@@ -76,15 +79,12 @@ public final class FailureReporter {
         if (e == null) {
             return "The command failed for an unknown reason.";
         }
-        String type    = e.getClass().getSimpleName();
+        String reason  = FailureReason.of(e);
         String message = e.getMessage() == null ? "" : e.getMessage().trim();
-        if (message.isEmpty()) {
-            return "The command failed with " + type + ".";
+        if (reason.equals(message) && message.indexOf(' ') >= 0) {
+            return message;
         }
-        if (message.indexOf(' ') < 0) {
-            return type + ": " + message;
-        }
-        return message;
+        return "The command failed: " + reason + ".";
     }
 
     /** Whether the detail this would otherwise offer to record is already being recorded. */

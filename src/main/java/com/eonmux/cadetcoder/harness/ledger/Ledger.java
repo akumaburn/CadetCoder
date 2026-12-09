@@ -85,7 +85,10 @@ public final class Ledger {
         }
     }
 
-    /** Reads one line back as a transition; a line that is not one is named in the failure. */
+    /**
+     * Reads one line back as a transition; a line that is not one is named in the failure, and so
+     * is the field of a record that holds a value of the wrong kind.
+     */
     private Transition read(String line, int number) {
         Object parsed;
         try {
@@ -99,7 +102,9 @@ public final class Ledger {
         try {
             return Transition.fromValue(record);
         } catch (LedgerException | IllegalArgumentException e) {
-            throw new LedgerException("ledger line " + number + " is not a record: " + e.getMessage(), e);
+            // The line is a record; one of its fields holds a value of the wrong kind, which the
+            // message names.
+            throw new LedgerException("ledger line " + number + " is damaged: " + e.getMessage(), e);
         }
     }
 

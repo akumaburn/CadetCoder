@@ -43,9 +43,11 @@ public abstract class LoggingCommandSupport {
      * One run of the command: what it is called, when it began, and the context it gathered.
      *
      * <p>When it began is a reading of {@link System#nanoTime}, which no change of the wall clock
-     * moves, so the duration logged at its end is the time that passed. It is read directly, as
-     * the process-wide loggers this support writes to read it: every command is built on this
-     * support, and the duration is only ever logged.</p>
+     * moves, so the duration logged at its end is the time that passed. It is read directly rather
+     * than from the run's {@code Ticker}, because it belongs to process-wide logging: the
+     * loggers this support writes to read the same source, every command is built on this
+     * support, and the duration is only ever logged. A command's own measurements are taken on the
+     * ticker it is given, so under a test's ticker those and this duration differ.</p>
      *
      * <p>Not thread-safe; confined to the thread that opened it.</p>
      */

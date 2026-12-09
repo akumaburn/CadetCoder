@@ -13,7 +13,7 @@ import java.util.Optional;
  *
  * <p>Read in one place so that a reply that is not an object fails the same way for every backend:
  * as an {@link LLMProtocolException} naming the parser's complaint, with the parser's failure kept as
- * the cause and the stack trace in the log.</p>
+ * the cause and the stack trace in the log file, and nothing printed here.</p>
  *
  * <p>Stateless, and therefore safe to use from any thread.</p>
  */
@@ -52,14 +52,30 @@ final class ProviderJson {
      * @throws LLMProtocolException when the body is not a JSON object
      */
     static Map<String, Object> reply(String body, ProviderExchange exchange, Class<?> reader) {
+        return replyObject(body, exchange, reader).orElseThrow(() -> new LLMProtocolException(
+                exchange.provider(), exchange.model(), exchange.endpoint(),
+                "failed to parse response: the body is empty or JSON null"));
+    }
+
+    /**
+     * Reads a completion reply that may be the literal JSON null, which parses cleanly and holds
+     * no completion.
+     *
+     * @param body     the provider's response body
+     * @param exchange who answered, for the failure
+     * @param reader   the backend reading it, which names the log line
+     * @return the body as a map, or nothing when there is no body or it is JSON null
+     * @throws LLMProtocolException when the body is neither a JSON object nor JSON null; the
+     *                              parser's complaint is in the log and the failure's cause
+     */
+    static Optional<Map<String, Object>> replyObject(String body, ProviderExchange exchange,
+                                                     Class<?> reader) {
         try {
-            // The literal JSON null parses cleanly and holds no completion.
-            return Optional.ofNullable(body == null ? null : MAPPER.readValue(body, OBJECT))
-                           .orElseThrow(() -> new LLMProtocolException(
-                                   exchange.provider(), exchange.model(), exchange.endpoint(),
-                                   "failed to parse response: the body is empty or JSON null"));
+            return Optional.ofNullable(body == null ? null : MAPPER.readValue(body, OBJECT));
         } catch (JsonProcessingException e) {
-            CadetLogger.getLogger(reader).error(reader.getSimpleName() + ": failed to parse response", e);
+            // To the log alone: the failure is thrown, and whoever handles it tells the person.
+            CadetLogger.getLogger(reader).errorToFile(reader.getSimpleName()
+                                                      + ": failed to parse response", e);
             throw LLMProtocolException.unparseable(exchange.provider(), exchange.model(),
                                                    exchange.endpoint(), e);
         }

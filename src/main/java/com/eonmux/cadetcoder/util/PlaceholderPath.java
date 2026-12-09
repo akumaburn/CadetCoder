@@ -4,7 +4,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.List;
 import java.util.Objects;
 import java.util.function.Consumer;
 
@@ -35,55 +34,65 @@ import java.util.function.Consumer;
  * other path. {@code src} and {@code test} stand in for directories only: {@code read} never looks
  * for a file of either name.</p>
  *
+ * <h2>Where a relative path is</h2>
+ *
+ * <p>A relative path is asked about, searched for and answered relative to the project root the
+ * caller gives, never the directory the process happened to start in. A path found for a relative
+ * stand-in is given back relative to that root, so the caller resolves it against the same root
+ * and prints it the way the question was written.</p>
+ *
  * <p>Stateless, and safe to use from any thread.</p>
  */
 public final class PlaceholderPath {
 
-    /** How far below the working directory a named directory is looked for. */
+    /** How far below the project root a named directory is looked for. */
     private static final int SEARCH_DEPTH = 3;
-
-    /** Where a Java file of a given name conventionally lives, most likely first. */
-    private static final List<String> JAVA_SOURCE_ROOTS = List.of("src/main/java", "src/test/java", ".");
 
     private PlaceholderPath() {}
 
     /**
      * The directory to actually search or list.
      *
-     * @param path     what was asked for, or {@code null} for the working directory
+     * @param path     what was asked for, or {@code null} for the project root
+     * @param root     the project root a relative path is resolved against
      * @param warn     where to report a search that could not be run
      * @param treeWalk what the search for a directory of the same name skips
-     * @return the path as given when it exists, otherwise the best real path found for it
+     * @return the path as given when it exists, otherwise the best real path found for it,
+     *         relative to {@code root}
      */
-    public static String resolvedDirectory(String path, Consumer<String> warn, ProjectTreeWalk treeWalk) {
+    public static String resolvedDirectory(String path, Path root, Consumer<String> warn,
+                                           ProjectTreeWalk treeWalk) {
         if (path == null) {
             return ".";
         }
-        if (Files.exists(Paths.get(path)) || !looksLikeStandIn(path)) {
+        if (Files.exists(root.resolve(path)) || !looksLikeStandIn(path)) {
             return path;
         }
         String dirName = Paths.get(path).getFileName().toString();
-        String found   = directoryNamed(dirName, warn, treeWalk);
-        return found != null ? found : conventionalDirectory(dirName, path);
+        String found   = directoryNamed(dirName, root, warn, treeWalk);
+        return found != null ? found : ConventionalLocation.ofDirectory(dirName, path, root);
     }
 
     /**
      * The file to actually read.
      *
      * @param path     what was asked for
+     * @param root     the project root a relative path is resolved against
      * @param warn     where to report a search that could not be run
      * @param treeWalk what the search for a file of the same name skips
      * @return the path as given when it exists or is no stand-in for a file, otherwise the
-     *         project's file of that name, or the path as given when the project has none
+     *         project's file of that name relative to {@code root}, or the path as given when the
+     *         project has none
      */
-    public static String resolvedFile(String path, Consumer<String> warn, ProjectTreeWalk treeWalk) {
+    public static String resolvedFile(String path, Path root, Consumer<String> warn,
+                                      ProjectTreeWalk treeWalk) {
         Objects.requireNonNull(path, "path");
-        if (Files.exists(Paths.get(path)) || !(hasAnExampleShape(path) || namesAJavaFile(path))) {
+        if (Files.exists(root.resolve(path)) || !(hasAnExampleShape(path) || namesAJavaFile(path))) {
             return path;
         }
         String fileName = Paths.get(path).getFileName().toString();
-        String found    = fileNamed(fileName, warn, treeWalk);
-        return found != null ? found : conventionalJavaPath(fileName, path);
+        String found    = fileNamed(fileName, root, warn, treeWalk);
+        return found != null ? found : ConventionalLocation.ofJavaFile(fileName, path, root);
     }
 
     /**
@@ -116,125 +125,36 @@ public final class PlaceholderPath {
     }
 
     /**
-     * The first directory of this name within {@value #SEARCH_DEPTH} levels of the working
-     * directory, or {@code null} when there is none.
+     * The first directory of this name within {@value #SEARCH_DEPTH} levels of the project root,
+     * relative to it, or {@code null} when there is none.
      */
-    private static String directoryNamed(String dirName, Consumer<String> warn,
+    private static String directoryNamed(String dirName, Path root, Consumer<String> warn,
                                          ProjectTreeWalk treeWalk) {
         try {
-            return treeWalk.firstDirectoryNamed(Paths.get("."), dirName, SEARCH_DEPTH);
+            return relativeTo(root, treeWalk.firstDirectoryNamed(root, dirName, SEARCH_DEPTH));
         } catch (IOException e) {
             warn.accept("Error searching for directory: " + e.getMessage());
             return null;
         }
     }
 
-    /** The first file of this name in the project, or {@code null} when there is none. */
-    private static String fileNamed(String fileName, Consumer<String> warn, ProjectTreeWalk treeWalk) {
+    /** The first file of this name in the project, relative to its root, or {@code null}. */
+    private static String fileNamed(String fileName, Path root, Consumer<String> warn,
+                                    ProjectTreeWalk treeWalk) {
         try {
-            return treeWalk.firstFileNamed(Paths.get("."), fileName);
+            return relativeTo(root, treeWalk.firstFileNamed(root, fileName));
         } catch (IOException e) {
             warn.accept("Error searching for file: " + e.getMessage());
             return null;
         }
     }
 
-    /** Where a Java file of this name conventionally lives, or {@code originalPath} when nowhere. */
-    private static String conventionalJavaPath(String fileName, String originalPath) {
-        if (!fileName.endsWith(".java")) {
-            return originalPath;
-        }
-        for (String root : JAVA_SOURCE_ROOTS) {
-            Path path = Paths.get(root).resolve(fileName);
-            if (Files.exists(path)) {
-                return path.toString();
-            }
-        }
-        Path directory = Paths.get(originalPath).getParent();
-        Path inPackage = directory != null ? packagePath(directory.toString()) : null;
-        Path file      = inPackage != null ? inPackage.resolve(fileName) : null;
-        return file != null && Files.exists(file) ? file.toString() : originalPath;
-    }
-
-    /**
-     * Where a directory of this name conventionally lives, when this project actually has it.
-     *
-     * @param dirName      the last segment of the path that was asked for
-     * @param originalPath the path that was asked for, returned when nothing better exists
-     * @return a real directory, or {@code originalPath}
-     */
-    private static String conventionalDirectory(String dirName, String originalPath) {
-        for (Convention convention : CONVENTIONS) {
-            String found = convention.appliesTo(dirName, originalPath)
-                           ? firstExisting(convention.locations()) : null;
-            if (found != null) {
-                return found;
-            }
-        }
-        String fromPackage = packageDirectory(originalPath);
-        return fromPackage != null ? fromPackage : originalPath;
-    }
-
-    /**
-     * Where projects conventionally keep a directory that a stand-in path names.
-     *
-     * @param name      the directory name the stand-in mentions
-     * @param locations where such a directory is usually found, most likely first
-     */
-    private record Convention(String name, List<String> locations) {
-
-        /** Whether a stand-in path asks for this directory, by its last segment or anywhere in it. */
-        boolean appliesTo(String dirName, String originalPath) {
-            return dirName.equals(name) || originalPath.contains(name);
-        }
-    }
-
-    /** The conventions, in the order they are tried. */
-    private static final List<Convention> CONVENTIONS = List.of(
-            new Convention("src", List.of("src")),
-            new Convention("test", List.of("src/test", "test", "tests")),
-            new Convention("java", List.of("src/main/java", "src/java")));
-
-    /** The first of these that exists and is a directory, or {@code null}. */
-    private static String firstExisting(List<String> candidates) {
-        for (String candidate : candidates) {
-            Path path = Paths.get(candidate);
-            if (Files.exists(path) && Files.isDirectory(path)) {
-                return path.toString();
-            }
-        }
-        return null;
-    }
-
-    /**
-     * The source directory a Java package name points at, when the path carries one.
-     *
-     * <p>A path like {@code found_path/com/eonmux/cadetcoder} names a package, not a directory: the
-     * package part of it does exist, under {@code src/main/java}.</p>
-     */
-    private static String packageDirectory(String originalPath) {
-        Path resolved = packagePath(originalPath);
-        return resolved != null && Files.isDirectory(resolved) ? resolved.toString() : null;
-    }
-
-    /**
-     * The path under {@code src/main/java} of the package the original path names, from its first
-     * {@code com} or {@code org} segment on.
-     *
-     * @return that path, or {@code null} when the original path names no such package
-     */
-    private static Path packagePath(String originalPath) {
-        if (!originalPath.contains("com/") && !originalPath.contains("org/")) {
+    /** A path the walk found under {@code root}, as the root names it; {@code null} stays so. */
+    private static String relativeTo(Path root, String found) {
+        if (found == null) {
             return null;
         }
-        StringBuilder packagePath   = new StringBuilder();
-        boolean       insidePackage = false;
-        for (String part : originalPath.split("/")) {
-            if (insidePackage || part.equals("com") || part.equals("org")) {
-                insidePackage = true;
-                packagePath.append(part).append("/");
-            }
-        }
-        return insidePackage ? Paths.get("src/main/java").resolve(packagePath.toString()) : null;
+        String relative = root.relativize(Paths.get(found)).toString();
+        return relative.isEmpty() ? "." : relative;
     }
 }

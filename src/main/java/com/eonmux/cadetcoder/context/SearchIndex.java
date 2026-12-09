@@ -19,9 +19,12 @@ import org.apache.lucene.search.TermQuery;
 import org.apache.lucene.search.TopDocs;
 import org.apache.lucene.store.FSDirectory;
 import org.apache.lucene.store.LockObtainFailedException;
+import org.apache.lucene.util.ThreadInterruptedException;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.nio.channels.ClosedByInterruptException;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.security.MessageDigest;
@@ -83,8 +86,12 @@ final class SearchIndex {
      * has the index open, and discarding it would delete the segments that process is still
      * writing into, along with the lock file itself. That index is not ours to throw away.</p>
      *
+     * <p>Nor is an open that was stopped: an interrupt says nothing about what is on disk, so it
+     * ends the open as stopped and leaves the index where it is; see {@link IndexStop}.</p>
+     *
      * @return whether an unreadable index was discarded to open this one
      * @throws IOException if the index cannot be opened, or another process holds it
+     * @throws InterruptedIOException if the open was stopped, with the thread's interrupt flag set
      */
     boolean openDiscardingIfUnreadable() throws IOException {
         try {
@@ -96,6 +103,9 @@ final class SearchIndex {
                     "The search index at " + indexPath + " is open in another CadetCoder process. "
                     + "Close it and try again, or point this run at an index of its own with "
                     + "'config indexing.indexLocation <path>'.", inUse);
+        } catch (ThreadInterruptedException | ClosedByInterruptException stop) {
+            closeQuietly();
+            throw IndexStop.stopped("Opening the search index at " + indexPath, stop);
         } catch (IOException | RuntimeException first) {
             closeQuietly();
             if (!discardIndexFiles()) {

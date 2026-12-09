@@ -315,7 +315,7 @@ public class OpenAIBackendTest {
     }
 
     @Test
-    public void complete_WithJsonNullBody_IsAnnouncedAsAProtocolFailure() throws Exception {
+    public void complete_WithJsonNullBody_IsAnnouncedAsAReplyWithoutChoices() throws Exception {
         when(mockPromptData.getUserPrompt()).thenReturn("Test");
         when(mockResponse.statusCode()).thenReturn(200);
         when(mockResponse.body()).thenReturn("null");
@@ -332,8 +332,34 @@ public class OpenAIBackendTest {
         }
 
         assertThat(thrown).isInstanceOf(LLMProtocolException.class)
-                          .hasMessageContaining("the body is empty or JSON null");
-        assertThat(output.getAllOutput()).contains("OpenAIBackend:").contains("JSON null");
+                          .hasMessageContaining("no completion choices returned");
+        assertThat(output.getAllOutput()).contains("OpenAIBackend: No completion choices returned.");
+    }
+
+    /** A body that is not JSON is thrown; the parser's complaint is for the log, not the person. */
+    @Test
+    public void complete_WithABodyThatIsNotJson_IsThrownWithoutPrintingTheParsersComplaint()
+            throws Exception {
+        when(mockPromptData.getUserPrompt()).thenReturn("Test");
+        when(mockResponse.statusCode()).thenReturn(200);
+        when(mockResponse.body()).thenReturn("<html>gateway</html>");
+        when(mockHttpClient.sendAsync(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenReturn(CompletableFuture.completedFuture(mockResponse));
+        TestOutputCapture output = new TestOutputCapture();
+        output.startCapture();
+
+        Throwable thrown;
+        try {
+            thrown = catchThrowable(() -> openAIBackend.complete(mockPromptData, new HashMap<>()));
+        } finally {
+            output.stopCapture();
+        }
+
+        assertThat(thrown).isInstanceOf(LLMProtocolException.class)
+                          .hasMessageContaining("failed to parse response");
+        assertThat(output.getAllOutput()).doesNotContain("OpenAIBackend:")
+                                         .doesNotContain("failed to parse response")
+                                         .doesNotContain("Unexpected character");
     }
 
     @Test

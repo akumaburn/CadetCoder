@@ -6,6 +6,7 @@ import com.eonmux.cadetcoder.session.ResumePoint;
 import com.eonmux.cadetcoder.ui.OutputCapture;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.util.ExitCode;
+import com.eonmux.cadetcoder.util.FailureReason;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -218,28 +219,38 @@ final class LoopPasses {
         List<String> said     = new ArrayList<>();
         int[]        exitCode = new int[1];
         int iterations = LoopPass.inPass(at.pass(), at.of(), at.before(),
-                () -> OutputCapture.collectAlongside(
-                        said::add,
-                        () -> exitCode[0] = reportingFailure(at, runs)));
+                () -> exitCode[0] = reportingFailure(at, said, runs));
         return new Pass(tailOf(said), exitCode[0] == ExitCode.UNREACHABLE,
                         exitCode[0] == ExitCode.INTERRUPTED, iterations);
     }
 
     /**
-     * Runs one pass's conversation, which costs only that pass when it fails.
+     * Runs one pass's conversation, collecting what it prints, which costs only that pass when it
+     * fails.
      *
      * <p>A pass runs its conversation directly rather than through the registry, so this is the
      * boundary the registry would otherwise be: a failure no part of the pass handled is logged and
      * reported the way the registry reports a command's, the pass ends with exit code 1, and the
      * loop goes on to its next pass.</p>
+     *
+     * <p>The report is made outside the collection, because it is written for the person: its
+     * advice to run again with {@code --debug} means nothing to the model. What the next pass is
+     * told instead is the failure's reason, in one line of its own.</p>
+     *
+     * @param said receives every line the pass printed, and the reason it failed
      */
-    private int reportingFailure(PassPosition at, ToIntFunction<ChatCommand> runs) {
+    private int reportingFailure(PassPosition at, List<String> said,
+                                 ToIntFunction<ChatCommand> runs) {
+        int[] exitCode = new int[1];
         try {
-            return runs.applyAsInt(passChat());
+            OutputCapture.collectAlongside(said::add,
+                                           () -> exitCode[0] = runs.applyAsInt(passChat()));
+            return exitCode[0];
         } catch (RuntimeException e) {
             DebugLogger.getInstance().error("LoopPasses",
                     "Pass " + at.pass() + " of " + at.of() + " failed", e);
             loop.failures().handleException(e);
+            said.add("The pass failed: " + FailureReason.of(e));
             return 1;
         }
     }
@@ -263,7 +274,8 @@ final class LoopPasses {
     private static String tailOf(List<String> said) {
         StringBuilder tail = new StringBuilder();
         for (int i = said.size() - 1; i >= 0 && tail.length() < CARRIED_CHARACTERS; i--) {
-            tail.insert(0, said.get(i));
+            // The lines arrive without their line breaks, so each is given one back.
+            tail.insert(0, said.get(i) + "\n");
         }
         String carried = tail.toString().strip();
         return carried.isEmpty() ? null : carried;

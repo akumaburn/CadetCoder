@@ -157,23 +157,29 @@ public class TheLedgerIsTheOnlyGroundTruthTest {
                 .hasMessageContaining("line 2");
     }
 
-    /** A field of the wrong JSON type is a damaged ledger, said as one, whichever field it is. */
+    /**
+     * A field of the wrong JSON type is a damaged ledger, said as one, naming the line and the
+     * field, whichever field it is.
+     */
     @Test
     public void aFieldOfTheWrongTypeIsRefusedAsADamagedLedger() throws IOException {
         Path path = workspace.newFolder("mistyped").toPath().resolve("ledger.jsonl");
-        String[] damaged = {
-            "{\"index\":0,\"episode\":0,\"flags\":\"x\",\"prev_hash\":\"" + Ledger.GENESIS + "\"}",
-            "{\"index\":0,\"episode\":0,\"ts\":5,\"prev_hash\":\"" + Ledger.GENESIS + "\"}",
-            "{\"index\":0,\"episode\":0,\"prediction_held\":\"yes\",\"prev_hash\":\""
-            + Ledger.GENESIS + "\"}"};
+        Map<String, String> damaged = Map.of(
+            "flags", "{\"index\":0,\"episode\":0,\"flags\":\"x\",\"prev_hash\":\"" + Ledger.GENESIS + "\"}",
+            "ts", "{\"index\":0,\"episode\":0,\"ts\":5,\"prev_hash\":\"" + Ledger.GENESIS + "\"}",
+            "prediction_held", "{\"index\":0,\"episode\":0,\"prediction_held\":\"yes\",\"prev_hash\":\""
+                               + Ledger.GENESIS + "\"}",
+            "episode", "{\"index\":0,\"episode\":\"one\",\"prev_hash\":\"" + Ledger.GENESIS + "\"}");
 
-        for (String line : damaged) {
-            Files.writeString(path, line + "\n", StandardCharsets.UTF_8);
+        for (Map.Entry<String, String> line : damaged.entrySet()) {
+            Files.writeString(path, line.getValue() + "\n", StandardCharsets.UTF_8);
 
             assertThatThrownBy(() -> new Ledger(path))
-                    .as(line)
+                    .as(line.getValue())
                     .isInstanceOf(LedgerException.class)
-                    .hasMessageContaining("line 1");
+                    .hasMessageStartingWith("ledger line 1 is damaged: ")
+                    .hasMessageContaining("its " + line.getKey() + " field must be")
+                    .hasMessageNotContaining("not a record");
         }
     }
 

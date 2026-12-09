@@ -8,7 +8,6 @@ import com.eonmux.cadetcoder.util.PlaceholderPath;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.Optional;
 
 /**
@@ -78,16 +77,17 @@ final class ListingTarget {
      *         already been reported to the user)
      */
     Optional<Path> resolved(String requestedPath) {
-        Path direct = Paths.get(requestedPath).toAbsolutePath().normalize();
+        Path root   = access.rules().projectRoot();
+        Path direct = root.resolve(requestedPath).normalize();
         if (Files.exists(direct)) {
             return Optional.of(direct);
         }
 
         String substituted = PlaceholderPath.resolvedDirectory(
-                requestedPath, message -> log.logWarning("Directory search", message),
+                requestedPath, root, message -> log.logWarning("Directory search", message),
                 access.treeWalk());
         if (!substituted.equals(requestedPath)) {
-            Path candidate = Paths.get(substituted).toAbsolutePath().normalize();
+            Path candidate = root.resolve(substituted).normalize();
             if (Files.exists(candidate) && accessAllowed(substituted)) {
                 log.logStep("Path substitution", "Substituted '" + requestedPath + "' with '" + substituted + "'");
                 OutputFormatter.printInfo("Substituted path: '" + requestedPath + "' → '" + substituted + "'");
@@ -96,7 +96,7 @@ final class ListingTarget {
         }
 
         // Fail fast: do not fuzzy-resolve into an unrelated file/directory.
-        reportPathDoesNotExist(requestedPath, log);
+        reportPathDoesNotExist(requestedPath, root, log);
         return Optional.empty();
     }
 
@@ -104,7 +104,8 @@ final class ListingTarget {
      * Reports a clear "path does not exist" error, adding a placeholder hint when the
      * requested path looks like an unresolved placeholder.
      */
-    private static void reportPathDoesNotExist(String requestedPath, LoggingCommandSupport log) {
+    private static void reportPathDoesNotExist(String requestedPath, Path root,
+                                               LoggingCommandSupport log) {
         log.logErrorQuietly("execute", "Path does not exist: " + requestedPath);
         OutputFormatter.printError("Path does not exist: " + requestedPath);
         OutputFormatter.printInfo("Check if the path exists or try using a different path");
@@ -112,7 +113,7 @@ final class ListingTarget {
         if (PlaceholderPath.looksLikeStandIn(requestedPath)) {
             StringBuilder suggestion = new StringBuilder(
                     "The path appears to be a placeholder. Try using an actual path");
-            if (!requestedPath.equals("src") && Files.exists(Paths.get("src"))) {
+            if (!requestedPath.equals("src") && Files.exists(root.resolve("src"))) {
                 suggestion.append(" like 'src' or '.'");
             } else {
                 suggestion.append(" like '.' for the current directory");

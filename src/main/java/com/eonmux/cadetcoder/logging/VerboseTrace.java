@@ -23,9 +23,9 @@ final class VerboseTrace {
     /**
      * Whether verbose tracing is on, read at the moment of use.
      *
-     * <p>Loggers are cached per component, and commands are constructed as picocli subcommands
-     * before the command line has been parsed; an answer captured when a logger was made could not
-     * be switched on by {@code --verbose} however early it was applied. A missing or
+     * <p>Loggers are cached per component, and a logger may be made before the command line has
+     * been applied; an answer captured when a logger was made could not be switched on by
+     * {@code --verbose} however early it was applied. A missing or
      * half-initialised configuration does not start tracing.</p>
      *
      * @return whether the configured verbosity is at least verbose

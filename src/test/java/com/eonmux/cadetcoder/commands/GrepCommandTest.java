@@ -186,33 +186,21 @@ public class GrepCommandTest {
         assertThat(grepCommand.getUsage()).contains("grep");
     }
     
+    /** A stand-in for {@code src} searches the project's own {@code src}, which here is the folder's. */
     @Test
     public void testGrep_PlaceholderPath() throws Exception {
-        // Create test directory structure
         Path srcDir = tempFolder.newFolder("src").toPath();
-        Path testFile = srcDir.resolve("test.txt");
-        Files.writeString(testFile, "This is a test file with a pattern to match");
-        
-        // Set the current directory to the temp directory for this test
-        String originalDir = System.getProperty("user.dir");
-        try {
-            System.setProperty("user.dir", tempFolder.getRoot().getAbsolutePath());
-            
-            // Execute command with a placeholder path
-            int exitCode = grepCommand.execute(new String[] {"pattern", "-p", "path/to/src"});
-            
-            // Only the substitution is checked. The substituted path is relative, and Java
-            // resolves a relative path against the directory the JVM started in, which a test
-            // cannot move. This used to also expect "pattern to match", and passed because the
-            // search found that text in this test's own source file.
-            String output = outputCapture.getAllOutput();
-            assertThat(output).contains("Substituted path: 'path/to/src' → './src'");
-        } finally {
-            // Restore the original directory
-            System.setProperty("user.dir", originalDir);
-        }
+        Files.writeString(srcDir.resolve("test.txt"), "This is a test file with a pattern to match");
+
+        int exitCode = grepCommand.execute(new String[] {"pattern", "-p", "path/to/src"});
+
+        assertThat(exitCode).isEqualTo(0);
+        assertThat(outputCapture.getAllOutput())
+                .contains("Substituted path: 'path/to/src' → 'src'")
+                .contains("test.txt")
+                .contains("pattern to match");
     }
-    
+
     @Test
     public void testGrep_FuzzyPatternParsing() throws Exception {
         // Create test file

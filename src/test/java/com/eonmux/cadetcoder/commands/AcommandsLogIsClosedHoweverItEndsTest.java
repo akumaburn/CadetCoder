@@ -8,6 +8,7 @@ import com.eonmux.cadetcoder.security.Safeguards;
 import com.eonmux.cadetcoder.security.SecurityValidator;
 import com.eonmux.cadetcoder.test.TestOutputCapture;
 import com.eonmux.cadetcoder.testing.TestClock;
+import com.eonmux.cadetcoder.testing.TestServices;
 import com.eonmux.cadetcoder.ui.ConsoleNotices;
 import com.eonmux.cadetcoder.util.ProjectTreeWalk;
 import org.junit.jupiter.api.AfterEach;
@@ -18,6 +19,7 @@ import org.mockito.MockedStatic;
 
 import java.nio.file.Path;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -92,6 +94,21 @@ class AcommandsLogIsClosedHoweverItEndsTest {
                     .hasMessage("the rules cannot be read");
 
             verify(logger, times(1)).commandComplete(eq("ls"), eq(1), anyLong());
+        }
+    }
+
+    /** A missing argument vector is no arguments, as it is for glob and ls, and the run is closed. */
+    @Test
+    void aGrepGivenNoArgumentVectorReadsItAsNoneAndClosesItsLog() {
+        ObservabilityLogger logger = mock(ObservabilityLogger.class);
+        try (MockedStatic<ObservabilityLogger> loggers = mockStatic(ObservabilityLogger.class)) {
+            loggers.when(() -> ObservabilityLogger.forCommand(any())).thenReturn(logger);
+            GrepCommand grep = TestServices.create().command(GrepCommand.class);
+
+            assertThat(grep.execute(null)).isEqualTo(1);
+            assertThat(output.getAllOutput()).contains("pattern");
+
+            verify(logger, times(1)).commandComplete(eq("grep"), eq(1), anyLong());
         }
     }
 }

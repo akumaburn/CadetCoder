@@ -240,54 +240,20 @@ public class LSCommandTest {
         assertThat(lsCommand.getUsage()).contains("ls");
     }
     
+    /** A stand-in for {@code src} lists the project's own {@code src}, which here is the folder's. */
     @Test
     public void testLS_PlaceholderPath() throws Exception {
-        Configuration config = new Configuration();
-        
-        // Create test directory structure
-        Path rootDir = tempFolder.getRoot().toPath();
-        Path srcDir = rootDir.resolve("src");
-        Files.createDirectory(srcDir);
-        
-        // Create a test file in the src directory
-        Path testFile = srcDir.resolve("test.txt");
-        Files.writeString(testFile, "test content");
-        
-        // Set the current directory to the temp directory for this test
-        String originalDir = System.getProperty("user.dir");
-        try {
-            System.setProperty("user.dir", rootDir.toString());
-            
-            // Execute command with a placeholder path
-            LSCommand lsCommand = ls(config);
-            int exitCode = lsCommand.execute(new String[] {"path/to/src"});
-            
-            // Verify the result
-            assertThat(exitCode).isEqualTo(0);
-            String output = outputCapture.getAllOutput();
-            assertThat(output).contains("Substituted path");
-            
-            // The test might be failing because the file isn't being listed
-            // Let's check for the directory substitution success instead
-            assertThat(output).containsPattern("(?i)path/to/src.*→.*src");
-            
-            // Verify that we can see the file by running a direct command on the src directory
-            outputCapture.stopCapture();
-            outputCapture = new TestOutputCapture();
-            outputCapture.startCapture();
-            
-            lsCommand = ls(config);
-            exitCode = lsCommand.execute(new String[] {srcDir.toString()});
-            
-            assertThat(exitCode).isEqualTo(0);
-            output = outputCapture.getAllOutput();
-            assertThat(output).contains("test.txt");
-        } finally {
-            // Restore the original directory
-            System.setProperty("user.dir", originalDir);
-        }
+        Path srcDir = Files.createDirectory(tempFolder.getRoot().toPath().resolve("src"));
+        Files.writeString(srcDir.resolve("only-in-this-project.txt"), "test content");
+
+        int exitCode = ls(new Configuration()).execute(new String[] {"path/to/src"});
+
+        assertThat(exitCode).isEqualTo(0);
+        assertThat(outputCapture.getAllOutput())
+                .contains("Substituted path: 'path/to/src' → 'src'")
+                .contains("only-in-this-project.txt");
     }
-    
+
     @Test
     public void testLS_ParameterValidation() throws Exception {
         Configuration config = new Configuration();

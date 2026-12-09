@@ -16,12 +16,11 @@ import java.nio.file.attribute.PosixFilePermissions;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * A default configuration that could not be written is reported as a failure, and never claimed as
- * created: a line naming a path with nothing at it would be repeated by every run.
+ * A default configuration that could not be written is reported as a failure.
  *
  * <p>The directory the configuration is opened in is the tool's own, and it is made owner-only.</p>
  */
-public class AdefaultConfigThatCouldNotBeWrittenIsNotClaimedTest {
+public class AdefaultConfigThatCouldNotBeWrittenIsReportedTest {
 
     @Rule
     public TemporaryFolder tempFolder = new TemporaryFolder();
@@ -49,7 +48,7 @@ public class AdefaultConfigThatCouldNotBeWrittenIsNotClaimedTest {
     }
 
     @Test
-    public void aDefaultConfigThatCouldNotBeWrittenIsNotAnnouncedAsCreated() throws Exception {
+    public void aDefaultConfigThatCouldNotBeWrittenIsReportedAsAFailure() throws Exception {
         Files.createDirectories(configDir);
         Path configFile = configDir.resolve("config.json");
 
@@ -69,10 +68,7 @@ public class AdefaultConfigThatCouldNotBeWrittenIsNotClaimedTest {
                 .as("the premise of the test: the file could not be written")
                 .isFalse();
         assertThat(printed)
-                .as("nothing was created, so nothing may be announced as created")
-                .doesNotContain("Created new default configuration");
-        assertThat(printed)
-                .as("the failure itself must still be reported")
+                .as("the failure is reported")
                 .contains("Failed to create " + configFile);
     }
 

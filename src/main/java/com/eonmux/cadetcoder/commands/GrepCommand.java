@@ -159,14 +159,14 @@ public final class GrepCommand extends LoggingCommandSupport implements CommandR
      * looked at, in directories it never entered, with the count growing every run. So each run
      * gets a fresh instance.</p>
      *
-     * @param args the argument vector
+     * @param args the argument vector; {@code null} is read as none
      * @return the exit code
      */
     @Override
     public int execute(String[] args) {
         GrepCommand invocation = new GrepCommand(access, ui, themes, ticker);
         invocation.interruptionContext = interruptionContext;
-        return invocation.executeOnce(args);
+        return invocation.executeOnce(args == null ? new String[0] : args);
     }
 
     /** How many lines either side of each match this run asked for. */
@@ -313,14 +313,21 @@ public final class GrepCommand extends LoggingCommandSupport implements CommandR
         return regexPattern;
     }
 
-    /** Swaps a placeholder search path, such as {@code <path>}, for a directory that exists. */
+    /**
+     * Swaps a placeholder search path, such as {@code path/to/src}, for a directory that exists.
+     *
+     * <p>The directory found is named relative to the project root, and searched there.</p>
+     */
     private void substitutePlaceholderPath() {
         String originalPath = searchPath;
-        searchPath = PlaceholderPath.resolvedDirectory(
-                searchPath, message -> logWarning("Directory search", message), access.treeWalk());
-        if (!searchPath.equals(originalPath)) {
-            logStep("Path substitution", "Substituted '" + originalPath + "' with '" + searchPath + "'");
-            OutputFormatter.printInfo("Substituted path: '" + originalPath + "' → '" + searchPath + "'");
+        Path   root         = access.rules().projectRoot();
+        String substituted  = PlaceholderPath.resolvedDirectory(
+                searchPath, root, message -> logWarning("Directory search", message),
+                access.treeWalk());
+        if (!substituted.equals(originalPath)) {
+            logStep("Path substitution", "Substituted '" + originalPath + "' with '" + substituted + "'");
+            OutputFormatter.printInfo("Substituted path: '" + originalPath + "' → '" + substituted + "'");
+            searchPath = root.resolve(substituted).normalize().toString();
         }
     }
 

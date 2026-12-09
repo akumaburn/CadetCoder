@@ -211,20 +211,42 @@ public class ReadCommandTest {
         assertThat(outputCapture.getAllOutput()).doesNotContain("was not found; reading");
     }
 
-    // An existing path is read as asked even when it has an example's shape and the project has
-    // another file of the same name: here the project's own ReadCommand.java.
+    /**
+     * An existing path is read as asked even when it has an example's shape and the project has
+     * another file of the same name.
+     */
     @Test
     public void testExistingExampleShapedPathIsReadAsAsked() throws Exception {
-        Path asked = Files.createDirectories(tempFolder.getRoot().toPath().resolve("com/example"))
-                          .resolve("ReadCommand.java");
+        Path root  = tempFolder.getRoot().toPath();
+        Path asked = Files.createDirectories(root.resolve("com/example")).resolve("Widget.java");
         Files.writeString(asked, "class AskedFor {}");
+        Path other = Files.createDirectories(root.resolve("src/main/java/com/acme"))
+                          .resolve("Widget.java");
+        Files.writeString(other, "class NotAskedFor {}");
 
-        int result = readCommand.execute(new String[] {asked.toString()});
+        int result = readCommand.execute(new String[] {"com/example/Widget.java"});
 
         assertThat(result).isEqualTo(0);
         assertThat(outputCapture.getAllOutput())
                 .contains("class AskedFor {}")
+                .doesNotContain("class NotAskedFor {}")
                 .doesNotContain("Substituted path");
+    }
+
+    /** A bare Java file name is read from where the project keeps it, which is this folder. */
+    @Test
+    public void testBareJavaNameIsReadFromTheProject() throws Exception {
+        Path found = Files.createDirectories(tempFolder.getRoot().toPath()
+                                                       .resolve("src/main/java/com/acme"))
+                          .resolve("Widget.java");
+        Files.writeString(found, "class FoundInTheProject {}");
+
+        int result = readCommand.execute(new String[] {"Widget.java"});
+
+        assertThat(result).isEqualTo(0);
+        assertThat(outputCapture.getAllOutput())
+                .contains("Substituted path: 'Widget.java' → 'src/main/java/com/acme/Widget.java'")
+                .contains("class FoundInTheProject {}");
     }
 
     /** A read command whose rules take the project to be the current {@code user.dir}. */

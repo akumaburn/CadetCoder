@@ -208,8 +208,7 @@ final class ChatFirstTurn {
      *
      * <p>The marker is read before the reply is parsed. The prompt forbids an action in a
      * {@code SUCCESS:} reply, so action-like text in one is a quotation, and nothing in it runs.</p>
-     */
-    /**
+     *
      * @param started the ticker's reading when the request was put to the model
      */
     private StepResult actOn(String[] args, ChatContext context, String reply, long started) {

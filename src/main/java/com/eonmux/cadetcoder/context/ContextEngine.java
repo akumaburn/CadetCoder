@@ -14,9 +14,12 @@ import org.apache.lucene.search.IndexSearcher;
 import org.apache.lucene.search.Query;
 import org.apache.lucene.search.ScoreDoc;
 import org.apache.lucene.search.TopDocs;
+import org.apache.lucene.util.ThreadInterruptedException;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.nio.channels.ClosedByInterruptException;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -164,6 +167,8 @@ public final class ContextEngine {
      *
      * @return how many files were indexed, left alone, and could not be read
      * @throws IOException if the index cannot be written
+     * @throws InterruptedIOException if the reindex was stopped, with the thread's interrupt flag
+     *                                set
      */
     public synchronized ReindexSummary reindex() throws IOException {
         index.requireWritable();
@@ -189,7 +194,12 @@ public final class ContextEngine {
     /** What a reindex did with one file. */
     private enum Outcome { INDEXED, UNCHANGED, UNREADABLE }
 
-    private Outcome reindexOne(File file) {
+    /**
+     * Indexes one file of a reindex, which costs only that file when it fails.
+     *
+     * @throws InterruptedIOException if the reindex was stopped, which ends it rather than the file
+     */
+    private Outcome reindexOne(File file) throws InterruptedIOException {
         try {
             String checksum = SearchIndex.checksumOf(file);
             if (index.holds(file, checksum)) {
@@ -197,6 +207,8 @@ public final class ContextEngine {
             }
             index.put(file, checksum);
             return Outcome.INDEXED;
+        } catch (ThreadInterruptedException | ClosedByInterruptException stop) {
+            throw IndexStop.stopped("Indexing " + file.getAbsolutePath(), stop);
         } catch (IOException | RuntimeException unreadable) {
             // One file of the walk: whatever stops it is that file's, and the reindex goes on.
             DebugLogger.getInstance().debug("ContextEngine",
@@ -222,10 +234,13 @@ public final class ContextEngine {
      * finds nothing for its path and tries it again -- which is what the empty checksum was for.</p>
      *
      * @param file the file that could not be read
+     * @throws InterruptedIOException if the reindex was stopped, which ends it rather than the file
      */
-    private void noteUnreadable(File file) {
+    private void noteUnreadable(File file) throws InterruptedIOException {
         try {
             index.put(file, "");
+        } catch (ThreadInterruptedException | ClosedByInterruptException stop) {
+            throw IndexStop.stopped("Indexing " + file.getAbsolutePath(), stop);
         } catch (IOException | RuntimeException cannotEither) {
             DebugLogger.getInstance().debug(
                     "ContextEngine",

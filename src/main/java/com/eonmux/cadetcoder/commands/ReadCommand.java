@@ -69,11 +69,14 @@ public final class ReadCommand extends LoggingCommandSupport implements CommandR
     }
 
     /**
-     * Runs one read, on an instance that has never run one before.
+     * Runs one read, on an instance of its own that holds the interruption context this read was
+     * dispatched with.
      *
      * <p>The registry builds a single {@code ReadCommand} and hands it every {@code read} for the
-     * life of the session. The range is read from {@code args} alone, and a fresh instance keeps
-     * the logging context of an earlier read from carrying over into this one.</p>
+     * life of the session, from whichever thread dispatches one, setting the interruption context
+     * before each. The copy pins the context this read was given, so a read dispatched meanwhile on
+     * another thread cannot change which context a streamed read in progress watches. The range is
+     * read from {@code args} alone.</p>
      *
      * @param args the argument vector
      * @return the exit code
@@ -160,7 +163,8 @@ public final class ReadCommand extends LoggingCommandSupport implements CommandR
     /** The path to read in place of one written from an example, said aloud when it differs. */
     private String withPlaceholderReplaced(String requested) {
         String substitutedPath = PlaceholderPath.resolvedFile(
-                requested, message -> logWarning("File search", message), treeWalk);
+                requested, rules.projectRoot(), message -> logWarning("File search", message),
+                treeWalk);
         if (substitutedPath.equals(requested)) {
             return requested;
         }

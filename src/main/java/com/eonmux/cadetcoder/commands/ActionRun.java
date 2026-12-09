@@ -8,6 +8,7 @@ import com.eonmux.cadetcoder.ui.CommandOutputVisibility;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.ui.ProgramOutput;
 import com.eonmux.cadetcoder.util.ExitCode;
+import com.eonmux.cadetcoder.util.FailureReason;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -74,14 +75,14 @@ final class ActionRun {
         try {
             ActionOutcome refusal = screened(action);
             if (refusal != null) {
-                return refusal.of(action);
+                return refusal;
             }
             action = paths.substituteFoundPaths(action, context);
-            return checkedAndDispatched(action, context, registry).of(action);
+            return checkedAndDispatched(action, context, registry);
         } catch (RuntimeException e) {
             // The boundary of one model-proposed command: whatever it throws is reported to the
             // model as a failed action rather than ending the run.
-            return failed(action, e).of(action);
+            return failed(action, e);
         }
     }
 
@@ -96,8 +97,7 @@ final class ActionRun {
         if (shellRefusal != null) {
             return shellRefusal;
         }
-        AIAction dispatched = asDispatched(action);
-        return path.access().running(() -> dispatch(dispatched, context, registry));
+        return path.access().running(() -> dispatch(action, context, registry));
     }
 
     /**
@@ -108,23 +108,16 @@ final class ActionRun {
     private ActionOutcome screened(AIAction action) {
         String command = action.command();
         if (command == null || command.isEmpty()) {
-            return refused("Error: Command cannot be empty", "Command Validation",
-                           ActionOutcome.VALIDATION, "empty_command");
+            return refused(action, "Error: Command cannot be empty", "Command Validation",
+                           new ActionFailureKind(ActionOutcome.VALIDATION, "empty_command"));
         }
         if (!argumentsAreUsable(action)) {
-            return refused("Error: Invalid or missing arguments for command: " + command,
-                           "Command Validation", ActionOutcome.VALIDATION,
-                           "invalid_arguments_for_" + command);
+            return refused(action, "Error: Invalid or missing arguments for command: " + command,
+                           "Command Validation",
+                           new ActionFailureKind(ActionOutcome.VALIDATION,
+                                                 "invalid_arguments_for_" + command));
         }
         return null;
-    }
-
-    /** The action as its command takes it: the agent command takes one task description. */
-    private static AIAction asDispatched(AIAction action) {
-        if (!"agent".equals(action.command())) {
-            return action;
-        }
-        return action.withArguments(new String[] {String.join(" ", action.arguments())});
     }
 
     /**
@@ -149,12 +142,13 @@ final class ActionRun {
         FileQuestion.Answer answer    = new FileQuestion(safeguards).put(action.command(), arguments,
                                                                          log);
         if (answer.refused()) {
-            return PathCheck.refusing(refused(answer.refusal(), "Security Validation",
-                    ActionOutcome.SECURITY,
-                    answer.declined() ? "file_access_declined" : "file_access_denied"));
+            return PathCheck.refusing(refused(action, answer.refusal(), "Security Validation",
+                    new ActionFailureKind(ActionOutcome.SECURITY, answer.declined()
+                                                                  ? "file_access_declined"
+                                                                  : "file_access_denied")));
         }
         if ("read".equals(action.command()) && arguments.length > 0) {
-            ActionOutcome unreadable = unreadable(arguments[0]);
+            ActionOutcome unreadable = unreadable(action, arguments[0]);
             if (unreadable != null) {
                 return PathCheck.refusing(unreadable);
             }
@@ -163,15 +157,16 @@ final class ActionRun {
     }
 
     /** Why the file a {@code read} names cannot be read, or {@code null} when it can. */
-    private ActionOutcome unreadable(String first) {
+    private ActionOutcome unreadable(AIAction action, String first) {
         Path path = Paths.get(first);
         if (!Files.exists(path)) {
-            return refused("Error: File not found: " + first,
-                    "File Operation", ActionOutcome.FILE_NOT_FOUND, "file_not_found");
+            return refused(action, "Error: File not found: " + first, "File Operation",
+                    new ActionFailureKind(ActionOutcome.FILE_NOT_FOUND, "file_not_found"));
         }
         if (!Files.isReadable(path)) {
-            return refused("Error: Permission denied reading file: " + first,
-                    "File Operation", ActionOutcome.PERMISSION, "file_not_readable");
+            return refused(action, "Error: Permission denied reading file: " + first,
+                    "File Operation",
+                    new ActionFailureKind(ActionOutcome.PERMISSION, "file_not_readable"));
         }
         return null;
     }
@@ -192,17 +187,18 @@ final class ActionRun {
     /** The refusal of an action whose shell command the policy refuses; see {@link ActionShellScreen}. */
     private ActionOutcome screenedShellCommand(AIAction action) {
         return ActionShellScreen.refusalOf(action, safeguards)
-                .map(reason -> refused("Error: Command execution not allowed: " + reason,
-                                       "Security Validation", ActionOutcome.SECURITY,
-                                       "command_execution_denied"))
+                .map(reason -> refused(action, "Error: Command execution not allowed: " + reason,
+                                       "Security Validation",
+                                       new ActionFailureKind(ActionOutcome.SECURITY,
+                                                             "command_execution_denied")))
                 .orElse(null);
     }
 
-    /** One refusal, said the same way to the log and to the model. */
-    private ActionOutcome refused(String message, String operation, String errorType,
-                                  String errorDetails) {
+    /** One refusal of an action, said the same way to the log and to the model. */
+    private ActionOutcome refused(AIAction action, String message, String operation,
+                                  ActionFailureKind kind) {
         log.logWarning(operation, message);
-        return ActionOutcome.failed(message, errorType, errorDetails);
+        return ActionOutcome.failed(action, message, kind);
     }
 
     /**
@@ -233,9 +229,9 @@ final class ActionRun {
 
         if (run.exitCode() == 0) {
             paths.trackFoundFiles(action, context);
-            return ActionOutcome.succeeded(CommandOutputBudget.forPrompt(captured));
+            return ActionOutcome.succeeded(action, CommandOutputBudget.forPrompt(captured));
         }
-        return failedRun(run.exitCode(), captured);
+        return failedRun(action, run.exitCode(), captured);
     }
 
     /**
@@ -245,17 +241,17 @@ final class ActionRun {
      * as an action to retry, skip or work around -- so a run the user had just interrupted spent its
      * next step deciding how to get around the interruption.</p>
      */
-    private static ActionOutcome failedRun(int exitCode, String captured) {
+    private static ActionOutcome failedRun(AIAction action, int exitCode, String captured) {
         if (exitCode == ExitCode.INTERRUPTED) {
-            return ActionOutcome.failed(
+            return ActionOutcome.failed(action,
                     CommandOutputBudget.forPrompt(captured)
                     + System.lineSeparator()
                     + "This was stopped by the person running CadetCoder, not by a fault. Do not "
                     + "retry it or work around it.",
-                    ActionOutcome.EXECUTION, "interrupted_by_user");
+                    new ActionFailureKind(ActionOutcome.EXECUTION, "interrupted_by_user"));
         }
-        return ActionOutcome.failed(CommandOutputBudget.forPrompt(captured),
-                                    ActionOutcome.EXECUTION, "non_zero_exit_code_" + exitCode);
+        return ActionOutcome.failed(action, CommandOutputBudget.forPrompt(captured),
+                new ActionFailureKind(ActionOutcome.EXECUTION, "non_zero_exit_code_" + exitCode));
     }
 
     /**
@@ -298,13 +294,14 @@ final class ActionRun {
         log.logDebug("Command Output", String.format("ERROR: %s", e.getMessage()));
         log.logDebug("Command Output", "OUTPUT: <exception occurred during execution>");
 
-        OutputFormatter.printError("Failed to execute " + action.command() + ": " + e.getMessage());
+        OutputFormatter.printError("Failed to execute " + action.command() + ": "
+                                   + FailureReason.of(e));
         // Masked, because this is the one copy of the message that is not. The console copy above
         // goes through the formatter and the debug copy through the logger, both of which redact;
         // this one is written straight into the transcript the model reads and sends back, and a
         // provider's 401 body or a failing command's message is exactly where a key turns up.
-        return ActionOutcome.failed(SecretRedactor.redact("Error: " + e.getMessage()),
-                                    kind.errorType(), kind.errorDetails());
+        return ActionOutcome.failed(action, SecretRedactor.redact("Error: " + e.getMessage()),
+                                    kind);
     }
 
     /**

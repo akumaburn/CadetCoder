@@ -72,6 +72,16 @@ public final class SecurityValidator {
     }
 
     /**
+     * The project the rules confine the tools to: the run's working directory when the rules were
+     * made, against which every relative path the rules judge is resolved.
+     *
+     * @return the absolute, normalised project root
+     */
+    public Path projectRoot() {
+        return projectRoot;
+    }
+
+    /**
      * Why the tools will not open a file, written for the one who asked.
      *
      * <p>"Access to file path not allowed" did not say that {@code .env} is refused for holding

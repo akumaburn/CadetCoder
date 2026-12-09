@@ -30,7 +30,8 @@ public final class RequestMetrics {
     /**
      * @param tokens         the input tokens a provider could serve from a cached prefix, those that
      *                       differ from the previous request, and the tokens the model produced
-     * @param durationMillis wall-clock time from request start to response in hand
+     * @param durationMillis time from request start to response in hand, measured on the run's
+     *                       ticker
      * @param source         whether the token figures are estimated or provider-reported
      */
     public RequestMetrics(TokenUsage tokens, long durationMillis, TokenSource source) {

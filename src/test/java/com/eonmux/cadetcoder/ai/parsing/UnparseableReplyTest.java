@@ -54,7 +54,8 @@ class UnparseableReplyTest {
                                                                     new IllegalStateException());
 
         assertThat(report.getErrors()).first()
-                .isEqualTo("Parsing failed unexpectedly: an internal error that gave no reason");
+                .isEqualTo("Parsing failed unexpectedly: an internal error (the details go to the "
+                           + "debug log when --debug is on)");
     }
 
     private record StubStrategy(String name, boolean handles) implements ParsingStrategy {

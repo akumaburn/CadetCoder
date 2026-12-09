@@ -12,6 +12,7 @@ import com.eonmux.cadetcoder.util.InterruptSignal;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
+import org.mockito.ArgumentCaptor;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -222,6 +223,46 @@ public class AgoalIsWorkedAtAsManyTimesAsWasAskedTest {
         verify(chat, times(3)).execute(any());
         assertThat(output.getAllOutput()).contains("the reply could not be read")
                                          .contains("Finished 3 passes");
+    }
+
+    /**
+     * The person is told a failed pass's reason without the exception's type, and the next pass is
+     * told the reason alone: the advice to run again with {@code --debug} is for the person, not
+     * for the model.
+     */
+    @Test
+    public void aFailedPassIsToldToTheNextPassByItsReasonAlone() {
+        ChatCommand chat = mock(ChatCommand.class);
+        when(chat.execute(any())).thenThrow(new IllegalStateException("the reply could not be read"))
+                                 .thenReturn(0);
+        LoopCommand loop = new LoopCommand(() -> chat, services.services().session(),
+                                           services.background(), services.services().failures());
+
+        loop.execute(new String[] {"--times=2", "make it faster"});
+
+        ArgumentCaptor<String[]> asked = ArgumentCaptor.forClass(String[].class);
+        verify(chat, times(2)).execute(asked.capture());
+        assertThat(asked.getAllValues().get(1)[0])
+                .contains("The previous pass ended by saying:")
+                .contains("The pass failed: the reply could not be read")
+                .doesNotContain("--debug");
+        assertThat(output.getAllOutput()).contains("the reply could not be read")
+                                         .doesNotContain("IllegalStateException");
+    }
+
+    @Test
+    public void aPassThatFailsOnADefectShowsThePersonNoClassName() {
+        ChatCommand chat = mock(ChatCommand.class);
+        when(chat.execute(any())).thenThrow(new NullPointerException(
+                "Cannot invoke \"java.util.List.size()\" because \"x\" is null"));
+        LoopCommand loop = new LoopCommand(() -> chat, services.services().session(),
+                                           services.background(), services.services().failures());
+
+        loop.execute(new String[] {"--times=1", "make it faster"});
+
+        assertThat(output.getAllOutput()).contains("an internal error")
+                                         .doesNotContain("NullPointerException")
+                                         .doesNotContain("java.util.List");
     }
 
     /**

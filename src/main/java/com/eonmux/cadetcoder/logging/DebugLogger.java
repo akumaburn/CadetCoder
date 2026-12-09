@@ -63,8 +63,13 @@ public final class DebugLogger {
         debug("DebugLogger", "Debug logging initialized. File: " + writer.path());
     }
 
-    /** Stops the writer once it has written what is queued, and closes the log. */
-    private void shutdown() {
+    /**
+     * Stops the writer once it has written what is queued, and closes the log.
+     *
+     * <p>Run by the shutdown hook; within the package, also by whatever retires this logger
+     * before the process ends.</p>
+     */
+    void shutdown() {
         DebugLogWriter started = writer;
         if (started != null) {
             started.stop();

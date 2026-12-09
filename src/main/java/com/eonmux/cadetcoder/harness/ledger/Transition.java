@@ -167,8 +167,8 @@ public final class Transition {
      */
     static Transition fromValue(Map<?, ?> value) {
         return new Transition(
-                asInt(value.get("index")),
-                asInt(value.get("episode")),
+                asInt(value, "index"),
+                asInt(value, "episode"),
                 value.get("obs_before"),
                 value.get("action"),
                 value.get("obs_after"),
@@ -183,9 +183,11 @@ public final class Transition {
                 field(value, "hash", String.class, "text"));
     }
 
-    private static int asInt(Object value) {
-        if (!(value instanceof Number number)) {
-            throw new LedgerException("a transition needs a numeric index and episode, not " + value);
+    /** One numeric field of a record read back, which every record has. */
+    private static int asInt(Map<?, ?> value, String name) {
+        Object found = value.get(name);
+        if (!(found instanceof Number number)) {
+            throw new LedgerException("its " + name + " field must be a number, not " + found);
         }
         return number.intValue();
     }
@@ -198,7 +200,7 @@ public final class Transition {
     private static <T> T field(Map<?, ?> value, String name, Class<T> type, String kind) {
         Object found = value.get(name);
         if (found != null && !type.isInstance(found)) {
-            throw new LedgerException("a transition's " + name + " must be " + kind + ", not " + found);
+            throw new LedgerException("its " + name + " field must be " + kind + ", not " + found);
         }
         return type.cast(found);
     }

@@ -197,7 +197,11 @@ public final class OpenAIBackend extends AbstractLLMBackend {
 
     /** The completion a 200 carries, or the protocol failure that says why it carries none. */
     private String answerIn(HttpResponse<String> response, String endpoint, long duration) {
-        Map<String, Object> result = replyIn(response, endpoint);
+        // A JSON null holds no choices, and is announced as a reply without any; a body that is
+        // not JSON at all is thrown unannounced, its parser's complaint kept for the log.
+        Map<String, Object> result = ProviderJson.replyObject(
+                response.body(), ProviderExchange.to(PROVIDER_ID, getModelName(), endpoint),
+                OpenAIBackend.class).orElse(Map.of());
         // The provider's own token counts, so what a session cost is reported rather
         // than estimated. Absent for providers that report none; see TokenUsage.
         ReportedUsage.report(TokenUsage.from(result).orElse(null));
@@ -209,21 +213,6 @@ public final class OpenAIBackend extends AbstractLLMBackend {
                 .ifPresent(ThinkingView::reported);
         recordAnswer(content, duration, response.body());
         return content;
-    }
-
-    /**
-     * The body of a 200 as JSON; a body that is not a JSON object is announced as every other
-     * protocol failure is.
-     */
-    private Map<String, Object> replyIn(HttpResponse<String> response, String endpoint) {
-        try {
-            return ProviderJson.reply(response.body(),
-                                      ProviderExchange.to(PROVIDER_ID, getModelName(), endpoint),
-                                      OpenAIBackend.class);
-        } catch (LLMProtocolException failure) {
-            announceError(COMPONENT + ": " + failure.getMessage());
-            throw failure;
-        }
     }
 
     /**

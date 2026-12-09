@@ -5,7 +5,8 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * What kind of failure an unchecked exception thrown by an action is, for the loop to act on.
+ * What kind of failure an action came to, for the loop to act on, and the kind an unchecked
+ * exception thrown by an action is.
  *
  * <p>The kind matters because the loop acts on it: an argument that was wrong can be corrected, a
  * refused one cannot. Classifying from the exception type rather than its message means a reworded

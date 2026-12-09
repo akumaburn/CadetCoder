@@ -82,11 +82,13 @@ final class ChatActionStep {
     /**
      * Runs an action the guard let through, and reports what came of it.
      *
-     * <p>Everything after the run speaks of the action as it ran, with its paths repaired: the
-     * guard observes what really produced the output, recovery starts from what really failed, and
-     * the model is told the path that was read rather than the stand-in it wrote. The guard's check
-     * and the action history keep the action as proposed, which is what repetition is recognised
-     * by.</p>
+     * <p>The loop guard checks and observes the action as the model proposed it, because it judges
+     * what the model keeps asking for: a stand-in repaired the same way every time is the same
+     * request every time, and recorded under its repaired form it would never match the next
+     * check. The action history keeps the proposed form for the same reason. Everything else after
+     * the run speaks of the action as it was dispatched, with its paths repaired: recovery starts
+     * from what really failed, the console record names what really ran, and the model is told the
+     * path that was read rather than the stand-in it wrote.</p>
      */
     private StepResult ran(ChatContext context, AIAction proposed) {
         chat.logStep("Executing action", ChatActions.describe(proposed));
@@ -101,7 +103,7 @@ final class ChatActionStep {
         AIAction action = outcome.action();
         // The guard compares RESULTS, not just command names, so this is what lets it tell "read the
         // same file twice, unchanged" (a loop) apart from "read, edit, read again" (progress).
-        context.getLoopGuard().observe(action.command(), action.arguments(),
+        context.getLoopGuard().observe(proposed.command(), proposed.arguments(),
                                        outcome.success() ? ActionLoopGuard.Result.SUCCEEDED
                                                          : ActionLoopGuard.Result.FAILED,
                                        context.getLastCommandOutput());

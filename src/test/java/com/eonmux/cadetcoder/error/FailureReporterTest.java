@@ -6,6 +6,7 @@ import org.junit.*;
 
 import java.io.IOException;
 import java.nio.file.FileSystemException;
+import java.nio.file.NoSuchFileException;
 
 import static com.eonmux.cadetcoder.testsupport.ConsoleAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -81,19 +82,47 @@ public class FailureReporterTest {
     }
 
     @Test
-    public void aMessagelessExceptionStillSaysWhatHappened() {
+    public void aMessagelessExceptionIsAnInternalErrorAndNotItsType() {
         failureReporter.handleException(new NullPointerException());
 
-        assertError(outputCapture.getAllOutput(), "The command failed with NullPointerException.");
+        String output = outputCapture.getAllOutput();
+        assertError(output, "The command failed: an internal error");
+        assertThat(output).doesNotContain("NullPointerException");
+    }
+
+    /**
+     * Lucene and the java.nio file-system exceptions report a path and nothing else, so the line
+     * says what is wrong with the path, in words rather than the exception's type.
+     */
+    @Test
+    public void aBarePathIsToldWhatIsWrongWithIt() {
+        assertThat(FailureReporter.describe(new FileSystemException("/project/.cadet/index/write.lock")))
+                .isEqualTo("The command failed: the file system refused /project/.cadet/index/write.lock.");
+        assertThat(FailureReporter.describe(new NoSuchFileException("/project/notes.txt")))
+                .isEqualTo("The command failed: /project/notes.txt does not exist.");
     }
 
     @Test
-    public void aBareTokenMessageIsGivenItsType() {
-        // Lucene and the java.nio file-system exceptions report a path and nothing else, which
-        // arrived as a line naming a lock file with no indication of what had gone wrong with it.
-        String line = FailureReporter.describe(new FileSystemException("/project/.cadet/index/write.lock"));
+    public void aBareTokenThatIsNoPathIsStillSaidToBeAFailure() {
+        assertThat(FailureReporter.describe(new IllegalArgumentException("lucene95")))
+                .isEqualTo("The command failed: lucene95.");
+    }
 
-        assertThat(line).isEqualTo("FileSystemException: /project/.cadet/index/write.lock");
+    @Test
+    public void aWrapperIsToldByTheReasonItWraps() {
+        Exception wrapper = new RuntimeException(new IOException("the disk is full"));
+
+        assertThat(FailureReporter.describe(wrapper)).isEqualTo("The command failed: the disk is full.");
+    }
+
+    @Test
+    public void aDefectIsAnInternalErrorWhateverItsMessageSays() {
+        Exception defect = new ClassCastException(
+                "class java.lang.String cannot be cast to class java.util.Map");
+
+        assertThat(FailureReporter.describe(defect))
+                .startsWith("The command failed: an internal error")
+                .doesNotContain("java.");
     }
 
     @Test

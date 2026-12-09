@@ -148,6 +148,19 @@ public final class CadetLogger {
     }
 
     /**
+     * Logs an error and the exception behind it, with its stack trace, to the rotating log file
+     * only, for a caller whose failure goes on to be reported by whoever handles it.
+     *
+     * @param message   the error
+     * @param throwable the cause, never {@code null}
+     * @see #errorToFile(String)
+     */
+    public void errorToFile(String message, Throwable throwable) {
+        logToFile("ERROR", message + ": " + throwable.getMessage()
+                           + System.lineSeparator() + stackTraceToString(throwable));
+    }
+
+    /**
      * Logs a warning to the rotating log file only, without any console output.
      *
      * @param message the warning

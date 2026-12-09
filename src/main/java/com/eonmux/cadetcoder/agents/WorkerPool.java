@@ -4,6 +4,7 @@ import com.eonmux.cadetcoder.config.PerformanceConfig;
 import com.eonmux.cadetcoder.logging.DebugLogger;
 import com.eonmux.cadetcoder.timers.TimerScope;
 import com.eonmux.cadetcoder.ui.OutputCapture;
+import com.eonmux.cadetcoder.util.FailureReason;
 import com.eonmux.cadetcoder.util.Ticker;
 
 import java.util.List;
@@ -213,13 +214,14 @@ public final class WorkerPool {
     }
 
     /**
-     * How a failure is described in a worker's result.
+     * How a failure is described in a worker's result, which the person reads: by its reason, never
+     * by its Java class name; see {@link FailureReason}.
      *
      * @param failure what went wrong
-     * @return its message, or the failure itself when it carries none
+     * @return its reason
      */
     static String describe(Throwable failure) {
-        return failure.getMessage() == null ? failure.toString() : failure.getMessage();
+        return FailureReason.of(failure);
     }
 
     /** One worker: its own agent, its own output, and nothing shared with its siblings but the briefing. */
