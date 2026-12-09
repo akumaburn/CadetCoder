@@ -174,9 +174,7 @@ public final class ResponseParsingEngine {
      * <p>Every exit from {@link #parseResponse} passes through here. A parse that succeeded with
      * confidence is not interesting and is left to the per-strategy debug lines already logged; a
      * failure, or a result the engine itself is unsure of, is exactly the case where the strategy,
-     * the confidence, the errors and the metadata are worth having together in one place. Without
-     * this the detail was assembled by {@link ParsedResponse#getDiagnosticInfo()} and never read
-     * by anything.</p>
+     * the confidence, the errors and the metadata are worth having together in one place.</p>
      *
      * @param response the outcome about to be returned
      * @return the same response, unchanged
@@ -289,9 +287,9 @@ public final class ResponseParsingEngine {
      * into a fabricated read the harness executes and then reports as a failed step, so below the
      * threshold the turn is re-prompted for format instead.</p>
      *
-     * <p>Shared by both recovery paths on purpose. It lived inline on the ordinary one and was
-     * simply absent from the circuit-breaker one, which is reached only after five consecutive
-     * failures -- precisely when the model is least likely to be producing something worth running.</p>
+     * <p>Applied on both recovery paths, including the circuit-breaker path, which is reached only
+     * after five consecutive failures -- precisely when the model is least likely to be producing
+     * something worth running.</p>
      *
      * @param recovered what recovery produced
      * @param strategy  the strategy that produced it, for the log line and the caller's message

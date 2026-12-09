@@ -61,7 +61,7 @@ public class AgentOptionsBelongToTheRunTest {
      * <p>No run here needs a model: one without {@code -y} stops to ask whether to proceed, and one
      * with it is handed to the double -- both after its options have become the run's.</p>
      */
-    private AgentCommand agentRecordingItsBudget() {
+    private AgentCommand agentWhoseRunsAllFinish() {
         TestServices services = TestServices.create();
         RunOutcome   finished = new RunOutcome(
                 new RunResult(RunStatus.DONE, 1, 0, 1, 0, "the imports are tidy"),
@@ -86,7 +86,7 @@ public class AgentOptionsBelongToTheRunTest {
 
     @Test
     public void theStepBudgetOnTheCommandLineGovernsTheRun() {
-        Map<String, Object> run = runContext(agentRecordingItsBudget(),
+        Map<String, Object> run = runContext(agentWhoseRunsAllFinish(),
                                              "-m", "5", "tidy", "the", "imports");
 
         assertThat(run.get("maxStepCount"))
@@ -96,7 +96,7 @@ public class AgentOptionsBelongToTheRunTest {
 
     @Test
     public void theTimeBudgetOnTheCommandLineGovernsTheRun() {
-        Map<String, Object> run = runContext(agentRecordingItsBudget(),
+        Map<String, Object> run = runContext(agentWhoseRunsAllFinish(),
                                              "-t", "30", "tidy", "the", "imports");
 
         assertThat(run.get("timeoutSec")).isEqualTo(30);
@@ -104,14 +104,14 @@ public class AgentOptionsBelongToTheRunTest {
 
     @Test
     public void verboseOnTheCommandLineGovernsTheRun() {
-        Map<String, Object> run = runContext(agentRecordingItsBudget(), "-v", "tidy", "the", "imports");
+        Map<String, Object> run = runContext(agentWhoseRunsAllFinish(), "-v", "tidy", "the", "imports");
 
         assertThat(run.get("verboseMode")).isEqualTo(true);
     }
 
     @Test
     public void theTaskIsWhatIsLeftWhenTheOptionsAreTakenOut() {
-        Map<String, Object> run = runContext(agentRecordingItsBudget(),
+        Map<String, Object> run = runContext(agentWhoseRunsAllFinish(),
                                              "-m", "5", "tidy", "the", "imports", "-v", "-y");
 
         assertThat(run.get("task"))
@@ -122,7 +122,7 @@ public class AgentOptionsBelongToTheRunTest {
     /** The inline form the shell accepts everywhere else. */
     @Test
     public void theInlineFormOfAnOptionGovernsTheRunToo() {
-        Map<String, Object> run = runContext(agentRecordingItsBudget(),
+        Map<String, Object> run = runContext(agentWhoseRunsAllFinish(),
                                              "--max-steps=7", "tidy", "the", "imports");
 
         assertThat(run.get("maxStepCount")).isEqualTo(7);
@@ -135,7 +135,7 @@ public class AgentOptionsBelongToTheRunTest {
      */
     @Test
     public void whatOneInvocationWasGivenIsNotAppliedToTheNext() {
-        AgentCommand agent = agentRecordingItsBudget();
+        AgentCommand agent = agentWhoseRunsAllFinish();
 
         agent.execute(new String[] {"-m", "5", "-t", "30", "-v", "-y", "tidy", "the", "imports"});
         Map<String, Object> run = runContext(agent, "write", "the", "release", "notes");
@@ -159,7 +159,7 @@ public class AgentOptionsBelongToTheRunTest {
      */
     @Test
     public void aRunLeavesTheCommandsOptionFieldsAsItFoundThem() throws Exception {
-        AgentCommand agent = agentRecordingItsBudget();
+        AgentCommand agent = agentWhoseRunsAllFinish();
         Map<String, Object> before = optionFields(agent);
 
         agent.execute(new String[] {"-m", "5", "-t", "30", "-v", "-y", "tidy", "the", "imports"});

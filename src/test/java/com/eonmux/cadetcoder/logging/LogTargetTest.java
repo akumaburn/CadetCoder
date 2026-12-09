@@ -20,7 +20,7 @@ public class LogTargetTest {
     private LoggingConfig logging;
 
     @Before
-    public void replaceTheConfigManager() {
+    public void replaceTheConfiguration() {
         config  = mock(Configuration.class);
         logging = mock(LoggingConfig.class);
         when(config.getLogging()).thenReturn(logging);
@@ -30,7 +30,7 @@ public class LogTargetTest {
     }
 
     @After
-    public void restoreTheConfigManager() {
+    public void restoreTheConfiguration() {
         AdoptedConfiguration.restore(previousConfiguration);
     }
 

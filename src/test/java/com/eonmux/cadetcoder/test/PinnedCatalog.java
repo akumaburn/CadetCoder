@@ -1,6 +1,11 @@
 package com.eonmux.cadetcoder.test;
 
+import com.eonmux.cadetcoder.ai.ContextWindow;
+import com.eonmux.cadetcoder.ai.OutputWindow;
+import com.eonmux.cadetcoder.ai.PromptBudget;
+import com.eonmux.cadetcoder.ai.PromptSize;
 import com.eonmux.cadetcoder.ai.catalog.ModelCatalog;
+import com.eonmux.cadetcoder.ai.metrics.TokenCalibration;
 import com.eonmux.cadetcoder.ai.catalog.ModelsDevModel;
 import com.eonmux.cadetcoder.ai.catalog.ModelsDevProvider;
 import com.eonmux.cadetcoder.ai.providers.ProviderRegistry;
@@ -52,6 +57,21 @@ public final class PinnedCatalog {
         } catch (IOException unreadable) {
             throw new UncheckedIOException(unreadable);
         }
+    }
+
+    /**
+     * The prompt budget of the models a catalog describes, measured with ratios no provider has
+     * counted.
+     *
+     * <p>A test's own: a run shares one calibration and one pair of windows through its services,
+     * so its budget learns from provider counts and announces a window once.</p>
+     *
+     * @param catalog what the providers publish about their models
+     * @return the budget, over windows and ratios of its own
+     */
+    public static PromptBudget budgetOver(ModelCatalog catalog) {
+        return new PromptBudget(new ContextWindow(catalog), new OutputWindow(catalog),
+                                new PromptSize(new TokenCalibration()));
     }
 
     /** @return where a catalog over {@code baseDir} reads its copy of models.dev */

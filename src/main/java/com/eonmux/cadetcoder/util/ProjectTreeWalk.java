@@ -30,8 +30,8 @@ import java.util.regex.PatternSyntaxException;
  *
  * <p>So this is the one copy, and the start directory is never pruned, whatever it is called.</p>
  *
- * <p>One instance serves a run, over its indexing settings, so every walk agrees on what is
- * excluded.</p>
+ * <p>Every instance built over a run's indexing settings reads them afresh at each walk, so every
+ * walk of the run agrees on what is excluded.</p>
  *
  * <p>Thread-safe: the compiled exclude list is read and replaced under the instance's lock.</p>
  */

@@ -13,9 +13,9 @@ import java.util.HashMap;
  * <p>The domain filters were already applied to the results; they are also stated to the AI as the
  * user's intent, so the summary leans the same way the filtering did. Stateless.</p>
  */
-final class SearchSummary {
+final class WebSearchSummary {
 
-    private SearchSummary() {
+    private WebSearchSummary() {
     }
 
     /**

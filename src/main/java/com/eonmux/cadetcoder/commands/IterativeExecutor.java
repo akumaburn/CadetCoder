@@ -279,7 +279,7 @@ public final class IterativeExecutor {
      * would change the prompt's leading bytes every time one of them appeared -- which is the
      * property prompt caching depends on, so a run where a timer fired every few minutes would pay
      * full price for its whole history every few minutes. See
-     * {@link #buildPromptWithHistory(String, List)}.</p>
+     * {@link #conversation(String, List)}.</p>
      *
      * <h2>Why a turn with nothing to add is byte-identical to the conversation</h2>
      *
@@ -360,17 +360,6 @@ public final class IterativeExecutor {
      *
      * @param currentPrompt the current turn's prompt; already present as the last history entry, and
      *                      used only as a fallback when history is somehow empty
-     * @param history       every entry recorded so far, oldest first
-     * @return the full conversation, oldest first
-     */
-    String buildPromptWithHistory(String currentPrompt, List<String> history) {
-        return conversation(currentPrompt, history);
-    }
-
-    /**
-     * {@link #buildPromptWithHistory}, for the turn that sends it.
-     *
-     * @param currentPrompt the current turn's prompt, used only when history is empty
      * @param history       every entry recorded so far, oldest first
      * @return the full conversation, oldest first
      */

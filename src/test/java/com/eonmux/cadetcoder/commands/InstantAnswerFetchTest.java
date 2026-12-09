@@ -72,7 +72,7 @@ class InstantAnswerFetchTest {
 
     @Test
     void theQueryIsSentEncodedAndAsksForPlainJson() throws Exception {
-        SearchPage page = fetch.fetch("java & streams");
+        WebSearchPage page = fetch.fetch("java & streams");
 
         assertThat(askedFor.get()).isEqualTo("q=java+%26+streams&format=json&no_html=1");
         assertThat(page.body()).isEqualTo("{\"RelatedTopics\":[]}");
@@ -81,7 +81,7 @@ class InstantAnswerFetchTest {
 
     @Test
     void aRedirectIsFollowedToTheAnswer() throws Exception {
-        SearchPage page = at("/moved/").fetch("anything");
+        WebSearchPage page = at("/moved/").fetch("anything");
 
         assertThat(page.body()).isEqualTo("{\"RelatedTopics\":[]}");
     }
@@ -102,7 +102,7 @@ class InstantAnswerFetchTest {
 
     @Test
     void aBodyPastTheCapIsCutAndSaysSo() throws Exception {
-        SearchPage page = at("/huge/").fetch("anything");
+        WebSearchPage page = at("/huge/").fetch("anything");
 
         assertThat(page.truncated()).isTrue();
         assertThat(page.body()).hasSize(InstantAnswerFetch.MAX_RESPONSE_LENGTH);

@@ -32,7 +32,7 @@ public class ConfigStoreTest {
     }
 
     @Test
-    public void testConfigManager_DefaultConfiguration() {
+    public void testConfigStore_DefaultConfiguration() {
         configStore = open();
         Configuration config = configStore.getConfig();
 
@@ -54,7 +54,7 @@ public class ConfigStoreTest {
     }
 
     @Test
-    public void testConfigManager_LoadFromFile() throws Exception {
+    public void testConfigStore_LoadFromFile() throws Exception {
         // Create config file
         String configJson = """
                             {
@@ -98,7 +98,7 @@ public class ConfigStoreTest {
     }
 
     @Test
-    public void testConfigManager_SaveConfiguration() throws Exception {
+    public void testConfigStore_SaveConfiguration() throws Exception {
         configStore = open();
         Configuration config = configStore.getConfig();
 
@@ -132,7 +132,7 @@ public class ConfigStoreTest {
      * on every run, and the only evidence was the tool behaving as though nothing was configured.</p>
      */
     @Test
-    public void testConfigManager_UnparseableConfigIsReportedRatherThanSilentlyDiscarded()
+    public void testConfigStore_UnparseableConfigIsReportedRatherThanSilentlyDiscarded()
             throws Exception {
         java.nio.file.Files.createDirectories(configFile.getParent());
         java.nio.file.Files.writeString(configFile, "{ not valid json");
@@ -148,7 +148,7 @@ public class ConfigStoreTest {
     }
 
     @Test
-    public void testConfigManager_InvalidConfigFile() throws Exception {
+    public void testConfigStore_InvalidConfigFile() throws Exception {
         // Create invalid config file
         String invalidJson = """
                              {
@@ -172,7 +172,7 @@ public class ConfigStoreTest {
     }
 
     @Test
-    public void testConfigManager_EmptyConfigFile() throws Exception {
+    public void testConfigStore_EmptyConfigFile() throws Exception {
         // Create empty config file
         Path configDir = configFile.getParent();
         Files.createDirectories(configDir);
@@ -189,7 +189,7 @@ public class ConfigStoreTest {
     }
 
     @Test
-    public void testConfigManager_PartialConfiguration() throws Exception {
+    public void testConfigStore_PartialConfiguration() throws Exception {
         // Create partial config file
         String partialJson = """
                              {
@@ -233,7 +233,7 @@ public class ConfigStoreTest {
     }
 
     @Test
-    public void testConfigManager_SaveConfigRestrictsPermissionsToOwner() throws Exception {
+    public void testConfigStore_SaveConfigRestrictsPermissionsToOwner() throws Exception {
         assumePosixFileSystem();
 
         configStore = open();
@@ -251,7 +251,7 @@ public class ConfigStoreTest {
     }
 
     @Test
-    public void testConfigManager_LoadRepairsWorldReadableConfig() throws Exception {
+    public void testConfigStore_LoadRepairsWorldReadableConfig() throws Exception {
         assumePosixFileSystem();
 
         String configJson = """

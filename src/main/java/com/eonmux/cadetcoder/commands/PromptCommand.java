@@ -22,8 +22,7 @@ import java.util.regex.Pattern;
  * Manage AI prompt templates: list, show, edit, reset, reload.
  *
  * <p>This command is dispatched via {@link CommandRegistry.Command#execute(String[])}
- * with a hand-rolled argument parser (no picocli binding at runtime), so the
- * accepted contract is:
+ * with a hand-rolled argument parser, so the accepted contract is:
  *
  * <pre>
  *   prompt [list|show|edit|reset|reload] [name] [-c|--content &lt;text&gt;] [-f|--file &lt;path&gt;]
@@ -32,9 +31,9 @@ import java.util.regex.Pattern;
  * The positional name may appear before or after the options; option VALUES are
  * consumed positionally even when they happen to look like another option.
  *
- * <p>The class-level {@link Command} annotation is REQUIRED: this class is
- * registered as a picocli subcommand of the top-level CLI (see {@code Main}),
- * and picocli reads the subcommand name from it. There are no per-field
+ * <p>The class-level {@link Command} annotation is REQUIRED: {@link CommandRegistry} reads the
+ * command's name from it when the command is registered, and
+ * {@link CommandRegistry.Command#getDescription()} reads its description. There are no per-field
  * {@code @Parameters}/{@code @Option} bindings: the hand-rolled
  * {@link PromptArguments} parser reads the arguments.
  */

@@ -28,7 +28,7 @@ final class AgentSteps {
     AgentSteps(AgentCommand agent) {
         this.agent       = agent;
         this.harness     = new AgentHarnessStep(agent);
-        this.classicLoop = new ClassicAgentLoop(agent, new ClassicAgentAction(agent, agent::registry));
+        this.classicLoop = new ClassicAgentLoop(agent, new ClassicAgentAction(agent, agent.registry()));
     }
 
     /**

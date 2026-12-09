@@ -163,9 +163,9 @@ final class FileBlocks {
      * What the file is to hold once the block is applied.
      *
      * <p>The edit system prompt asks for {@code SEARCH}/{@code REPLACE} blocks. When their markers
-     * are present they are applied against the existing file; writing them verbatim persisted the
-     * marker lines and dropped every line the block did not contain. Without markers the body is
-     * the whole file.</p>
+     * are present they are applied against the existing file, because writing them verbatim would
+     * put the marker lines into the file and drop every line the block does not contain. Without
+     * markers the body is the whole file.</p>
      *
      * @param filename the name the block was given, for the messages
      * @param body     the block's contents

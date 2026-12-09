@@ -83,16 +83,15 @@ public final class GlobCommand extends LoggingCommandSupport implements CommandR
     /**
      * Runs one glob, on an instance that has never run one before.
      *
-     * <p>The registry builds a single {{@code GlobCommand}} and hands it every {{@code glob}} for the
-     * life of the session, so every field of this class is otherwise shared between runs. That used
-     * to be answered by putting each field back by hand before parsing -- a second statement of the
-     * defaults the declarations already make, and one that goes out of date the moment a field is
-     * added without anybody remembering it.</p>
+     * <p>The registry builds a single {@code GlobCommand} and hands it every {@code glob} for the
+     * life of the session, so every field of this class would otherwise be shared between runs.
+     * Each invocation parses into a fresh instance that shares only the injected tree walk, failure
+     * reporter and clock, so the field declarations stay the one statement of the defaults.</p>
      *
-     * <p>A {{@code null}} argument vector is {{@link #call()}}'s dispatch, which has already parsed
+     * <p>A {@code null} argument vector is {@link #call()}'s dispatch, which has already parsed
      * into this instance: that instance is the invocation's, and there is nothing to hand over.</p>
      *
-     * @param args the argument vector, or {{@code null}} when picocli has already bound the fields
+     * @param args the argument vector, or {@code null} when picocli has already bound the fields
      * @return the exit code
      */
     @Override

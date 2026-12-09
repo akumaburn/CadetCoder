@@ -9,7 +9,7 @@ import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.ui.ProgramOutput;
 
 import java.util.Map;
-import java.util.function.Supplier;
+import java.util.Objects;
 
 /**
  * Runs the command the classic agent proposed, unless the loop guard refuses it, and records what
@@ -31,16 +31,16 @@ import java.util.function.Supplier;
  */
 final class ClassicAgentAction {
 
-    private final LoggingCommandSupport     log;
-    private final Supplier<CommandRegistry> registry;
+    private final LoggingCommandSupport log;
+    private final CommandRegistry       registry;
 
     /**
      * @param log      where what ran, and what the guard refused, is recorded
-     * @param registry the commands the run acts through, made on first use
+     * @param registry the commands the run acts through
      */
-    ClassicAgentAction(LoggingCommandSupport log, Supplier<CommandRegistry> registry) {
+    ClassicAgentAction(LoggingCommandSupport log, CommandRegistry registry) {
         this.log      = log;
-        this.registry = registry;
+        this.registry = Objects.requireNonNull(registry, "registry");
     }
 
     /**
@@ -128,7 +128,7 @@ final class ClassicAgentAction {
      */
     private CapturedRun.Result executeCommand(String command, String[] args) {
         CapturedRun.Result run = CapturedRun.of(
-                () -> ModelDispatch.run(command, () -> registry.get().executeCommand(command, args)));
+                () -> ModelDispatch.run(command, () -> registry.executeCommand(command, args)));
         if (CommandOutputVisibility.isVisible() && !run.output().isEmpty()) {
             ProgramOutput.print(run.output());
         }

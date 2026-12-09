@@ -33,20 +33,19 @@ final class CredentialFiles {
             // stay readable.
             ".cadet/config.json",
             // The GitHub OAuth token. GitHubCopilotAuth writes this file owner-only precisely
-            // because it is a credential; only its sibling config.json was listed here, so `read`
-            // printed the token in full.
+            // because it is a credential, so it is listed beside its sibling config.json.
             ".cadet/copilot-auth.json");
 
     /**
      * Directories whose entire contents are key material.
      *
      * <p>Matched on a whole path COMPONENT, so {@code notssh/} and {@code my.ssh.docs/} are
-     * unaffected -- the same string-prefix mistake the project-containment check had to fix.</p>
+     * unaffected: a string-prefix match would catch them too.</p>
      *
-     * <p>{@code ReadCommand} carried this rule privately, which meant {@code read} refused these
-     * files and {@code commandReferencesCredentialFile} -- the check {@code bash} consults -- did
-     * not know about them. A denylist that depends on which command you go through is one rule
-     * pretending to be two.</p>
+     * <p>Kept here rather than in any one command, so {@code read} and
+     * {@code commandReferencesCredentialFile} -- the check {@code bash} consults -- refuse the same
+     * files. A denylist that depends on which command you go through is one rule pretending to be
+     * two.</p>
      */
     private static final Set<String> CREDENTIAL_DIRECTORIES = Set.of(".ssh", ".gnupg");
 
@@ -59,9 +58,10 @@ final class CredentialFiles {
     /**
      * Extensions that hold key material, whatever container it is encoded in.
      *
-     * <p>{@code .pem} was listed on its own, so the same private key was refused as PEM and
-     * printed as PKCS#12. The rest are the containers {@code CommitCommand} already warns about
-     * before staging, which is the tool saying in its own words that they hold a secret.</p>
+     * <p>Every container is listed, not {@code .pem} alone, so the same private key is refused
+     * whether it is encoded as PEM or as PKCS#12. The rest are the containers
+     * {@code CommitCommand} already warns about before staging, which is the tool saying in its own
+     * words that they hold a secret.</p>
      */
     private static final Set<String> KEY_MATERIAL_EXTENSIONS =
             Set.of(".pem", ".key", ".p12", ".pfx", ".keystore", ".jks");

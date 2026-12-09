@@ -38,11 +38,9 @@ final class FormatRetry {
      * <h2>Why the model is told this and not only what the format is</h2>
      *
      * <p>A reply that could not be read as an action is a reply whose action did not run. The model
-     * that wrote it does not know that: it wrote {@code job start ...}, was answered with a
-     * complaint about formatting, and went on to wait for the job -- which did not exist, because
-     * nothing had started it. It then reasoned about what that absence meant for the rest of its
-     * work. The same misreading, one run later, produced three commits the model believed it had
-     * made and then tried to undo.</p>
+     * that wrote it does not know that: told only that its {@code job start ...} was badly
+     * formatted, it would go on to wait for a job that does not exist, or believe a commit was made
+     * that never was, and reason about the rest of its work from a command that never ran.</p>
      */
     private static final String NOTHING_RAN =
             "Nothing was run for it: a reply that cannot be read as an action carries out no "
@@ -53,7 +51,7 @@ final class FormatRetry {
     private static final String EXEMPLAR =
             "ACTION_START\n"
             + "COMMAND: read\n"
-            + "ARGS: src/main/java/com/eonmux/cadetcoder/shell/ScriptExecutor.java\n"
+            + "ARGS: src/main/java/com/eonmux/cadetcoder/commands/ScriptExecutor.java\n"
             + "REASON: Read the ScriptExecutor class to understand its functionality\n"
             + "ACTION_END";
 

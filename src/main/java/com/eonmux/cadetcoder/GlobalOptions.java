@@ -118,8 +118,9 @@ final class GlobalOptions {
      * @param providerOptions the provider options of the same command line, applied last
      */
     void applyTo(ConfigStore store, PermissionModes modes, ProviderOptions providerOptions) {
-        // The flags belong to this run. Written into the configuration like any other change, they
-        // were saved by the first command that saved anything -- see ConfigStore.applyForThisRunOnly.
+        // The flags belong to this run, so they are applied for this run only: written into the
+        // configuration like any other change, the first command that saved anything would save
+        // them too -- see ConfigStore.applyForThisRunOnly.
         store.applyForThisRunOnly(() -> {
             Configuration config = store.getConfig();
             applyFlags(config, modes);
@@ -148,11 +149,11 @@ final class GlobalOptions {
      * session log, the debug log -- hangs off the base directory, and the things after it do not
      * merely record settings: {@code --debug} builds the debug logger, which opens its file straight
      * away, from wherever the base directory was at that moment. Set afterwards, {@code --base-dir}
-     * moved the base directory out from under a log that had already been opened somewhere else,
-     * and the line announcing where to find it named a directory nothing was written to.
+     * would move the base directory out from under a log already opened somewhere else, and the
+     * line announcing where to find it would name a directory nothing was written to.
      *
-     * <p>Applied only when {@code --base-dir} was actually given: deriving these three paths from
-     * the default base directory on every run overwrote whatever the user had configured.</p>
+     * <p>Applied only when {@code --base-dir} was actually given, so these three paths are never
+     * derived from the default base directory over whatever the user has configured.</p>
      */
     private void applyBaseDir(Configuration config) {
         if (baseDir == null || baseDir.isEmpty()) {
@@ -236,7 +237,6 @@ final class GlobalOptions {
                                          + config.getBaseDir() + "/logs/debug/");
         }
         if (readOnly) {
-            config.getSecurity().setReadOnlyMode(true);
             OutputFormatter.printSuccess("Read-only mode enabled.");
         }
     }

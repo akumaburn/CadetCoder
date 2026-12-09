@@ -9,13 +9,11 @@ import java.util.Objects;
  *
  * <h2>Why this is an object and not fields on the shell</h2>
  *
- * <p>These sixteen values are read from the event path and written from the render path, and the
- * arithmetic that moves them is the shell's most reachable behaviour -- every key, every wheel
- * notch, every click goes through it. All of it lived inside a class whose constructor takes over
- * the process's {@code System.out} and expects a real terminal, so none of it could be asked a
- * question: at 3.8% line coverage the shell's scrolling and focus had never once been exercised. The
- * arithmetic does not need a terminal, so it does not have one here -- there is no TUI type in this
- * file, and the render path hands in plain numbers.</p>
+ * <p>This state is read from the event path and written from the render path, and the arithmetic
+ * that moves it is the shell's most reachable behaviour -- every key, every wheel notch, every click
+ * goes through it. The shell itself takes over the process's {@code System.out} and expects a real
+ * terminal; the arithmetic needs neither, so it lives here where a test can exercise it. There is no
+ * TUI type in this file, and the render path hands in plain numbers.</p>
  *
  * <h2>Why the render publishes a hit map</h2>
  *

@@ -36,7 +36,7 @@ public class WebSearchCommandTest {
         webSearchCommand = new WebSearchCommand(TestServices.answeredBy(model).conversation(),
                                                 query -> {
                                                     searched.add(query);
-                                                    return new SearchPage(FOUND, false);
+                                                    return new WebSearchPage(FOUND, false);
                                                 });
         outputCapture    = new TestOutputCapture();
     }
@@ -173,7 +173,7 @@ public class WebSearchCommandTest {
 
 
         // Block spam.example, allow nothing specific, limit to 2 results.
-        String filtered = InstantAnswers.summarised(new SearchPage(json, false), 2,
+        String filtered = InstantAnswers.summarised(new WebSearchPage(json, false), 2,
                 new DomainFilter(List.of(), List.of("spam.example")));
 
         assertThat(filtered).contains("en.wikipedia.org/a");
@@ -192,7 +192,7 @@ public class WebSearchCommandTest {
 
 
         // Allow only wikipedia.org; subdomain en.wikipedia.org must match, other.example must not.
-        String filtered = InstantAnswers.summarised(new SearchPage(json, false), 10,
+        String filtered = InstantAnswers.summarised(new WebSearchPage(json, false), 10,
                 new DomainFilter(List.of("wikipedia.org"), List.of()));
 
         assertThat(filtered).contains("en.wikipedia.org/a");
@@ -203,7 +203,7 @@ public class WebSearchCommandTest {
     public void testFilterAndLimitResults_NonJsonFallsBack() throws Exception {
 
         String raw = "not json at all";
-        String result = InstantAnswers.summarised(new SearchPage(raw, false), 5,
+        String result = InstantAnswers.summarised(new WebSearchPage(raw, false), 5,
                 new DomainFilter(List.of(), List.of()));
 
         assertThat(result).isEqualTo(raw);
@@ -291,7 +291,7 @@ public class WebSearchCommandTest {
 
         // Malformed JSON cut off mid-stream, with truncated=true.
         String malformed = "{\"RelatedTopics\":[{\"FirstURL\":\"https://en.wikipedia.org/a\",\"Te";
-        String result = InstantAnswers.summarised(new SearchPage(malformed, true), 5,
+        String result = InstantAnswers.summarised(new WebSearchPage(malformed, true), 5,
                 new DomainFilter(List.of(), List.of()));
 
         assertThat(result).doesNotContain("FirstURL");
@@ -304,7 +304,7 @@ public class WebSearchCommandTest {
         // Guard: a complete (non-truncated) non-JSON body keeps the existing raw fallback.
 
         String raw = "not json at all";
-        String result = InstantAnswers.summarised(new SearchPage(raw, false), 5,
+        String result = InstantAnswers.summarised(new WebSearchPage(raw, false), 5,
                 new DomainFilter(List.of(), List.of()));
 
         assertThat(result).isEqualTo(raw);

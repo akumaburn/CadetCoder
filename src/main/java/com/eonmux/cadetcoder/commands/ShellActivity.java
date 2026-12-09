@@ -166,10 +166,9 @@ final class ShellActivity {
      * What the shell is doing right now: the command, how long it has been running, what the
      * request has cost so far, and how many lines wait their turn.
      *
-     * <p>Assembled in one place and shown in one place. The spinner animated in both the console
-     * heading and the status bar at once, and the command being run was named in the status bar as
-     * well -- three renderings of "busy" for one request, while the command itself was already
-     * visible in the transcript directly above.</p>
+     * <p>Assembled in one place and shown in one place: a spinner in both the console heading and
+     * the status bar, with the command named there too, would show "busy" three times for one
+     * request, while the command itself is already visible in the transcript directly above.</p>
      *
      * <p>A spinner while the shell is waiting on a HUMAN would be a lie about who is holding things
      * up, so a waiting question gets a static mark instead.</p>

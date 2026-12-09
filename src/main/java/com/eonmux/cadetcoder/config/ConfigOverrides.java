@@ -27,9 +27,8 @@ import static com.eonmux.cadetcoder.config.SettingValues.withinWorkerRange;
  * a credential never reaches the shell's history or this process's argument list, and a
  * {@code config} path for it would hand that back.</p>
  *
- * <p>Kept apart from {@link ConfigStore} so this is reachable without the singleton: the manager
- * owns process-wide state (the config file, the directory tree), and none of that is needed to
- * decide what a setting means.</p>
+ * <p>Kept apart from {@link ConfigStore} so it needs no file or directory tree to decide what a
+ * setting means.</p>
  *
  * <p>Stateless, and safe to use from any thread; the configuration it changes is not (see {@link Configuration}).</p>
  */

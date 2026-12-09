@@ -412,20 +412,6 @@ public class ThemedOutputFormatterTest {
         return text.stripTrailing();
     }
 
-    @Test
-    public void testPrintTable_WithoutHeader() {
-        List<String[]> rows = Arrays.asList(
-                new String[] {"John", "25", "New York"},
-                new String[] {"Jane", "30", "London"}
-                                           );
-
-        ThemedOutputFormatter.printTable(rows);
-
-        String output = outputCapture.getStdout();
-        assertThat(output).contains("John");
-        assertThat(output).contains("Jane");
-        assertThat(output).doesNotContain("---"); // No header separator
-    }
 
     @Test
     public void testInitializeTheme() {

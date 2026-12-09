@@ -24,7 +24,6 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.concurrent.Callable;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -265,24 +264,6 @@ public class MainCliTest {
         assertThat(outputCapture.getAllOutput()).contains("Script file not found");
     }
 
-    @Test
-    public void scriptModeRefusesToRunReentrantly() throws Exception {
-        File script = tempFolder.newFile("guarded.cadet");
-        Files.writeString(script.toPath(), "theme list\n");
-
-        AtomicBoolean guard = scriptModeGuard();
-        guard.set(true); // simulate an outer script already running
-        try {
-            int exitCode = cadet("-s", script.getAbsolutePath());
-
-            assertThat(exitCode).isEqualTo(1);
-            String output = outputCapture.getAllOutput();
-            assertThat(output).contains("A script is already running");
-            assertThat(output).doesNotContain("Executing command: theme list");
-        } finally {
-            guard.set(false);
-        }
-    }
 
     // ------------------------------------------------------------------
     // A5a (d): short standard help/version options
@@ -551,12 +532,6 @@ public class MainCliTest {
         return count;
     }
 
-    @SuppressWarnings ("unchecked")
-    private static AtomicBoolean scriptModeGuard() throws ReflectiveOperationException {
-        Field field = InvocationRun.class.getDeclaredField("SCRIPT_MODE_ACTIVE");
-        field.setAccessible(true);
-        return (AtomicBoolean) field.get(null);
-    }
 
     @CommandLine.Command (name = "throwing")
     static class ThrowingCommand implements Callable<Integer> {

@@ -29,7 +29,7 @@ public class PromptBudgetTest {
         ai.setContextTokens(4096);
         // The catalog describes no model: the window is the one set here, and the room a reply
         // needs is either the ceiling a test asks for or the one assumed for an unknown model.
-        budget = PromptBudget.over(PinnedCatalog.of(home.getRoot().toPath(), Map.of()));
+        budget = PinnedCatalog.budgetOver(PinnedCatalog.of(home.getRoot().toPath(), Map.of()));
     }
 
     @Test

@@ -14,6 +14,7 @@ import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.IntSupplier;
 
 /**
@@ -57,6 +58,9 @@ public final class SessionStore {
 
     /** Set once a session is restored, so only a continued run reopens its conversation. */
     private volatile boolean resumed = false;
+
+    /** How many outermost runs that may save a resume point were opened over this store. */
+    private final AtomicLong resumableRunsOpened = new AtomicLong();
 
     /**
      * Where the current scrollback is fetched from when a session is saved.
@@ -332,6 +336,23 @@ public final class SessionStore {
     public synchronized void setResumePoint(ResumePoint point) {
         sessionState.setResumePoint(point);
         saveSession();
+    }
+
+    /**
+     * Counts one more outermost run that may save a resume point here.
+     *
+     * <p>Kept by the store, so only runs over this store can make one of its saves late; see
+     * {@code ResumeScope}.</p>
+     *
+     * @return the run's place in the count
+     */
+    public long openResumableRun() {
+        return resumableRunsOpened.incrementAndGet();
+    }
+
+    /** @return how many outermost runs that may save a resume point were opened over this store */
+    public long resumableRunsOpened() {
+        return resumableRunsOpened.get();
     }
 
     /** Forgets the resume point, and saves the session. */

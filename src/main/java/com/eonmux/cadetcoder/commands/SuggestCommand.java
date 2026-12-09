@@ -62,6 +62,16 @@ public final class SuggestCommand implements IterativeCommand, CommandRegistry.I
 
     @Override
     public StepResult executeStep(String[] args, Map<String, Object> context, String llmResponse) {
+        // Asked before every step, so a stopped run neither searches for the file nor spends a
+        // request on suggestions nobody is waiting for.
+        if (CommandRegistry.InterruptibleCommand.stopWasAsked(interruptionContext)) {
+            return StepResult.interrupted("Suggestions cancelled by user", context);
+        }
+        return takeStep(args, context, llmResponse);
+    }
+
+    /** Takes the step the context is at. */
+    private StepResult takeStep(String[] args, Map<String, Object> context, String llmResponse) {
         String step = (String) context.getOrDefault("step", "initial");
 
         switch (step) {
@@ -154,7 +164,7 @@ public final class SuggestCommand implements IterativeCommand, CommandRegistry.I
     }
 
     private static StepResult readSuggestionType(Map<String, Object> context, String llmResponse) {
-        if (llmResponse == null || llmResponse.trim().isEmpty()) {
+        if (SuggestionType.nothingIn(llmResponse)) {
             return StepResult.failure("No suggestion type provided, cancelled", context);
         }
         String type = llmResponse.trim().toLowerCase();
@@ -247,7 +257,7 @@ public final class SuggestCommand implements IterativeCommand, CommandRegistry.I
     }
 
     private StepResult readAdditionalType(String[] args, Map<String, Object> context, String llmResponse) {
-        if (llmResponse == null || llmResponse.trim().isEmpty()) {
+        if (SuggestionType.nothingIn(llmResponse)) {
             return StepResult.success("No additional suggestions requested", context);
         }
         String type = llmResponse.trim().toLowerCase();

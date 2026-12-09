@@ -6,6 +6,7 @@ import org.junit.*;
 import org.junit.rules.TemporaryFolder;
 import com.eonmux.cadetcoder.test.ProjectFolder;
 import com.eonmux.cadetcoder.testing.TestServices;
+import com.eonmux.cadetcoder.util.ExitCode;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -254,6 +255,24 @@ public class SuggestCommandTest {
         String output = outputCapture.getStdout();
         assertThat(output).contains("Generating improvements suggestions for");
         assertThat(model.asked()).hasSize(1);
+    }
+
+    @Test
+    public void aSuggestionTakenBackAsksTheModelNothing() throws Exception {
+        Path testFile = tempFolder.newFile("StoppedService.java").toPath();
+        Files.writeString(testFile, "public class StoppedService {}");
+
+        StubbedProvider model = StubbedProvider.answering("Some suggestions");
+        suggestCommand = suggestCommandAnsweredBy(model);
+        CommandRegistry.InterruptionContext stop = new CommandRegistry.InterruptionContext();
+        stop.setInterrupted(true);
+        suggestCommand.setInterruptionContext(stop);
+
+        int exitCode = suggestCommand.execute(new String[] {"improvements", testFile.toString()});
+
+        assertThat(exitCode).isEqualTo(ExitCode.INTERRUPTED);
+        assertThat(model.asked()).isEmpty();
+        assertThat(outputCapture.getStdout()).doesNotContain("AI Suggestions:");
     }
 
     @Test

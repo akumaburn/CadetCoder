@@ -1,6 +1,5 @@
 package com.eonmux.cadetcoder.logging;
 
-import com.eonmux.cadetcoder.config.ConfigStore;
 import com.eonmux.cadetcoder.config.Configuration;
 import com.eonmux.cadetcoder.config.LoggingConfig;
 
@@ -12,12 +11,9 @@ import java.util.Objects;
 /**
  * Where the log goes and how large it may grow: the whole of the logging destination, as one value.
  *
- * <p>Resolved on the thread that has the configuration in hand, never on the writer thread. The
- * background writer arrives at an arbitrary moment, so fetching the rotation policy from
- * {@link ConfigStore} there means that, if the singleton happens to be unset when it gets there,
- * the LOGGER builds the configuration, against whatever the default base directory points at just
- * then. Whoever asks for the configuration next gets the logger's copy, and a process that only
- * meant to write one line has created a configuration tree in the user's home.</p>
+ * <p>Read from the configuration handed to {@link LoggingConfiguration}, on the thread that is
+ * logging, and read again on each entry until the configuration names one; the background writer
+ * only writes to the target it is given.</p>
  *
  * <p>Immutable.</p>
  */

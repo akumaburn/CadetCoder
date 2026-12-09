@@ -198,7 +198,7 @@ final class ShellHelp {
         int boxW = boxWidth(area.width());
 
         // Wrapped before the height is worked out, because a wrapped line occupies two rows and the
-        // scroll bound counts rows. The whole reference is in here now, so lines that do not fit
+        // scroll bound counts rows. The overlay holds the whole reference, so lines that do not fit
         // are the ordinary case rather than the odd long one.
         List<Line> styled = new ArrayList<>();
         ShellWidgets.styledLines(styled, lines(), theme, Math.max(1, boxW - BORDER_COLUMNS));

@@ -415,13 +415,6 @@ public final class InteractiveShell implements InteractiveSurface {
     }
 
     /**
-     * Whether an interrupt has been requested for the running command.
-     */
-    public boolean isInterruptRequested() {
-        return activity.isInterruptRequested();
-    }
-
-    /**
      * Request that the shell exit its event loop. Thread-safe.
      */
     @Override

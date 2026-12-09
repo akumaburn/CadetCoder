@@ -34,9 +34,9 @@ final class ProgramScreen {
      * Options of a prefix runner that take a value of their own.
      *
      * <p>The walk past a wrapper skips its options, and an option whose value is a separate token
-     * leaves that value where the program name is expected. {@code xargs -n 1 rm} stopped the walk
-     * at {@code 1}, which names no program, so {@code rm} was never screened -- while
-     * {@code xargs -n1 rm} was refused. One spelling of one command cannot be the difference.</p>
+     * leaves that value where the program name is expected, so {@code xargs -n 1 rm} must skip
+     * {@code 1} to reach {@code rm} -- exactly as {@code xargs -n1 rm} does. One spelling of one
+     * command cannot be the difference.</p>
      */
     private static final Set<String> PREFIX_RUNNER_VALUE_FLAGS =
             Set.of("-u", "-g", "-p", "-C", "-n", "-P", "-I", "-i", "-o", "-e", "-d", "-s", "-L",
@@ -83,8 +83,8 @@ final class ProgramScreen {
                         + "line");
             }
             // A shell runs `FOO=1 rm -rf x` by setting FOO and then running rm, and so does this:
-            // read as a program name, `FOO=1` is on no denylist and decorates nothing, so the walk
-            // stopped there and rm was never looked at.
+            // read as a program name, `FOO=1` is on no denylist and decorates nothing, so stopping
+            // there would leave rm unscreened.
             if (isEnvironmentAssignment(tokens.get(index))) {
                 index++;
                 continue;
@@ -222,9 +222,9 @@ final class ProgramScreen {
         }
         if (onlyChecksSyntax(tokens.subList(from, operand))) {
             // `bash -n deploy.sh` reads the file and runs none of it, which is how a script is
-            // checked before it is run. Sent to review as a script it was the one command the
-            // check could not tell apart from running the script, and each syntax check cost a
-            // judgement and printed a warning first.
+            // checked before it is run. Sent to review as a script it would be the one command the
+            // check could not tell apart from running the script, and each syntax check would cost
+            // a judgement and print a warning first.
             return CommandScreening.ok();
         }
         return screenShellFile(tokens.get(operand));

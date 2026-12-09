@@ -1,10 +1,10 @@
 package com.eonmux.cadetcoder.commands;
 
 /**
- * A search of the project index that failed for a reason other than an unparseable query.
+ * A search of the project index that could not open or read the index.
  *
- * <p>The failure is carried as it was thrown, because the user is shown its own type and
- * message, and those are what say whether the index is missing, locked or closed.</p>
+ * <p>The failure is carried as it was thrown, because its message is what says whether the index
+ * is missing, locked or closed.</p>
  *
  * <p>Immutable.</p>
  */

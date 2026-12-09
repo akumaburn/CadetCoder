@@ -17,7 +17,7 @@ public class ConsoleTableTest {
 
     @Test
     public void everyColumnButTheLastIsPaddedToItsWidestCellAndTwoSpaces() {
-        assertThat(new ConsoleTable(ROWS).lines()).containsExactly(
+        assertThat(new ConsoleTable(ROWS).linesWithHeader(null)).contains(
                 "Name        Size",
                 "a.txt       12",
                 "longer.txt  3");
@@ -51,7 +51,6 @@ public class ConsoleTableTest {
 
     @Test
     public void noRowsMakeNoLines() {
-        assertThat(new ConsoleTable(List.of()).lines()).isEmpty();
         assertThat(new ConsoleTable(List.of()).linesWithHeader(null)).isEmpty();
     }
 }

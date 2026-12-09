@@ -57,9 +57,9 @@ public final class AnthropicBackend extends AbstractLLMBackend {
      * Extra headers the connector requires on every request; empty for the Anthropic API itself.
      *
      * <p>A gateway can require them -- Command Code reads {@code x-cmd-zdr} to decide whether it may
-     * retain the request. They were accepted by the OpenAI-compatible backend and silently dropped
-     * here, so a header meant to hold a provider to a promise was simply not sent on this wire, and
-     * nothing said so.</p>
+     * retain the request. They are sent on every request on this wire, as on the OpenAI-compatible
+     * one, because a header meant to hold a provider to a promise does nothing unless it is
+     * sent.</p>
      */
     private final Map<String, String> extraHeaders;
 

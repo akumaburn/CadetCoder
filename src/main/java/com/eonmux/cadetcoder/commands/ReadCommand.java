@@ -10,15 +10,13 @@ import com.eonmux.cadetcoder.ui.UnifiedOutput;
 import com.eonmux.cadetcoder.util.PlaceholderPath;
 import com.eonmux.cadetcoder.util.ProjectTreeWalk;
 import com.eonmux.cadetcoder.util.TextFiles;
-import picocli.CommandLine.*;
+import picocli.CommandLine.Command;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.*;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.Callable;
 
 /**
  * Shows a range of one file with line numbers.
@@ -28,7 +26,7 @@ import java.util.concurrent.Callable;
  * {@link StreamedFileRead}.</p>
  */
 @Command (name = "read", description = "Read file contents with line numbers")
-public final class ReadCommand extends LoggingCommandSupport implements CommandRegistry.Command, CommandRegistry.InterruptibleCommand, Callable<Integer> {
+public final class ReadCommand extends LoggingCommandSupport implements CommandRegistry.Command, CommandRegistry.InterruptibleCommand {
 
     /** Above this many bytes a file is streamed rather than read whole. */
     private static final long STREAMING_THRESHOLD = 500L * 1024;
@@ -38,8 +36,6 @@ public final class ReadCommand extends LoggingCommandSupport implements CommandR
 
     private static final String LOG_OPERATION = "File Read";
 
-    @Parameters (index = "0", description = "The file path to read")
-    private String filePath;
 
     private CommandRegistry.InterruptionContext interruptionContext;
 
@@ -72,20 +68,12 @@ public final class ReadCommand extends LoggingCommandSupport implements CommandR
         return rules;
     }
 
-    @Option (names = {"-l", "--limit"}, description = "Number of lines to read")
-    private Integer limit = ReadRange.DEFAULT_LIMIT;
-
-    @Option (names = {"-o", "--offset"}, description = "Line number to start reading from (1-based)")
-    private Integer offset = ReadRange.DEFAULT_OFFSET;
-
     /**
      * Runs one read, on an instance that has never run one before.
      *
      * <p>The registry builds a single {@code ReadCommand} and hands it every {@code read} for the
-     * life of the session, so {@code limit} and {@code offset} are otherwise shared between runs.
-     * Putting them back by hand here would be a second statement of the defaults the declarations
-     * already make, and one that goes out of date the moment an option is added without anybody
-     * remembering it.</p>
+     * life of the session. The range is read from {@code args} alone, and a fresh instance keeps
+     * the logging context of an earlier read from carrying over into this one.</p>
      *
      * @param args the argument vector
      * @return the exit code
@@ -114,7 +102,7 @@ public final class ReadCommand extends LoggingCommandSupport implements CommandR
 
         String targetPath = args[0];
         addContext("filePath", targetPath);
-        logStep("Parsing arguments", String.format("File: %s, Default limit: %d, Default offset: %d", targetPath, limit, offset));
+        logStep("Parsing arguments", String.format("File: %s, Default limit: %d, Default offset: %d", targetPath, ReadRange.DEFAULT_LIMIT, ReadRange.DEFAULT_OFFSET));
         ReadRange range = ReadRange.parse(args, this);
         addContext("limit", range.limit());
         addContext("offset", range.offset());
@@ -331,24 +319,5 @@ public final class ReadCommand extends LoggingCommandSupport implements CommandR
     @Override
     public String getUsage() {
         return "read <file_path> [-l|--limit <lines>] [-o|--offset <start_line>]";
-    }
-
-    @Override
-    public Integer call() {
-        // Route the picocli path through execute() with reconstructed args so both entry points
-        // share the same argument handling and command-logging lifecycle.
-        List<String> argList = new ArrayList<>();
-        if (filePath != null) {
-            argList.add(filePath);
-        }
-        if (limit != null) {
-            argList.add("--limit");
-            argList.add(String.valueOf(limit));
-        }
-        if (offset != null) {
-            argList.add("--offset");
-            argList.add(String.valueOf(offset));
-        }
-        return execute(argList.toArray(new String[0]));
     }
 }

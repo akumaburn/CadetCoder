@@ -2,11 +2,6 @@ package com.eonmux.cadetcoder.commands;
 
 import org.junit.jupiter.api.Test;
 
-import java.io.FileNotFoundException;
-import java.io.IOException;
-import java.lang.reflect.InvocationTargetException;
-import java.nio.file.AccessDeniedException;
-import java.text.ParseException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -93,35 +88,24 @@ class AnActionIsNamedTheSameWhateverItsSpellingTest {
     }
 
     @Test
-    void theMostSpecificTypeNamesTheFailure() {
-        assertThat(ActionFailureKind.of(new FileNotFoundException("x")))
-                .isEqualTo(new ActionFailureKind(ActionOutcome.FILE_NOT_FOUND, "file_not_found"));
-        assertThat(ActionFailureKind.of(new AccessDeniedException("x")))
-                .isEqualTo(new ActionFailureKind(ActionOutcome.PERMISSION, "access_denied"));
-        assertThat(ActionFailureKind.of(new IOException("x")))
-                .isEqualTo(new ActionFailureKind(ActionOutcome.EXECUTION, "io_error"));
-        assertThat(ActionFailureKind.of(new ParseException("x", 0)))
-                .isEqualTo(new ActionFailureKind(ActionOutcome.SYNTAX, "parse_error"));
+    void theTypeNamesTheFailure() {
+        assertThat(ActionFailureKind.of(new SecurityException("x")))
+                .isEqualTo(new ActionFailureKind(ActionOutcome.SECURITY, "security_violation"));
+        assertThat(ActionFailureKind.of(new IllegalArgumentException("x")))
+                .isEqualTo(new ActionFailureKind(ActionOutcome.VALIDATION, "invalid_arguments"));
+        assertThat(ActionFailureKind.of(new UnsupportedOperationException("x")))
+                .isEqualTo(new ActionFailureKind(ActionOutcome.EXECUTION, "unsupported_operation"));
     }
 
     @Test
-    void reflectionIsSeenThroughToWhatItHid() {
-        // Arrange
-        Exception hidden = new InvocationTargetException(new IllegalStateException("inner"));
-
-        // Act
-        ActionFailureKind kind = ActionFailureKind.of(hidden);
-
-        // Assert
-        assertThat(kind).isEqualTo(new ActionFailureKind(ActionOutcome.EXECUTION,
-                                                         "invocation_error_IllegalStateException"));
+    void aSubtypeIsNamedAsTheTypeItExtends() {
+        assertThat(ActionFailureKind.of(new NumberFormatException("x")))
+                .isEqualTo(new ActionFailureKind(ActionOutcome.VALIDATION, "invalid_arguments"));
     }
 
     @Test
     void aFailureNothingNamesIsUnnamed() {
         assertThat(ActionFailureKind.of(new IllegalStateException("x")))
-                .isSameAs(ActionFailureKind.UNNAMED);
-        assertThat(ActionFailureKind.of(new InvocationTargetException(null)))
                 .isSameAs(ActionFailureKind.UNNAMED);
     }
 }

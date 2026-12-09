@@ -78,7 +78,7 @@ class TheDirectoriesAConfigurationNamesAreMadeTest {
     }
 
     @Test
-    void nothingIsSaidWhileTheManagerIsBeingBuilt() {
+    void nothingIsSaidThroughSilentNotices() {
         ConfigDirectories.ensure(basedAt(directory.resolve("base")), Notices.SILENT);
 
         assertThat(output.getAllOutput()).isEmpty();

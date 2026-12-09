@@ -25,7 +25,7 @@ import java.util.function.Supplier;
  * <p>What changes moment to moment -- live, scrolled, focused -- does not belong on this line, a
  * row below the console and at the opposite end of the screen from the text it describes. It is a
  * statement about the console, so it is drawn in the console's own top-right corner; this class
- * still works out what it says, and {@code InteractiveShell} hands it to the console renderer. What
+ * still works out what it says, and {@link ShellScreen} hands it to the console renderer. What
  * is left here is the list of keys, which is reference material and the same shape every frame, on
  * its own row under a divider. The permission mode ends the row: it is not about the console, it
  * decides what the run may do without asking, and {@code Shift+Tab}, the key that changes it, is

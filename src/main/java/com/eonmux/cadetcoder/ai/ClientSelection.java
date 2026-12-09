@@ -111,7 +111,7 @@ public final class ClientSelection implements ModelChoice {
         // Selection also happens behind a plain question ("is a provider available?"), and
         // answering a question with an error line and a remedy is wrong twice over -- nothing has
         // been attempted, and when a request does follow, it reports the same thing again.
-        DebugLogger.getInstance().debug("CompletionService",
+        DebugLogger.getInstance().debug("ClientSelection",
                 "No AI provider answered; the next request will report it.");
         return null;
     }

@@ -27,17 +27,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * <h2>Where the destination comes from</h2>
  *
- * <p>The destination is a {@link LogTarget}, always read from the configuration on the thread that
- * is logging -- never on the writer thread, which arrives at an arbitrary moment and would build a
- * configuration tree of its own if the singleton happened to be unset when it got there.</p>
+ * <p>The destination is a {@link LogTarget}, read from the configuration handed to
+ * {@link LoggingConfiguration}, on the thread that is logging; the writer thread only writes.</p>
  *
- * <p>It is resolved lazily, on the first entry rather than in the constructor: reading the
- * configuration can itself log, and a logger that logs from inside this class's initializer would
- * find {@code INSTANCE} still null. Resolution is retried on every entry for as long as the
- * configuration names no destination, so file logging that could not start during early startup
- * begins as soon as the configuration is readable -- but not after a destination was named and
- * failed to open, which is a standing condition that retrying once per line would only turn into a
- * flood of failed opens.</p>
+ * <p>It is resolved lazily, on the first entry rather than in the constructor, because the
+ * configuration may not have been handed over yet when this class initializes. Resolution is
+ * retried on every entry for as long as the configuration names no destination, so file logging
+ * that could not start during early startup begins as soon as the configuration is readable -- but
+ * not after a destination was named and failed to open, which is a standing condition that
+ * retrying once per line would only turn into a flood of failed opens.</p>
  *
  * <p>Thread-safe: any thread may offer an entry, one writer thread drains them, and the open file
  * and its rotation state are guarded by this object's monitor.</p>
@@ -88,8 +86,6 @@ final class LogFileWriter {
     /** True once a named destination failed to open, so the failure is neither retried nor re-reported. */
     private final AtomicBoolean openFailed = new AtomicBoolean(false);
 
-    /** Guards against a configuration read that logs re-entering resolution on the same thread. */
-    private final ThreadLocal<Boolean> resolving = ThreadLocal.withInitial(() -> Boolean.FALSE);
 
     private final AtomicBoolean writerThreadStarted = new AtomicBoolean(false);
     private final AtomicBoolean draining            = new AtomicBoolean(true);
@@ -101,8 +97,8 @@ final class LogFileWriter {
     private int         currentSlot;
 
     private LogFileWriter() {
-        // Deliberately empty. See "Where the destination comes from" above: resolving it here would
-        // run while this class is still initializing.
+        // Deliberately empty. See "Where the destination comes from" above: the configuration may
+        // not have been handed over while this class is still initializing.
     }
 
     static LogFileWriter getInstance() {
@@ -155,20 +151,13 @@ final class LogFileWriter {
     /**
      * Reads the configuration, on this thread, and adopts whatever destination it names.
      *
-     * <p>Skipped while a named destination is known to be unopenable, and skipped when reading the
-     * configuration has itself reached this method on this thread -- that entry has nowhere to go
-     * yet, and recursing to find out would not give it one.</p>
+     * <p>Skipped while a named destination is known to be unopenable.</p>
      */
     private void resolveDestination() {
-        if (openFailed.get() || resolving.get()) {
+        if (openFailed.get()) {
             return;
         }
-        resolving.set(Boolean.TRUE);
-        try {
-            retarget(LogTarget.fromConfiguration());
-        } finally {
-            resolving.set(Boolean.FALSE);
-        }
+        retarget(LogTarget.fromConfiguration());
     }
 
     /**

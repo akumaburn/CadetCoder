@@ -7,11 +7,11 @@ import com.eonmux.cadetcoder.config.SecurityConfig;
  *
  * <h2>Why this is not a check each agent path writes for itself</h2>
  *
- * <p>The setting names the only commands an agent may run. {@code SecurityValidator.validateAction}
- * screens the classic {@code chat} loop, but the default {@code agent} harness never consults that
- * validator: it reads an action, builds a {@code CommandInvocation} and runs it. A check written
- * into one path would leave a user who narrowed the list to {@code read} and {@code search}
- * narrowing nothing on the other.</p>
+ * <p>The setting names the only commands an agent may run.
+ * {@code ai.parsing.SecurityValidator#validateAction} screens the classic {@code chat} loop, but
+ * the default {@code agent} harness never consults that validator: it reads an action, builds a
+ * {@code CommandInvocation} and runs it. A check written into one path would leave a user who
+ * narrowed the list to {@code read} and {@code search} narrowing nothing on the other.</p>
  *
  * <p>Both paths ask here, so the answer cannot differ between them, and a third path added later
  * has one obvious place to ask.</p>

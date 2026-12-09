@@ -5,14 +5,13 @@ import com.eonmux.cadetcoder.ui.CommandUsage;
 import com.eonmux.cadetcoder.ui.OutputFormatter;
 import com.eonmux.cadetcoder.ui.OutputRouter;
 import com.eonmux.cadetcoder.ui.UnifiedOutput;
-import picocli.CommandLine.*;
+import picocli.CommandLine.Command;
 
 import java.io.InputStream;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Scanner;
-import java.util.concurrent.Callable;
 import java.util.function.Supplier;
 
 /**
@@ -24,12 +23,8 @@ import java.util.function.Supplier;
  * guards; an instance's own fields are set once, before it runs.</p>
  */
 @Command (name = "plan", description = "Plan a change before any of it is made")
-public final class PlanModeCommand implements CommandRegistry.Command, Callable<Integer> {
+public final class PlanModeCommand implements CommandRegistry.Command {
 
-    @Parameters (index = "0..*", description = "Initial plan description")
-    private String[] planParts;
-    @Option (names = {"-e", "--exit"}, description = "Exit plan mode")
-    private boolean exitPlanMode;
     // For testing - allows injection of custom input stream
     private InputStream inputStream = System.in;
 
@@ -208,14 +203,5 @@ public final class PlanModeCommand implements CommandRegistry.Command, Callable<
     public String getUsage() {
         return "plan [initial_description]\n"
              + "plan -e|--exit              leave plan mode and act on the plan";
-    }
-
-    @Override
-    public Integer call() {
-        String[] args = planParts != null ? planParts : new String[0];
-        if (exitPlanMode) {
-            return exitPlanMode(null);
-        }
-        return enterPlanMode(args);
     }
 }

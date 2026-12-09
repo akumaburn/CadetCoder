@@ -42,18 +42,6 @@ final class ConsoleTable {
         }
     }
 
-    /**
-     * The rows as lines, none of them set apart.
-     *
-     * @return one line per row
-     */
-    List<String> lines() {
-        List<String> out = new ArrayList<>(rows.size());
-        for (String[] row : rows) {
-            out.add(plainRow(row));
-        }
-        return out;
-    }
 
     /**
      * The rows as lines, the first set apart as a header and followed by a separator.

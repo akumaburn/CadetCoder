@@ -1,7 +1,5 @@
 package com.eonmux.cadetcoder.ai;
 
-import com.eonmux.cadetcoder.ai.catalog.ModelCatalog;
-import com.eonmux.cadetcoder.ai.metrics.TokenCalibration;
 import com.eonmux.cadetcoder.config.AiConfig;
 
 import java.util.Objects;
@@ -48,16 +46,6 @@ public final class PromptBudget {
         this.size   = Objects.requireNonNull(size, "size");
     }
 
-    /**
-     * The budget of the models a catalog describes, measured with ratios no provider has counted.
-     *
-     * @param catalog what the providers publish about their models
-     * @return the budget, over windows and ratios of its own
-     */
-    public static PromptBudget over(ModelCatalog catalog) {
-        return new PromptBudget(new ContextWindow(catalog), new OutputWindow(catalog),
-                                new PromptSize(new TokenCalibration()));
-    }
 
     /** @return how many of a model's tokens a prompt takes, which the budget is spent in */
     public PromptSize size() {

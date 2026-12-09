@@ -165,6 +165,6 @@ class SeveralJobsRunAtOnceTest {
         BackgroundJob job  = jobs.start("echo " + line + "; sleep 30", null, HERE);
         Await.until("the job's line to be read", () -> job.output().produced() >= 1);
 
-        assertThat(JobCommand.progress(job)).endsWith(line).doesNotContain("...");
+        assertThat(JobWait.progress(job)).endsWith(line).doesNotContain("...");
     }
 }

@@ -50,9 +50,9 @@ final class WorkerResultReport {
      * <h2>Why the denominator is the run's total</h2>
      *
      * <p>{@code results} holds the workers that finished, so measuring success against its own size
-     * asks whether the workers that finished, finished. A run stopped after two of four succeeded
-     * satisfied {@code done == results.size()}, reported "2 of 2", and exited 0 -- overall success
-     * for a run that lost half its workers.</p>
+     * would ask whether the workers that finished, finished: a run stopped after two of four
+     * succeeded would report "2 of 2" and exit 0, overall success for a run that lost half its
+     * workers.</p>
      *
      * @param results       what each finished worker came to
      * @param started       how many workers the run was given

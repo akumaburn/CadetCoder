@@ -16,7 +16,8 @@ import java.util.EnumSet;
  * returned: one line per directory and file, a few levels deep, bounded in how many files it
  * names.
  *
- * <p>Not thread-safe; each {@link #of(Path)} call walks with an instance of its own.</p>
+ * <p>Not thread-safe; each {@link #of(Path, ProjectTreeWalk)} call walks with an instance of its
+ * own.</p>
  */
 final class SourceTree extends SimpleFileVisitor<Path> {
 

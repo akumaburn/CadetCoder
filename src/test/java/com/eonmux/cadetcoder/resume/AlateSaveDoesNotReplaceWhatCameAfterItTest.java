@@ -80,4 +80,22 @@ public class AlateSaveDoesNotReplaceWhatCameAfterItTest {
 
         assertThat(sessions.getResumePoint()).isPresent();
     }
+
+    @Test
+    public void aRunOverAnotherSessionStoreDoesNotMakeThisOneLate() throws InterruptedException {
+        TestServices other = TestServices.create();
+        try (ResumeScope scope = ResumeScope.open(sessions, background)) {
+            // Opened on a thread of its own, so it is an outermost run and not one inside this.
+            Thread elsewhere = new Thread(
+                    () -> ResumeScope.open(other.session(), other.background()).close());
+            elsewhere.start();
+            elsewhere.join();
+
+            scope.stopped(aChat("the run"));
+        }
+
+        assertThat(sessions.getResumePoint())
+                .map(point -> point.chat().request())
+                .contains("the run");
+    }
 }

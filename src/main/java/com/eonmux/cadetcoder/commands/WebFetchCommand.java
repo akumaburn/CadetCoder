@@ -84,11 +84,10 @@ public final class WebFetchCommand extends LoggingCommandSupport implements Iter
     /**
      * Whether the user has taken this fetch back.
      *
-     * <p>The context was stored and never read, and nothing here ever asked. A fetch is the one
-     * thing this tool does that can sit still for minutes on end: a socket read does not respond to
-     * {@link Thread#interrupt()}, so a {@code webfetch} the user stopped went on dialling, following
-     * redirects and printing at them for the whole of its timeout -- up to five more connections
-     * after they had been told it had stopped.</p>
+     * <p>Asked before every hop. A fetch is the one thing this tool does that can sit still for
+     * minutes on end, and a socket read does not respond to {@link Thread#interrupt()}: without
+     * asking, a {@code webfetch} the user stopped would go on dialling, following redirects and
+     * printing at them for the whole of its timeout.</p>
      */
     @Override
     public boolean shouldInterrupt() {
@@ -275,7 +274,7 @@ public final class WebFetchCommand extends LoggingCommandSupport implements Iter
         // A URL is present. The prompt is optional: when omitted, the step machine supplies a
         // default ("Summarize this page") non-interactively or asks the user interactively. Returning
         // null here lets the executor drive the deterministic step flow instead of round-tripping to
-        // the LLM just to obtain a prompt (which dead-ended "webfetch <url>" non-interactively).
+        // the LLM just to obtain a prompt, so "webfetch <url>" also completes non-interactively.
         return null;
     }
 

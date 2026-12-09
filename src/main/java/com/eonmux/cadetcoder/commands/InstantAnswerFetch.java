@@ -51,14 +51,14 @@ final class InstantAnswerFetch implements WebSearchSource {
      * @throws URISyntaxException if the query does not make a valid request address
      */
     @Override
-    public SearchPage fetch(String query) throws IOException, URISyntaxException {
+    public WebSearchPage fetch(String query) throws IOException, URISyntaxException {
         String encodedQuery = URLEncoder.encode(query, StandardCharsets.UTF_8);
         String searchUrl    = endpoint + "?q=" + encodedQuery + "&format=json&no_html=1";
         return followed(new URI(searchUrl).toURL());
     }
 
     /** Fetches from {@code start}, following redirects by hand, each hop screened and pinned. */
-    private static SearchPage followed(URL start) throws IOException {
+    private static WebSearchPage followed(URL start) throws IOException {
         URL url = start;
         for (int redirectsRemaining = MAX_REDIRECTS; ; redirectsRemaining--) {
             HttpURLConnection connection = connected(url);
@@ -102,7 +102,7 @@ final class InstantAnswerFetch implements WebSearchSource {
     }
 
     /** The body of a final answer, which has to be a 200. */
-    private static SearchPage body(HttpURLConnection connection, int responseCode)
+    private static WebSearchPage body(HttpURLConnection connection, int responseCode)
             throws IOException {
         if (responseCode != HttpURLConnection.HTTP_OK) {
             throw new ProtocolException("Search API error: " + responseCode);
@@ -113,6 +113,6 @@ final class InstantAnswerFetch implements WebSearchSource {
             truncated = BoundedBody.readInto(body, StandardCharsets.UTF_8, MAX_RESPONSE_LENGTH,
                                              response);
         }
-        return new SearchPage(response.toString(), truncated);
+        return new WebSearchPage(response.toString(), truncated);
     }
 }

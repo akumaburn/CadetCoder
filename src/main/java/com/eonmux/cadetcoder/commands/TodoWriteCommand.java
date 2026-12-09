@@ -14,8 +14,8 @@ import java.util.stream.Collectors;
 /**
  * Adds, updates, removes and clears the to-dos of the session.
  *
- * <p>Every change reads the list, builds a new one and stores it while holding the session
- * manager's lock, so two changes made at once cannot lose each other.</p>
+ * <p>Every change reads the list, builds a new one and stores it while holding the lock of the
+ * run's {@link SessionStore}, so two changes made at once cannot lose each other.</p>
  */
 @Command (name = "todowrite", description = "Create and manage a structured task list")
 public final class TodoWriteCommand implements CommandRegistry.Command, Callable<Integer> {

@@ -16,15 +16,12 @@ import java.nio.file.attribute.PosixFilePermissions;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * "Created new default configuration at ..." must name a file that exists.
- *
- * <p>{@code loadDefaultConfig} discarded {@code saveConfig()}'s result, so on a home directory that
- * could not be written the user was shown the failure and then this line, naming a path with
- * nothing at it. Every subsequent run announced the same creation again.</p>
+ * A default configuration that could not be written is reported as a failure, and never claimed as
+ * created: a line naming a path with nothing at it would be repeated by every run.
  *
  * <p>The directory the configuration is opened in is the tool's own, and it is made owner-only.</p>
  */
-public class DefaultConfigCreationIsAnnouncedOnlyWhenItHappenedTest {
+public class AdefaultConfigThatCouldNotBeWrittenIsNotClaimedTest {
 
     @Rule
     public TemporaryFolder tempFolder = new TemporaryFolder();

@@ -41,12 +41,12 @@ public interface AIClient {
      * <h2>Why the caller has to be able to ask</h2>
      *
      * <p>Every client here drops images the wire cannot carry or the model cannot read, inside
-     * {@link #complete}, because that is where the backend and the model id are known. The decision
-     * was therefore invisible to the caller, and {@code CompletionService} marked the turn's attachment
-     * delivered on the strength of having attached it -- so a picture dropped by
-     * {@link ImageChannel} was recorded as shown to a model that never saw it, and
+     * {@link #complete}, because that is where the backend and the model id are known. This answers
+     * whether the images survive, so the caller marks the turn's attachment delivered only when it
+     * was: a picture dropped by {@link ImageChannel} recorded as shown would leave
      * {@link PromptAttachments}, whose whole contract is that an attachment is spent once delivered
-     * rather than once read, had nothing left to send on the next request.</p>
+     * rather than once read, with nothing to send on the next request to a model that never saw
+     * it.</p>
      *
      * <h2>Why a client that says nothing answers no</h2>
      *

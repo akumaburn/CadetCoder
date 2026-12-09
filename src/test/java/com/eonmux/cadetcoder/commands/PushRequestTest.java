@@ -30,20 +30,6 @@ public class PushRequestTest {
     }
 
     @Test
-    public void argumentsNameOnlyTheOptionsThatAreSetInBranchForceUpstreamOrder() {
-        assertThat(new PushRequest(true, true, "release").arguments())
-                .containsExactly("--branch", "release", "--force", "--set-upstream");
-        assertThat(new PushRequest(false, false, null).arguments()).isEmpty();
-    }
-
-    @Test
-    public void argumentsReadBackAsTheSameRequest() {
-        PushRequest request = new PushRequest(false, true, "topic");
-
-        assertThat(PushRequest.parse(request.arguments())).isEqualTo(request);
-    }
-
-    @Test
     public void wordsThatAreNotOptionsAreStray() {
         assertThat(PushRequest.strayPositionals(new String[] {"-b", "main", "to", "origin"}))
                 .containsExactly("to", "origin");

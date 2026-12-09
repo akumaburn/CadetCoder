@@ -18,7 +18,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * One run that can be resumed, and the runs inside it.
@@ -68,8 +67,6 @@ public final class ResumeScope implements AutoCloseable {
      */
     private static final ThreadLocal<ResumeScope> CURRENT = new ThreadLocal<>();
 
-    /** How many outermost runs were opened, in this process. */
-    private static final AtomicLong OPENED = new AtomicLong();
 
     private final ResumeScope     parent;
     private final long            order;
@@ -88,7 +85,7 @@ public final class ResumeScope implements AutoCloseable {
      */
     private ResumeScope(ResumeScope parent, SessionStore sessions, BackgroundWork background) {
         this.parent     = parent;
-        this.order      = parent != null ? parent.order : opened();
+        this.order      = parent != null ? parent.order : opened(sessions);
         this.sessions   = parent != null ? parent.sessions : sessions;
         this.background = parent != null ? parent.background : background;
         this.session    = parent != null ? parent.session : sessions.getCurrentSessionId();
@@ -101,10 +98,15 @@ public final class ResumeScope implements AutoCloseable {
      * there. It is still part of the workers run, and counted as a run of its own it would make
      * that run's save look late.</p>
      *
+     * <p>The count is the session store's, so a run over another store cannot make this one's
+     * save look late.</p>
+     *
+     * @param sessions the store the run saves its point into
      * @return the new run's place in the count
      */
-    private static long opened() {
-        return WorkerPool.insideWorker() ? OPENED.get() : OPENED.incrementAndGet();
+    private static long opened(SessionStore sessions) {
+        return WorkerPool.insideWorker() ? sessions.resumableRunsOpened()
+                                         : sessions.openResumableRun();
     }
 
     /**
@@ -201,7 +203,7 @@ public final class ResumeScope implements AutoCloseable {
 
     /** @return whether no other outermost run started since this one, in the same session */
     private boolean stillCurrent() {
-        return OPENED.get() == order
+        return sessions.resumableRunsOpened() == order
                && Objects.equals(session, sessions.getCurrentSessionId());
     }
 

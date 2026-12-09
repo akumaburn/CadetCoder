@@ -113,8 +113,8 @@ record GlobExpansion(List<String> resolved, List<String> unmatched) {
 
     /** @return the leading portion of {@code pattern} up to the first wildcard-bearing segment */
     static String literalPrefix(String pattern) {
-        // An absolute pattern keeps its leading '/'. Without it, /data/*.md was walked as
-        // ./data under the working directory and matched nothing.
+        // An absolute pattern keeps its leading '/', so /data/*.md is walked from the root and
+        // not as ./data under the working directory.
         StringBuilder prefix = new StringBuilder(pattern.startsWith("/") ? "/" : "");
         for (String segment : pattern.split("/")) {
             if (segment.isEmpty()) {

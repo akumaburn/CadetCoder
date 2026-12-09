@@ -10,28 +10,17 @@ import com.eonmux.cadetcoder.ui.OutputFormatter;
 import org.eclipse.jgit.api.errors.GitAPIException;
 import org.eclipse.jgit.api.errors.JGitInternalException;
 import picocli.CommandLine.Command;
-import picocli.CommandLine.Option;
 
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.Callable;
 import java.util.function.Supplier;
 
 @Command (name = "push", description = "Push commits to the remote")
-public class PushCommand extends LoggingCommandSupport implements CommandRegistry.Command, Callable<Integer> {
+public class PushCommand extends LoggingCommandSupport implements CommandRegistry.Command {
 
     /** A push to the tracked remote, as the log names it. */
     private static final ProtocolCall PUSH = new ProtocolCall("Git", "origin", "push");
-
-    @Option (names = {"-f", "--force"}, description = "Force push (use with caution)")
-    private boolean force;
-
-    @Option (names = {"-u", "--set-upstream"}, description = "Set upstream branch")
-    private boolean setUpstream;
-
-    @Option (names = {"-b", "--branch"}, description = "Branch to push to")
-    private String branch;
 
     /** What {@code read-only} forbids, which includes a push. */
     private final ReadOnlyGuard                      readOnly;
@@ -46,22 +35,6 @@ public class PushCommand extends LoggingCommandSupport implements CommandRegistr
     public PushCommand(ReadOnlyGuard readOnly, Supplier<Optional<GitIntegration>> repository) {
         this.readOnly   = Objects.requireNonNull(readOnly, "readOnly");
         this.repository = Objects.requireNonNull(repository, "repository");
-    }
-
-    @Override
-    public Integer call() {
-        // Forward the picocli-populated option fields through args so execute() parses its state
-        // solely from the current invocation (preventing singleton field leaks). Only the options
-        // that were actually provided are named, so unset options are not logged as empty strings.
-        String[] forwarded = new PushRequest(force, setUpstream, branch).arguments();
-        startCommandLogging("push", forwarded);
-        int result = 1;
-        try {
-            result = execute(forwarded);
-            return result;
-        } finally {
-            completeCommandLogging(result);
-        }
     }
 
     /**
@@ -100,9 +73,7 @@ public class PushCommand extends LoggingCommandSupport implements CommandRegistr
             return 1;
         }
 
-        // The interactive shell calls execute(args) directly, without picocli populating the
-        // fields, so the -f/--force, -u/--set-upstream and -b/--branch tokens are parsed here or
-        // they are silently dropped.
+        // The -f/--force, -u/--set-upstream and -b/--branch tokens are read from args alone.
         List<String> unexpected = strayPositionals(args);
         PushRequest  request    = PushRequest.parse(args);
 

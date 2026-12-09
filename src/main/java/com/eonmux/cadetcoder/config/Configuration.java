@@ -17,11 +17,11 @@ import com.eonmux.cadetcoder.util.UserPath;
  * without a check.</p>
  *
  * <p>{@code baseDir} is the same rule for the same reason, and the most important instance of it:
- * {@code ConfigStore} resolves it in its constructor before anything else runs, so a null there
- * would fail every invocation -- including the {@code cadet config baseDir <value>} that would
- * repair the file. {@code logging.logFile} and {@code indexing.indexLocation} are read the same
- * way, at start-up, outside the {@code IOException} {@code ConfigStore} catches, so they are held
- * to it too.</p>
+ * {@code ConfigStore} reads it while opening, to make the directories, before anything can report
+ * a problem, so a null there would fail every invocation -- including the
+ * {@code cadet config baseDir <value>} that would repair the file. {@code logging.logFile} and
+ * {@code indexing.indexLocation} are read the same way, at start-up, outside the
+ * {@code IOException} {@code ConfigStore} catches, so they are held to it too.</p>
  *
  * <h2>Why a value out of range is corrected here</h2>
  *

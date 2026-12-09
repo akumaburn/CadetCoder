@@ -70,8 +70,7 @@ final class WorkerCoordinator implements Runnable {
             // result rather than only as a count that does not add up.
             recordUnstarted(e);
         } finally {
-            // complete() clears the activity counter; see WorkerRun#complete for why it lives
-            // there and not here.
+            // complete() releases anyone waiting on the run, however it ended.
             run.complete();
             pool.shutdown();
         }

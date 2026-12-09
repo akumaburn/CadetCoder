@@ -202,10 +202,7 @@ public class CommandUsageTest {
      *
      * <p>Anything added here is a promise that the omission is intended, not forgotten.</p>
      */
-    private static final Map<String, java.util.Set<String>> UNADVERTISED_OPTIONS = Map.of(
-            // The JGit integration performs a plain push to the tracked upstream. These three are
-            // recognised only so they can report "use the git CLI" instead of being ignored.
-            "push", java.util.Set.of("-f", "--force", "-u", "--set-upstream", "-b", "--branch"));
+    private static final Map<String, java.util.Set<String>> UNADVERTISED_OPTIONS = Map.of();
 
     @Test
     public void everyOptionACommandAcceptsAppearsInItsUsage() {

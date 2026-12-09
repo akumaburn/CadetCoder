@@ -34,15 +34,15 @@ final class InstantAnswers {
      *
      * <p>Falls back to the raw reply, which is already size-bounded, when it is not parseable JSON,
      * so an unexpected but complete payload still reaches the AI. A reply that was cut at the size
-     * cap is likely malformed JSON (finding websearch-5), so it is never passed on raw: a clear
-     * truncation note is returned instead.</p>
+     * cap is likely malformed JSON, so it is never passed on raw: a clear truncation note is
+     * returned instead.</p>
      *
      * @param page       the reply as read
      * @param maxResults how many results to keep at most
      * @param filter     which hosts to keep
      * @return one result per line, a note saying why there are none, or the raw reply
      */
-    static String summarised(SearchPage page, int maxResults, DomainFilter filter) {
+    static String summarised(WebSearchPage page, int maxResults, DomainFilter filter) {
         String raw = page.body();
         if (raw == null || raw.trim().isEmpty()) {
             return "";
@@ -68,7 +68,7 @@ final class InstantAnswers {
     }
 
     /**
-     * Whether a search produced nothing usable to summarize (finding websearch-4).
+     * Whether a search produced nothing usable to summarize.
      *
      * <p>Covers an empty or blank reply and the two notes {@link #summarised} returns when no
      * entries survive or the reply was truncated and unparseable.</p>

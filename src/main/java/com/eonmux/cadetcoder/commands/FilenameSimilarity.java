@@ -19,11 +19,10 @@ package com.eonmux.cadetcoder.commands;
  *
  * <h2>Why there is no rule for the Java pairings</h2>
  *
- * <p>There was one -- {@code X} against {@code XTest}, {@code XImpl}, {@code IX} -- and it could
- * never answer, because each of those three shares three characters at one end with the name it is
- * paired with, which the affix rule ahead of it has already accepted. A stage that cannot decide
- * anything still tells the next reader that removing the affix rule would leave the conventions
- * covered, and it would not.</p>
+ * <p>A rule pairing {@code X} with {@code XTest}, {@code XImpl} or {@code IX} would never decide
+ * anything, because each of those shares three characters at one end with the name it is paired
+ * with, which the affix rule ahead of it already accepts. Such a stage would also tell the next
+ * reader that removing the affix rule leaves the conventions covered, and it would not.</p>
  */
 final class FilenameSimilarity {
 

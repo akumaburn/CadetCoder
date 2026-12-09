@@ -213,15 +213,10 @@ public final class ConfigStore {
     private void loadDefaultConfig() {
         if (Files.exists(configPath)) {
             loadConfig();
-            notices().success("Loaded default configuration from " + configPath);
             return;
         }
         config = new Configuration(home);
-        // Announced only when the file is actually there. saveConfig() reports its own I/O
-        // failure, and a line naming a file that does not exist would be repeated by every run.
-        if (saveConfig()) {
-            notices().success("Created new default configuration at " + configPath);
-        }
+        saveConfig();
     }
 
     /**
@@ -248,20 +243,19 @@ public final class ConfigStore {
         }
     }
 
-    /** Takes a configuration that was read as the one in force, and says so. */
+    /** Takes a configuration that was read as the one in force, with the warnings reading it raised. */
     private void adopt(Path path, ConfigFile.Loaded loaded) {
         config = loaded.config();
         loaded.warnings(path).forEach(this::reportWarning);
-        notices().success("Configuration loaded from " + path);
     }
 
     /**
      * Persists the configuration to disk.
      *
      * @return {@code true} if the configuration was saved successfully, {@code false} if an
-     *         I/O error prevented the save (the error is also reported via the output formatter
-     *         unless the file is still being opened). Callers that surface a success message
-     *         to the user should gate it on this result.
+     *         I/O error prevented the save (the error is also reported through the store's
+     *         {@link Notices} unless the file is still being opened). Callers that surface a
+     *         success message to the user should gate it on this result.
      */
     public boolean saveConfig() {
         try {

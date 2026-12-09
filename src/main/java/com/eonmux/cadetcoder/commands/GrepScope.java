@@ -10,9 +10,8 @@ import java.nio.file.PathMatcher;
  *
  * <p>Which directories are never descended into is not here: it is one rule for every walk in this
  * tool, read from {@code indexing.excludePatterns} by
- * {@link com.eonmux.cadetcoder.util.ProjectTreeWalk}. Carried as a field, it was a copy taken when
- * the search started and compared for equality, so a configured pattern like {@code build-.*}
- * excluded a directory from the index and from nothing else.</p>
+ * {@link com.eonmux.cadetcoder.util.ProjectTreeWalk}, so a configured pattern like
+ * {@code build-.*} excludes a directory from the index and from every search alike.</p>
  *
  * <p>The {@code --include} glob is carried both compiled and as the caller wrote it. A
  * {@link PathMatcher} answers only about whole paths, and pruning has to ask something a matcher

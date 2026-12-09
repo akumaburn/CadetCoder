@@ -9,5 +9,5 @@ package com.eonmux.cadetcoder.commands;
  * @param body      the body as read, at most the size cap
  * @param truncated whether the body was cut at the size cap
  */
-public record SearchPage(String body, boolean truncated) {
+public record WebSearchPage(String body, boolean truncated) {
 }

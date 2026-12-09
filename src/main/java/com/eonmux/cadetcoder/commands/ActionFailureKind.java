@@ -1,16 +1,17 @@
 package com.eonmux.cadetcoder.commands;
 
-import java.lang.reflect.InvocationTargetException;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * What kind of failure an exception thrown by an action is, for the loop to act on.
+ * What kind of failure an unchecked exception thrown by an action is, for the loop to act on.
  *
- * <p>The kind matters because the loop acts on it: a file that is not there can be looked for, a
+ * <p>The kind matters because the loop acts on it: an argument that was wrong can be corrected, a
  * refused one cannot. Classifying from the exception type rather than its message means a reworded
- * message cannot change what happens next.</p>
+ * message cannot change what happens next. Only unchecked exceptions reach here: a command reports
+ * its own checked failures, and {@link ActionRun} catches what escapes as a
+ * {@link RuntimeException}.</p>
  *
  * <p>Immutable, so thread-safe.</p>
  *
@@ -26,26 +27,16 @@ record ActionFailureKind(String errorType, String errorDetails) {
      * The kinds by exception type, most specific first: the first type an exception is an instance
      * of decides its kind, so a subtype has to come before the type it extends.
      */
-    private static final Map<Class<? extends Exception>, ActionFailureKind> BY_TYPE = byType();
+    private static final Map<Class<? extends RuntimeException>, ActionFailureKind> BY_TYPE = byType();
 
-    private static Map<Class<? extends Exception>, ActionFailureKind> byType() {
-        Map<Class<? extends Exception>, ActionFailureKind> kinds = new LinkedHashMap<>();
-        kinds.put(java.io.FileNotFoundException.class,
-                  new ActionFailureKind(ActionOutcome.FILE_NOT_FOUND, "file_not_found"));
-        kinds.put(java.nio.file.AccessDeniedException.class,
-                  new ActionFailureKind(ActionOutcome.PERMISSION, "access_denied"));
+    private static Map<Class<? extends RuntimeException>, ActionFailureKind> byType() {
+        Map<Class<? extends RuntimeException>, ActionFailureKind> kinds = new LinkedHashMap<>();
         kinds.put(SecurityException.class,
                   new ActionFailureKind(ActionOutcome.SECURITY, "security_violation"));
         kinds.put(IllegalArgumentException.class,
                   new ActionFailureKind(ActionOutcome.VALIDATION, "invalid_arguments"));
-        kinds.put(java.io.IOException.class,
-                  new ActionFailureKind(ActionOutcome.EXECUTION, "io_error"));
-        kinds.put(java.util.concurrent.TimeoutException.class,
-                  new ActionFailureKind(ActionOutcome.EXECUTION, "timeout"));
         kinds.put(UnsupportedOperationException.class,
                   new ActionFailureKind(ActionOutcome.EXECUTION, "unsupported_operation"));
-        kinds.put(java.text.ParseException.class,
-                  new ActionFailureKind(ActionOutcome.SYNTAX, "parse_error"));
         return Collections.unmodifiableMap(kinds);
     }
 
@@ -55,13 +46,8 @@ record ActionFailureKind(String errorType, String errorDetails) {
      * @param thrown what the action threw
      * @return its kind; {@link #UNNAMED} when nothing here names it
      */
-    static ActionFailureKind of(Exception thrown) {
-        if (thrown instanceof InvocationTargetException && thrown.getCause() != null) {
-            // Reflection hides the real failure, so the cause is what names this one.
-            return new ActionFailureKind(ActionOutcome.EXECUTION,
-                    "invocation_error_" + thrown.getCause().getClass().getSimpleName());
-        }
-        for (Map.Entry<Class<? extends Exception>, ActionFailureKind> kind : BY_TYPE.entrySet()) {
+    static ActionFailureKind of(RuntimeException thrown) {
+        for (Map.Entry<Class<? extends RuntimeException>, ActionFailureKind> kind : BY_TYPE.entrySet()) {
             if (kind.getKey().isInstance(thrown)) {
                 return kind.getValue();
             }

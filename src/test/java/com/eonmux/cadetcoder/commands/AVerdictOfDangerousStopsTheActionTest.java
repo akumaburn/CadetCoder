@@ -7,7 +7,6 @@ import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Test;
 
 import java.util.List;
-import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 

@@ -321,14 +321,6 @@ public final class ThemedOutputFormatter {
         routeOutput(fence);
     }
 
-    /**
-     * Prints rows as an aligned table; see {@link ConsoleTable}.
-     *
-     * @param rows the rows; nothing is printed when there are none
-     */
-    public static void printTable(List<String[]> rows) {
-        new ConsoleTable(rows).lines().forEach(ThemedOutputFormatter::routeOutput);
-    }
 
     /**
      * Prints rows as an aligned table whose first row is a header, set in the theme's header colour

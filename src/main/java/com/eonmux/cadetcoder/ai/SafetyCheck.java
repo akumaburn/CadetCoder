@@ -111,7 +111,7 @@ public final class SafetyCheck {
             reply = OutputCapture.outsideCapture(() -> completions.completeUnrecorded(
                     new PromptData(SYSTEM_PROMPT, userPrompt(command, description, concern))));
         } catch (LLMException | IllegalStateException failed) {
-            DebugLogger.getInstance().warn("CommandApproval",
+            DebugLogger.getInstance().warn("SafetyCheck",
                     "The safety check could not be completed: " + failed.getMessage());
             return CommandApproval.Decision.deny("the safety check could not be completed: " + failed.getMessage());
         }

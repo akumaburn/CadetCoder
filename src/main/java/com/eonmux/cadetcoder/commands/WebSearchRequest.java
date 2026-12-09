@@ -13,7 +13,7 @@ import java.util.Set;
  * @param maxResults how many results to keep, from 1 to {@link #MAX_RESULTS}
  * @param error      what is wrong with the arguments, or {@code null} when they are usable
  */
-record SearchRequest(String query, DomainFilter filter, int maxResults, String error) {
+record WebSearchRequest(String query, DomainFilter filter, int maxResults, String error) {
 
     /** Number of results when --num-results is not supplied. */
     static final int DEFAULT_RESULTS = 5;
@@ -39,7 +39,7 @@ record SearchRequest(String query, DomainFilter filter, int maxResults, String e
      * @param args the arguments as given
      * @return what was asked for, or an {@link #error()} saying what is wrong with it
      */
-    static SearchRequest parse(String[] args) {
+    static WebSearchRequest parse(String[] args) {
         String[]     expanded   = CommandOptions.expandInlineValues(args, VALUE_FLAGS);
         List<String> query      = new ArrayList<>();
         List<String> allowed    = new ArrayList<>();
@@ -56,14 +56,14 @@ record SearchRequest(String query, DomainFilter filter, int maxResults, String e
                 String count   = expanded[++i];
                 String problem = countProblem(count);
                 if (problem != null) {
-                    return new SearchRequest("", new DomainFilter(null, null), 0, problem);
+                    return new WebSearchRequest("", new DomainFilter(null, null), 0, problem);
                 }
                 maxResults = Integer.parseInt(count);
             } else {
                 query.add(token);
             }
         }
-        return new SearchRequest(String.join(" ", query), new DomainFilter(allowed, blocked),
+        return new WebSearchRequest(String.join(" ", query), new DomainFilter(allowed, blocked),
                                  maxResults, null);
     }
 
@@ -107,7 +107,7 @@ record SearchRequest(String query, DomainFilter filter, int maxResults, String e
     /**
      * What is wrong with a result count, if anything.
      *
-     * <p>Out-of-range counts are rejected up front (finding 45). Negative, zero or huge values
+     * <p>Out-of-range counts are rejected up front, because negative, zero or huge values would
      * otherwise reach the result-limiting logic with no bound.</p>
      */
     private static String countProblem(String count) {

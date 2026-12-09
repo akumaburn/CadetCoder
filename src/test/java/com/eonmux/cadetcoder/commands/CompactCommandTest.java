@@ -1,6 +1,5 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.ai.PromptBudget;
 import com.eonmux.cadetcoder.config.CompactionConfig;
 import com.eonmux.cadetcoder.config.ConfigStore;
 import com.eonmux.cadetcoder.config.Configuration;
@@ -50,7 +49,7 @@ public class CompactCommandTest {
         when(manager.saveConfig()).thenReturn(true);
         // A catalog that describes no model, so the window is the one assumed for the configured
         // model rather than whatever models.dev publishes today.
-        command = new CompactCommand(manager, PromptBudget.over(
+        command = new CompactCommand(manager, PinnedCatalog.budgetOver(
                 PinnedCatalog.of(baseDir.getRoot().toPath(), Map.of())));
 
         PrintStream sink = new PrintStream(captured);

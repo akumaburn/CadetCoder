@@ -51,7 +51,7 @@ public class AgentCommandTest {
     private CommandRegistry mockRegistry;
 
     @Mock
-    private CompletionService mockAIManager;
+    private CompletionService completions;
 
     @Mock
     private ContextEngine mockContextEngine;
@@ -76,7 +76,7 @@ public class AgentCommandTest {
         services.settings().getAi().setMaxTokens(4096);
         services.settings().getAi().setModel("test-model");
         HarnessSettings harness = AgentStandIns.searching(
-                AgentStandIns.answeredBy(services.harness(), mockAIManager), mockContextEngine);
+                AgentStandIns.answeredBy(services.harness(), completions), mockContextEngine);
         agentCommand = new AgentCommand(mockRegistry, harness, services.agentHarness());
 
         outputStream = new ByteArrayOutputStream();
@@ -126,7 +126,7 @@ public class AgentCommandTest {
             when(mockContextEngine.searchRelevantSnippets(anyString())).thenReturn(new ArrayList<>());
 
             // Mock AI responses in sequence
-            when(mockAIManager.complete(any(PromptData.class), any()))
+            when(completions.complete(any(PromptData.class), any()))
                     .thenReturn("COMMAND: read ARGS: test.txt")
                     .thenReturn("COMMAND: complete ARGS: Task completed successfully");
 
@@ -175,7 +175,7 @@ public class AgentCommandTest {
             when(mockContextEngine.searchRelevantSnippets(anyString())).thenReturn(new ArrayList<>());
 
             // Mock AI responses that never complete
-            when(mockAIManager.complete(any(PromptData.class), any()))
+            when(completions.complete(any(PromptData.class), any()))
                     .thenReturn("COMMAND: edit ARGS: file.txt");
 
             when(mockRegistry.executeCommand(any(), any())).thenReturn(0);
@@ -219,7 +219,7 @@ public class AgentCommandTest {
             when(mockContextEngine.searchRelevantSnippets(anyString())).thenReturn(new ArrayList<>());
 
             // Mock AI responses with failing command
-            when(mockAIManager.complete(any(PromptData.class), any()))
+            when(completions.complete(any(PromptData.class), any()))
                     .thenReturn("COMMAND: bash ARGS: invalid-command")
                     .thenReturn("COMMAND: complete ARGS: Handled error");
 
@@ -282,7 +282,7 @@ public class AgentCommandTest {
             when(mockContextEngine.searchRelevantSnippets(anyString())).thenReturn(new ArrayList<>());
 
             // Mock AI with responses that lead to unknown commands
-            when(mockAIManager.complete(any(PromptData.class), any()))
+            when(completions.complete(any(PromptData.class), any()))
                     .thenReturn("unknown_cmd some args")
                     .thenReturn("COMMAND: complete ARGS: Recovered from error");
 
@@ -331,7 +331,7 @@ public class AgentCommandTest {
             when(mockContextEngine.searchRelevantSnippets(anyString())).thenReturn(new ArrayList<>());
 
             // Mock AI responses
-            when(mockAIManager.complete(any(PromptData.class), any()))
+            when(completions.complete(any(PromptData.class), any()))
                     .thenReturn("COMMAND: ls ARGS: -la")
                     .thenReturn("COMMAND: complete ARGS: Listed files");
 
@@ -385,7 +385,7 @@ public class AgentCommandTest {
         assertWarning(outputStream.toString(),
                       "Agent reached its time budget (" + TIME_BUDGET_SECONDS
                       + "s) without completing the task");
-        verify(mockAIManager, times(1)).complete(any(PromptData.class), any());
+        verify(completions, times(1)).complete(any(PromptData.class), any());
     }
 
     @Test
@@ -398,7 +398,7 @@ public class AgentCommandTest {
 
         assertThat(ending.getOutput()).contains("Agent completed successfully");
         assertThat(outputStream.toString()).doesNotContain("time budget");
-        verify(mockAIManager, times(2)).complete(any(PromptData.class), any());
+        verify(completions, times(2)).complete(any(PromptData.class), any());
     }
 
     @Test
@@ -421,7 +421,7 @@ public class AgentCommandTest {
         List<Integer> depthPerStep = new ArrayList<>();
         when(mockContextEngine.searchRelevantSnippets(anyString())).thenReturn(new ArrayList<>());
         when(mockRegistry.executeCommand(any(), any())).thenReturn(0);
-        when(mockAIManager.complete(any(PromptData.class), any())).thenAnswer(asked -> {
+        when(completions.complete(any(PromptData.class), any())).thenAnswer(asked -> {
             depthPerStep.add(new Throwable().getStackTrace().length);
             return depthPerStep.size() < STEPS_BEFORE_DONE
                    ? "COMMAND: read ARGS: file" + depthPerStep.size() + ".txt"
@@ -456,7 +456,7 @@ public class AgentCommandTest {
     private void modelThatNeverFinishes() throws Exception {
         AtomicLong filesAskedFor = new AtomicLong();
         commonMocks();
-        when(mockAIManager.complete(any(PromptData.class), any())).thenAnswer(asked -> {
+        when(completions.complete(any(PromptData.class), any())).thenAnswer(asked -> {
             ticker.advance(answerTakes);
             return "COMMAND: read ARGS: file" + filesAskedFor.incrementAndGet() + ".txt";
         });
@@ -467,7 +467,7 @@ public class AgentCommandTest {
         commonMocks();
         List<String> replies = new ArrayList<>(List.of("COMMAND: read ARGS: file1.txt",
                                                         "COMMAND: complete ARGS: done"));
-        when(mockAIManager.complete(any(PromptData.class), any())).thenAnswer(asked -> {
+        when(completions.complete(any(PromptData.class), any())).thenAnswer(asked -> {
             ticker.advance(answerTakes);
             return replies.size() > 1 ? replies.remove(0) : replies.get(0);
         });
@@ -496,7 +496,7 @@ public class AgentCommandTest {
         // ARGS on separate lines). The parser must extract the ARGS line (previously dropped).
         int exitCode = drivenByHand(new String[] {"Read main", "-m", "5"}, args -> {
             when(mockContextEngine.searchRelevantSnippets(anyString())).thenReturn(new ArrayList<>());
-            when(mockAIManager.complete(any(PromptData.class), any()))
+            when(completions.complete(any(PromptData.class), any()))
                     .thenReturn("STEP 1:\nTHINKING: inspect main\nACTION_START\n"
                             + "COMMAND: read\nARGS: src/Main.java\nREASON: inspect\nACTION_END")
                     .thenReturn("TASK COMPLETE: finished reading");
@@ -533,7 +533,7 @@ public class AgentCommandTest {
         // "TASK COMPLETE: ..." must terminate the agent without dispatching any command.
         int exitCode = drivenByHand(new String[] {"Trivial", "-m", "5"}, args -> {
             when(mockContextEngine.searchRelevantSnippets(anyString())).thenReturn(new ArrayList<>());
-            when(mockAIManager.complete(any(PromptData.class), any()))
+            when(completions.complete(any(PromptData.class), any()))
                     .thenReturn("TASK COMPLETE: nothing further required");
 
             Map<String, Object> context = new HashMap<>();
@@ -560,7 +560,7 @@ public class AgentCommandTest {
         org.mockito.ArgumentCaptor<PromptData> captor = org.mockito.ArgumentCaptor.forClass(PromptData.class);
         int exitCode = drivenByHand(new String[] {"Read notes", "-m", "5"}, args -> {
             when(mockContextEngine.searchRelevantSnippets(anyString())).thenReturn(new ArrayList<>());
-            when(mockAIManager.complete(any(PromptData.class), any()))
+            when(completions.complete(any(PromptData.class), any()))
                     .thenReturn("COMMAND: read ARGS: notes.txt")
                     .thenReturn("COMMAND: complete ARGS: done");
             when(mockRegistry.executeCommand(eq("read"), any())).thenAnswer(inv -> {
@@ -588,7 +588,7 @@ public class AgentCommandTest {
         });
 
         assertThat(exitCode).isEqualTo(0);
-        verify(mockAIManager, times(2)).complete(captor.capture(), any());
+        verify(completions, times(2)).complete(captor.capture(), any());
         // The second prompt (issued after the read) must include the captured command output.
         assertThat(captor.getAllValues().get(1).getUserPrompt()).contains("UNIQUE_FILE_BODY_42");
     }

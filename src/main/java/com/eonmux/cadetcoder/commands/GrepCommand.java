@@ -293,10 +293,9 @@ public final class GrepCommand extends LoggingCommandSupport implements CommandR
             caseSensitiveAsked = new CommandLine(this).parseArgs(args)
                                                       .hasMatchedOption("--case-sensitive");
         } catch (CommandLine.ParameterException e) {
-            // The user-facing line is picocli's own sentence, followed by the usage text.
-            // Reporting through logError as well printed a second, developer-shaped line above it
-            // -- naming the internal operation and the Java exception class -- and, before that, a
-            // stack trace.
+            // The user-facing line is picocli's own sentence, followed by the usage text. The
+            // failure is logged quietly, because logError would print a second, developer-shaped
+            // line above it naming the internal operation and the Java exception class.
             logErrorQuietly("execute", "Command line parsing failed", e);
             OutputFormatter.printError(e.getMessage());
             OutputFormatter.printInfo("Usage: " + CommandUsage.render(getUsage()));

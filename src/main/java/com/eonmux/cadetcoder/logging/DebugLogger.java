@@ -75,14 +75,12 @@ public final class DebugLogger {
      * Queues one line, masked, and echoes it to the console when that is asked for.
      *
      * <p>Masked HERE, at the one point every writer passes through, rather than at each of them.
-     * CommandRegistry already masks a command's arguments before recording them; the eighteen
-     * commands that also log those arguments through ObservabilityLogger did not, and wrote them to
-     * this same file. A guarantee that depends on which method a caller reached for is not a
-     * guarantee.</p>
+     * CommandRun masks a command's arguments before recording them, but a command may log those
+     * same arguments through ObservabilityLogger into this file. A guarantee that depends on which
+     * method a caller reached for is not a guarantee.</p>
      *
      * <p>A log whose file could not be opened has no writer, and its lines reach the console echo
-     * alone: queued for a writer that did not exist, they filled the queue and then blocked every
-     * thread that logged.</p>
+     * alone, because a queue with no writer fills and then blocks every thread that logs.</p>
      */
     private void log(Level level, String source, String message, Throwable throwable) {
         if (!debugEnabled) {

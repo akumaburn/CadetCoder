@@ -29,8 +29,7 @@ record ActionOutcome(boolean success, String output, String errorType, String er
     static final String FILE_NOT_FOUND = "file_not_found";
     /** The file is there but cannot be read or written. */
     static final String PERMISSION = "permission";
-    /** The command could not be understood as written. */
-    static final String SYNTAX = "syntax";
+
     /** Something went wrong that nothing here can name. */
     static final String UNKNOWN = "unknown";
 

@@ -8,7 +8,6 @@ import picocli.CommandLine.Command;
 
 import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.Callable;
 
 /**
  * Shows the session's permission mode, or changes it.
@@ -21,7 +20,7 @@ import java.util.concurrent.Callable;
  * {@link PermissionModes}.</p>
  */
 @Command (name = "permissions", description = "Show or change who approves commands and edits")
-public final class PermissionsCommand implements CommandRegistry.Command, Callable<Integer> {
+public final class PermissionsCommand implements CommandRegistry.Command {
 
     /** The run's permission modes, which this shows and changes. */
     private final PermissionModes modes;
@@ -29,11 +28,6 @@ public final class PermissionsCommand implements CommandRegistry.Command, Callab
     /** @param modes the run's permission modes, which this shows and changes */
     public PermissionsCommand(PermissionModes modes) {
         this.modes = Objects.requireNonNull(modes, "modes");
-    }
-
-    @Override
-    public Integer call() {
-        return execute(new String[0]);
     }
 
     @Override

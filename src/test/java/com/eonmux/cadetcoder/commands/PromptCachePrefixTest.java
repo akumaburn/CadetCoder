@@ -1,6 +1,5 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.testing.TestServices;
 import org.junit.Test;
 
 import java.util.ArrayList;
@@ -32,9 +31,8 @@ public class PromptCachePrefixTest {
 
     @Test
     public void eachTurnsPromptIsALiteralExtensionOfThePreviousTurns() {
-        IterativeExecutor executor   = new IterativeExecutor(TestServices.create().conversation());
-        List<String>      transcript = new ArrayList<>();
-        List<String>      prompts    = new ArrayList<>();
+        List<String> transcript = new ArrayList<>();
+        List<String> prompts    = new ArrayList<>();
 
         // Twenty turns is well past the old five-entry window, which is where the sliding behaviour
         // used to start corrupting the prefix.
@@ -43,7 +41,7 @@ public class PromptCachePrefixTest {
                     turn == 1 ? null : "response " + turn,
                     "output " + turn,
                     "prompt " + turn);
-            prompts.add(executor.buildPromptWithHistory("prompt " + turn, transcript));
+            prompts.add(IterativeExecutor.conversation("prompt " + turn, transcript));
         }
 
         for (int turn = 1; turn < prompts.size(); turn++) {
@@ -55,16 +53,15 @@ public class PromptCachePrefixTest {
 
     @Test
     public void theSharedPrefixKeepsGrowingRatherThanStayingConstant() {
-        IterativeExecutor executor   = new IterativeExecutor(TestServices.create().conversation());
-        List<String>      transcript = new ArrayList<>();
+        List<String> transcript = new ArrayList<>();
 
         recordIteration(transcript, null, "output 1", "prompt 1");
-        String first = executor.buildPromptWithHistory("prompt 1", transcript);
+        String first = IterativeExecutor.conversation("prompt 1", transcript);
 
         for (int turn = 2; turn <= 10; turn++) {
             recordIteration(transcript, "response " + turn, "output " + turn, "prompt " + turn);
         }
-        String later = executor.buildPromptWithHistory("prompt 10", transcript);
+        String later = IterativeExecutor.conversation("prompt 10", transcript);
 
         assertThat(later).startsWith(first);
         assertThat(later.length())
@@ -74,15 +71,14 @@ public class PromptCachePrefixTest {
 
     @Test
     public void nothingOlderThanTheWindowIsDroppedAnyMore() {
-        IterativeExecutor executor   = new IterativeExecutor(TestServices.create().conversation());
-        List<String>      transcript = new ArrayList<>();
+        List<String> transcript = new ArrayList<>();
 
         recordIteration(transcript, null, "THE-EARLIEST-FACT", "prompt 1");
         for (int turn = 2; turn <= 12; turn++) {
             recordIteration(transcript, "response " + turn, "output " + turn, "prompt " + turn);
         }
 
-        String prompt = executor.buildPromptWithHistory("prompt 12", transcript);
+        String prompt = IterativeExecutor.conversation("prompt 12", transcript);
 
         assertThat(prompt)
                 .as("the old five-entry window discarded everything older than ~1.5 turns")
@@ -91,11 +87,10 @@ public class PromptCachePrefixTest {
 
     @Test
     public void theCurrentPromptIsNotSentTwice() {
-        IterativeExecutor executor   = new IterativeExecutor(TestServices.create().conversation());
-        List<String>      transcript = new ArrayList<>();
+        List<String> transcript = new ArrayList<>();
 
         recordIteration(transcript, null, "output 1", "the-current-request");
-        String prompt = executor.buildPromptWithHistory("the-current-request", transcript);
+        String prompt = IterativeExecutor.conversation("the-current-request", transcript);
 
         // It used to appear once inside the window and again under "Current request:", so every turn
         // paid for the newest entry twice.
@@ -104,21 +99,19 @@ public class PromptCachePrefixTest {
 
     @Test
     public void anEmptyTranscriptFallsBackToTheCurrentPrompt() {
-        IterativeExecutor executor = new IterativeExecutor(TestServices.create().conversation());
 
-        assertThat(executor.buildPromptWithHistory("only-this", new ArrayList<>())).isEqualTo("only-this");
-        assertThat(executor.buildPromptWithHistory("only-this", null)).isEqualTo("only-this");
+        assertThat(IterativeExecutor.conversation("only-this", new ArrayList<>())).isEqualTo("only-this");
+        assertThat(IterativeExecutor.conversation("only-this", null)).isEqualTo("only-this");
     }
 
     @Test
     public void aNullEntryDoesNotBreakTheRendering() {
-        IterativeExecutor executor   = new IterativeExecutor(TestServices.create().conversation());
-        List<String>      transcript = new ArrayList<>();
+        List<String> transcript = new ArrayList<>();
         transcript.add("first");
         transcript.add(null);
         transcript.add("second");
 
-        assertThat(executor.buildPromptWithHistory("second", transcript))
+        assertThat(IterativeExecutor.conversation("second", transcript))
                 .contains("first")
                 .contains("second")
                 .doesNotContain("null");

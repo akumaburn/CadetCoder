@@ -33,8 +33,8 @@ public final class SecurityValidator {
      * What sandbox mode permits when the user has not said.
      *
      * <p>Named, because it is the default for {@code security.allowedCommands} rather than the
-     * answer: a user who sets that list is narrowing what the sandbox allows, and for a long time
-     * their list was read by something else entirely while this one went on deciding.</p>
+     * answer: a user who sets that list is narrowing what the sandbox allows, and this is what
+     * decides when they have not.</p>
      */
     static final Set<String> DEFAULT_SANDBOX_COMMANDS = Set.of(
             "echo", "pwd", "cd", "ls", "dir", "cat", "type", "grep", "find",
@@ -201,16 +201,13 @@ public final class SecurityValidator {
      * (e.g. ~/.m2/settings.xml, ~/.aws/credentials, an SSH private key, a *.pem
      * file). The shell runner ({@code bash}) consults this so a command cannot read
      * or echo secrets that {@link #isFileAccessAllowed(String)} already blocks for the
-     * file commands — closing the gap where {@code cat ~/.m2/settings.xml} succeeded
-     * via bash while {@code read ~/.m2/settings.xml} was denied.
+     * file commands: {@code cat ~/.m2/settings.xml} through bash is refused exactly as
+     * {@code read ~/.m2/settings.xml} is.
      *
-     * <p>This is best-effort defense-in-depth, not a full shell parser: the command is
-     * split on whitespace, each token is unquoted and {@code '~'}-expanded, then matched
-     * against the credential denylist (both as a resolved path and as a raw,
-     * slash-normalized tail). Constructs that hide the target (globs, command
-     * substitution, variable expansion) are out of scope — but the bash runner already
-     * rejects command substitution and shell metacharacters upstream, so the practical
-     * evasion surface is small.</p>
+     * <p>Best-effort defense-in-depth, not a full shell parser: tokens are unquoted,
+     * {@code '~'}-expanded and matched against the credential denylist literally and as
+     * globs; command substitution and variable expansion hide the target and are not
+     * followed. See {@link CredentialReferences}.</p>
      *
      * @param command the shell command line to inspect
      * @return true if any token references a protected credential file

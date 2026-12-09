@@ -280,7 +280,7 @@ final class ActionRun {
      * The outcome of an action that threw, classified by what was thrown; see
      * {@link ActionFailureKind}.
      */
-    private ActionOutcome failed(AIAction action, Exception e) {
+    private ActionOutcome failed(AIAction action, RuntimeException e) {
         ActionFailureKind kind = ActionFailureKind.of(e);
 
         log.logDebug("Command Output", String.format("COMMAND: %s",

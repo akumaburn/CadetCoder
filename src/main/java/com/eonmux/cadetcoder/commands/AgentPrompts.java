@@ -19,9 +19,9 @@ import java.util.Map;
  *
  * <p>The command list opens the prompt, ahead of the template; see {@link CommandCatalog}. The
  * maintained template carries the capabilities, the step-by-step loop and both reply formats. If
- * the template engine cannot render it for any reason, an agent with no system prompt at all would
- * propose replies nothing can read; the inline prompt is the smallest
- * thing that still states the format, so a template failure costs quality rather than the run.</p>
+ * the template renders blank or no template is found, an agent with no system prompt at all would
+ * propose replies nothing can read; the inline prompt is the smallest thing that still states the
+ * format, so a missing template costs quality rather than the run.</p>
  *
  * <p>Thread-safe: it holds no state.</p>
  */
@@ -47,7 +47,7 @@ final class AgentPrompts {
      * The agent's system prompt for one step.
      *
      * @param state          the run so far
-     * @param timeoutSeconds this run's wall-clock budget, or {@link AgentOptions#UNLIMITED}
+     * @param timeoutSeconds this run's time budget, or {@link AgentOptions#UNLIMITED}
      * @param settings       the settings the run is held to, which say whether it is driven to the
      *                       end and how many workers run at once
      * @return the prompt

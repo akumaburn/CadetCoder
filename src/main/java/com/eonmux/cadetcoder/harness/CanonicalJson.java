@@ -8,8 +8,10 @@ import java.util.TreeMap;
  * Writes a plain value as the one text the harness hashes and compares.
  *
  * <p>Object keys are sorted and there is no insignificant whitespace, so the same value produces the
- * same bytes every time. Whole numbers are written without a fraction, so a {@code double} the model
- * language computed and the integer literal it equals hash the same.</p>
+ * same bytes every time. Whole numbers below 10<sup>15</sup> in magnitude are written without a
+ * fraction, so a {@code double} the model language computed and the integer literal it equals hash
+ * the same. A larger whole {@code double} keeps Java's exponent form, so it does not hash the same
+ * as the integer literal it equals.</p>
  *
  * <p>Each text is written by a writer of its own, so this is safe to use from any thread.</p>
  */

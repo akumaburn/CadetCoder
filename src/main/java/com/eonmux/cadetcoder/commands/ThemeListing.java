@@ -1,6 +1,5 @@
 package com.eonmux.cadetcoder.commands;
 
-import com.eonmux.cadetcoder.config.Configuration;
 import com.eonmux.cadetcoder.config.UiConfig;
 import com.eonmux.cadetcoder.ui.ActiveThemes;
 import com.eonmux.cadetcoder.ui.Glyphs;

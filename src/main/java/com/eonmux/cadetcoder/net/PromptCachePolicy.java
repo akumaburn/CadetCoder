@@ -42,7 +42,7 @@ import java.util.Locale;
  * a dialect of one of these protocols may reject an unfamiliar field. A hard failure there would turn
  * a working setup into a broken one, so the marker is treated as an optimisation that is allowed to
  * fail: {@link #looksLikeCacheRejection(String)} recognises the rejection, {@link #disableFor} latches
- * it off for the rest of the process, and the caller retries once without markers. The user sees one
+ * it off for the run (see below), and the caller retries once without markers. The user sees one
  * warning instead of a dead tool.</p>
  *
  * <h2>Why the latch names a model and not just a provider</h2>

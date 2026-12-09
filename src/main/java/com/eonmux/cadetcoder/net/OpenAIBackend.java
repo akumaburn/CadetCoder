@@ -248,11 +248,9 @@ public final class OpenAIBackend extends AbstractLLMBackend {
     /**
      * Builds the request body.
      *
-     * <p>Serialized by Jackson rather than concatenated. The body was assembled as a string with a
-     * hand-written escaper, which left no place for a content part: an image is an object inside an
-     * array inside the content, and a protocol written out by hand can only ever carry what its
-     * author spelled. It also meant this class escaped JSON its own way, while every other backend
-     * used the mapper.</p>
+     * <p>Serialized by Jackson rather than concatenated, so an image can be a content part -- an
+     * object inside an array inside the content -- and the body is escaped exactly as every other
+     * backend escapes it.</p>
      *
      * @param promptData  the request, images included
      * @param temperature sampling temperature

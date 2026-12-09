@@ -38,9 +38,9 @@ import java.util.Set;
  * most carefully -- it runs unattended, for as long as it likes. {@link CommandGate} is the screen
  * {@code bash} uses, asked here in the same order.</p>
  *
- * <p>Thread-safety: the interruption context is written by the registry's thread and read by the
- * command's, so it is volatile. Otherwise not thread-safe: the logging state it inherits belongs
- * to one invocation at a time.</p>
+ * <p>Thread-safe: the interruption context is written by the registry's thread and read by the
+ * command's, so it is volatile; the other fields are final collaborators, and the logging state it
+ * inherits is kept per thread.</p>
  */
 @picocli.CommandLine.Command (name = "job",
         description = "Run a command in the background and check on it later")
@@ -315,29 +315,6 @@ public final class JobCommand extends LoggingCommandSupport
         }
         OutputFormatter.printInfo(found.get().id() + " had already finished.");
         return 0;
-    }
-
-    /**
-     * How far a running job has got: how long it has run, how much it has printed, and the latest
-     * line.
-     *
-     * <h2>Why a wait that runs out says this</h2>
-     *
-     * <p>A bare "still running", the same sentence every time, makes the second such wait, to the
-     * guard that stops an agent repeating itself, the same command with the same result, and it is
-     * refused as a loop; the agent cannot wait on its own job and goes to {@code ps} and
-     * {@code jstack} to learn what this line tells it. The run time differs every time it is asked,
-     * and the rest is what the agent is trying to find out.</p>
-     *
-     * <p>The latest line is read without moving the job's read position, so {@code job output}
-     * still shows it as new. It is quoted whole: a line cut short could hide the part that
-     * matters.</p>
-     *
-     * @param job a job that has not finished
-     * @return one line about it
-     */
-    static String progress(BackgroundJob job) {
-        return JobWait.progress(job);
     }
 
     @Override

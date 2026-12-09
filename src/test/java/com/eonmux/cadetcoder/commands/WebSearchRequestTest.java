@@ -5,11 +5,11 @@ import org.junit.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /** How a {@code websearch} reads its arguments, and how picocli's values are turned back into them. */
-public class SearchRequestTest {
+public class WebSearchRequestTest {
 
     @Test
     public void wordsAreTheQueryAndFlagsFillTheFilterAndCount() {
-        SearchRequest request = SearchRequest.parse(
+        WebSearchRequest request = WebSearchRequest.parse(
                 new String[] {"java", "-a", "docs.oracle.com", "records", "--block=spam.com", "-n", "3"});
 
         assertThat(request.error()).isNull();
@@ -21,14 +21,14 @@ public class SearchRequestTest {
 
     @Test
     public void withoutAcountTheDefaultIsUsed() {
-        SearchRequest request = SearchRequest.parse(new String[] {"java"});
+        WebSearchRequest request = WebSearchRequest.parse(new String[] {"java"});
 
-        assertThat(request.maxResults()).isEqualTo(SearchRequest.DEFAULT_RESULTS);
+        assertThat(request.maxResults()).isEqualTo(WebSearchRequest.DEFAULT_RESULTS);
     }
 
     @Test
     public void aFlagWithNoValueAfterItIsPartOfTheQuery() {
-        SearchRequest request = SearchRequest.parse(new String[] {"java", "-a"});
+        WebSearchRequest request = WebSearchRequest.parse(new String[] {"java", "-a"});
 
         assertThat(request.query()).isEqualTo("java -a");
         assertThat(request.filter().allowed()).isEmpty();
@@ -36,7 +36,7 @@ public class SearchRequestTest {
 
     @Test
     public void aCountThatIsNotAnumberIsRefused() {
-        SearchRequest request = SearchRequest.parse(new String[] {"java", "-n", "many"});
+        WebSearchRequest request = WebSearchRequest.parse(new String[] {"java", "-n", "many"});
 
         assertThat(request.error())
                 .isEqualTo("Invalid value for --num-results: 'many' is not a valid integer");
@@ -44,15 +44,15 @@ public class SearchRequestTest {
 
     @Test
     public void aCountOutsideTheRangeIsRefused() {
-        String expected = "--num-results must be between 1 and " + SearchRequest.MAX_RESULTS;
+        String expected = "--num-results must be between 1 and " + WebSearchRequest.MAX_RESULTS;
 
-        assertThat(SearchRequest.parse(new String[] {"q", "-n", "0"}).error()).isEqualTo(expected);
-        assertThat(SearchRequest.parse(new String[] {"q", "-n", "26"}).error()).isEqualTo(expected);
+        assertThat(WebSearchRequest.parse(new String[] {"q", "-n", "0"}).error()).isEqualTo(expected);
+        assertThat(WebSearchRequest.parse(new String[] {"q", "-n", "26"}).error()).isEqualTo(expected);
     }
 
     @Test
     public void picocliValuesBecomeTheArgumentsTheyStandFor() {
-        String[] args = SearchRequest.argv(new String[] {"java", "records"},
+        String[] args = WebSearchRequest.argv(new String[] {"java", "records"},
                                            new String[] {"a.com"}, new String[] {"b.com"}, 7);
 
         assertThat(args).containsExactly("java", "records", "-a", "a.com", "-b", "b.com", "-n", "7");
@@ -60,7 +60,7 @@ public class SearchRequestTest {
 
     @Test
     public void absentValuesAndTheDefaultCountAreLeftOut() {
-        assertThat(SearchRequest.argv(null, null, null, SearchRequest.DEFAULT_RESULTS)).isEmpty();
-        assertThat(SearchRequest.argv(null, null, null, null)).isEmpty();
+        assertThat(WebSearchRequest.argv(null, null, null, WebSearchRequest.DEFAULT_RESULTS)).isEmpty();
+        assertThat(WebSearchRequest.argv(null, null, null, null)).isEmpty();
     }
 }

@@ -25,7 +25,7 @@ public interface WebSearchSource {
      *                            failure
      * @throws URISyntaxException if the query does not make a valid request address
      */
-    SearchPage fetch(String query) throws IOException, URISyntaxException;
+    WebSearchPage fetch(String query) throws IOException, URISyntaxException;
 
     /** @return the DuckDuckGo Instant Answer API */
     static WebSearchSource duckDuckGo() {

@@ -272,7 +272,7 @@ public final class SelfUpdate {
     }
 
     /**
-     * One client for the whole feature. {@link UpdateCheck} has its own for its short calls; the
+     * One client for the whole feature. {@link ReleaseLookup} has its own for its short calls; the
      * download here wants no connect timeout fighting a slow release host, and its own redirects.
      */
     private static final class HttpClientHolder {

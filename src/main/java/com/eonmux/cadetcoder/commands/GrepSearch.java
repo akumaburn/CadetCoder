@@ -316,8 +316,9 @@ final class GrepSearch {
         /**
          * Records an entry the walk could not open, and keeps walking.
          *
-         * <p>{@link SimpleFileVisitor} rethrows what it is handed here, so one unreadable
-         * subdirectory unwound the whole walk and discarded every match found before it.</p>
+         * <p>The walk records the failure and continues. {@link SimpleFileVisitor}'s default would
+         * rethrow it, so one unreadable subdirectory would end the whole walk and discard every
+         * match found before it.</p>
          */
         @Override
         public FileVisitResult visitFileFailed(Path file, IOException exc) {

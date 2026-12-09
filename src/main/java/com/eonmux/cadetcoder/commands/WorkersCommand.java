@@ -355,7 +355,7 @@ public final class WorkersCommand implements CommandRegistry.InterruptibleComman
         }
         // Counted against what was STARTED, and counting every worker that reached an ending
         // however it ended. `results` holds only the workers that finished -- the coordinator
-        // stops recording once the run is cancelled -- so "N of results.size()" compared the
+        // stops recording once the run is cancelled -- so its size alone would compare the
         // finished against themselves.
         OutputFormatter.printWarning("Worker run stopped; " + (kept.size() + results.size())
                                      + " of " + (kept.size() + run.total())

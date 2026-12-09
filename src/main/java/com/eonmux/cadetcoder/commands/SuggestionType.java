@@ -31,6 +31,16 @@ enum SuggestionType {
     }
 
     /**
+     * Whether an answer to "which kind?" says nothing at all.
+     *
+     * @param answer the answer, or {@code null} when none came
+     * @return whether it is missing or only white space
+     */
+    static boolean nothingIn(String answer) {
+        return answer == null || answer.trim().isEmpty();
+    }
+
+    /**
      * The request for suggestions of a kind about a file.
      *
      * @param prompts the prompt templates the request is written from

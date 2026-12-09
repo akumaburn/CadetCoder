@@ -230,7 +230,7 @@ public final class OutputCapture {
      *
      * <p>The two threads share the sink rather than each getting a copy, because the work is one
      * command and its output is one transcript. They are not reliably sequenced, though: when an
-     * interrupt's grace period expires, {@code CommandRegistry} stops waiting and reports while the
+     * interrupt's grace period expires, {@code InterruptibleRun} stops waiting and reports while the
      * command thread is still alive and still printing through this same sink. A sink handed on by
      * this method is therefore written by two threads at once and has to be safe to be -- see
      * {@code CapturedRun} for the collector that is, and for what an unsynchronized one does.</p>

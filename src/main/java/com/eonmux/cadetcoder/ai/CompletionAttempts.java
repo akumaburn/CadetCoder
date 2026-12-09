@@ -29,8 +29,9 @@ import java.util.function.Consumer;
  *
  * <p>The backend retries a failure that could clear for as long as it lasts, so what reaches here
  * is a failure no retry can change, or a stop the user asked for. The one further attempt made here
- * covers a reply this layer refuses: an empty one, or a legacy backend's {@code "Error: ..."}
- * sentinel.</p>
+ * covers a reply this layer refuses -- an empty one, or a legacy backend's {@code "Error: ..."}
+ * sentinel -- and a failure without a type, which comes from client code this layer does not
+ * control; once retried, an untyped failure is raised as an {@link LLMException} like the rest.</p>
  *
  * <p>Every request is measured here, at the one point all callers funnel through, so the chat
  * loop, the agent loop and every one-shot command are instrumented identically. Measuring the
@@ -316,7 +317,7 @@ final class CompletionAttempts {
      */
     private LLMException abandonFailed(RequestMetricsRecorder.InFlight inFlight,
                                        LLMException failure) {
-        DebugLogger.getInstance().error("CompletionService", "AI completion failed: " + failure.getMessage(),
+        DebugLogger.getInstance().error("CompletionAttempts", "AI completion failed: " + failure.getMessage(),
                                         failure);
         metrics.abandon(inFlight);
         return failure;

@@ -27,9 +27,9 @@ final class ConnectorRequests {
      *
      * <p>Not a {@code String}. A credential that expires during a run is one this tool has: the
      * GitHub Copilot token lives about twenty-five minutes, and the client holding it is cached
-     * until the model or the login changes. Frozen at construction, it was still being sent hours
-     * later -- so any agent run longer than the token's life began failing with 401s that
-     * {@code RetryPolicy} rightly refuses to retry, and nothing in the process could recover.</p>
+     * until the model or the login changes. Frozen at construction, it would still be sent hours
+     * later, so any agent run longer than the token's life would fail with 401s that
+     * {@code RetryPolicy} rightly refuses to retry; read again per request, it stays current.</p>
      *
      * <p>A supplier is the seam that fixes it without every provider paying for it: a fixed key is
      * a supplier that returns the same string, and the one provider whose credential moves hands

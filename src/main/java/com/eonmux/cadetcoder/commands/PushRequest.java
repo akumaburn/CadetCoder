@@ -9,9 +9,8 @@ import java.util.List;
  * What one {@code push} was asked to do: whether to force it, whether to record the upstream, and
  * which branch to push.
  *
- * <p>Read from the argument vector rather than from the command's picocli fields, because the
- * interactive shell calls {@code execute(args)} without picocli and the registry hands every push
- * to the same command instance. Immutable.</p>
+ * <p>Read from the argument vector of each invocation, because the registry hands every push to
+ * the same command instance. Immutable.</p>
  *
  * @param force       whether to overwrite the remote's history with this branch's
  * @param setUpstream whether to record the pushed branch as this branch's upstream
@@ -74,26 +73,6 @@ record PushRequest(boolean force, boolean setUpstream, String branch) {
             stray.add(arg);
         }
         return stray;
-    }
-
-    /**
-     * The argument vector that asks for this push, naming only the options that are set.
-     *
-     * @return the arguments, in the order branch, force, set-upstream
-     */
-    String[] arguments() {
-        List<String> arguments = new ArrayList<>();
-        if (branch != null) {
-            arguments.add("--branch");
-            arguments.add(branch);
-        }
-        if (force) {
-            arguments.add("--force");
-        }
-        if (setUpstream) {
-            arguments.add("--set-upstream");
-        }
-        return arguments.toArray(new String[0]);
     }
 
     private static boolean isForce(String arg) {

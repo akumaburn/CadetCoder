@@ -7,7 +7,6 @@ import com.eonmux.cadetcoder.ui.OutputRouter;
 import org.eclipse.jgit.api.errors.TransportException;
 import org.junit.*;
 import org.mockito.MockedStatic;
-import picocli.CommandLine;
 
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
@@ -172,32 +171,6 @@ public class PushCommandTest {
 
         assertEquals(0, result);
         verify(mockGitIntegration).push(new PushOptions(PushOptions.History.KEEP, "main", PushOptions.Upstream.LEAVE));
-    }
-
-    @Test
-    public void testCallMethod() throws Exception {
-        // Arrange
-        when(mockGitIntegration.getLatestCommitHash()).thenReturn("def4567890123");
-
-        // Act
-        Integer result = command.call();
-
-        // Assert
-        assertEquals(0, (int) result);
-        verify(mockGitIntegration).push(PushOptions.ORDINARY);
-    }
-
-    @Test
-    public void testCallMethodForwardsForceField() throws Exception {
-        // picocli sets the force field before call(); call() must forward it through args
-        new CommandLine(command).parseArgs("--force");
-
-        // Act
-        Integer result = withThePersonsYes(command::call);
-
-        // Assert
-        assertEquals(0, (int) result);
-        verify(mockGitIntegration).push(new PushOptions(PushOptions.History.OVERWRITE, null, PushOptions.Upstream.LEAVE));
     }
 
     @Test

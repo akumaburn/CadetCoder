@@ -7,18 +7,18 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /** What a {@code websearch} tells the AI the user wants from the results. */
-public class SearchSummaryTest {
+public class WebSearchSummaryTest {
 
     @Test
     public void withoutFiltersOnlyTheRequestIsStated() {
-        String intent = SearchSummary.userIntent(new DomainFilter(List.of(), List.of()));
+        String intent = WebSearchSummary.userIntent(new DomainFilter(List.of(), List.of()));
 
         assertThat(intent).isEqualTo("Please summarize the key findings from these search results.");
     }
 
     @Test
     public void eachFilterIsStatedAsAnote() {
-        String intent = SearchSummary.userIntent(
+        String intent = WebSearchSummary.userIntent(
                 new DomainFilter(List.of("a.com", "b.org"), List.of("spam.com")));
 
         assertThat(intent).isEqualTo("Please summarize the key findings from these search results."

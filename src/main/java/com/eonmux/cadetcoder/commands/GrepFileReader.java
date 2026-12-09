@@ -23,8 +23,8 @@ import java.util.stream.Stream;
  * Reads the files of one search, one at a time, and keeps the lines the search wants from each.
  *
  * <p>Binary content is skipped, but a file that could not be READ is not skipped quietly: the
- * failure goes up to the walk, which records it for the summary line. Swallowing it here made the
- * file vanish from the results and from the count of what was missed.</p>
+ * failure goes up to the walk, which records it for the summary line. Swallowing it here would make
+ * the file vanish from the results and from the count of what was missed.</p>
  */
 final class GrepFileReader {
 
@@ -190,9 +190,9 @@ final class GrepFileReader {
         /**
          * The lines kept, said to be partial when this file was the one the stop landed in.
          *
-         * <p>Said only when THIS file was actually cut short. The sticky interrupt flag was asked
-         * instead, and the in-stream check only samples every hundredth line, so a 40-line file
-         * read completely and correctly was announced as "interrupted after processing 40
+         * <p>Said only when THIS file was actually cut short, not whenever the sticky interrupt flag
+         * is set: the in-stream check only samples every hundredth line, so a 40-line file read
+         * completely and correctly would otherwise be announced as "interrupted after processing 40
          * lines".</p>
          */
         List<GrepMatch> finished() {

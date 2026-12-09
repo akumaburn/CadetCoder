@@ -47,7 +47,7 @@ import java.util.function.IntSupplier;
  *
  * <p>{@link OutputCapture#carrying} hands this run's sink to the thread an interruptible command is
  * moved onto, and the two threads are not neatly sequenced. When an interrupt's grace period
- * expires, {@code CommandRegistry} stops waiting and returns while the command thread is still
+ * expires, {@code InterruptibleRun} stops waiting and returns while the command thread is still
  * alive -- still running, still printing, still holding this very sink. Two threads appending to
  * one {@code StringBuilder} with nothing between them is not merely untidy: an unsynchronized
  * {@code StringBuilder} can lose writes, interleave halves of two lines, or throw out of

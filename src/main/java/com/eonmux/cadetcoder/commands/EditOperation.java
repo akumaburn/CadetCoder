@@ -29,8 +29,8 @@ record EditOperation(String oldString, String newString, boolean replaceAll) {
         }
         int index = content.indexOf(oldString);
         if (index == -1) {
-            // The reader already knows what it asked for; what it needs is what is there instead.
-            // See UnmatchedEdit for the six-requests-in-a-row this replaces.
+            // The reader already knows what it asked for; what it needs is what is there instead,
+            // which UnmatchedEdit describes.
             throw new IllegalArgumentException(UnmatchedEdit.reasonItDidNotMatch(content, oldString));
         }
         if (replaceAll) {

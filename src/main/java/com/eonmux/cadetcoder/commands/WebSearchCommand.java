@@ -47,7 +47,7 @@ public final class WebSearchCommand implements IterativeCommand, Callable<Intege
     private String[] blockedDomains;
 
     @Option (names = {"-n", "--num-results", "--num"}, description = "Number of results to fetch")
-    private Integer numResults = SearchRequest.DEFAULT_RESULTS;
+    private Integer numResults = WebSearchRequest.DEFAULT_RESULTS;
 
     private final Map<String, IterativeStep> steps = Map.of(
             "initial", (args, context, reply) -> initial(args, context),
@@ -80,7 +80,7 @@ public final class WebSearchCommand implements IterativeCommand, Callable<Intege
             return StepResult.continuing("No search query provided", context,
                     "What would you like to search for?");
         }
-        SearchRequest request = SearchRequest.parse(args);
+        WebSearchRequest request = WebSearchRequest.parse(args);
         if (request.error() != null) {
             return StepResult.failure(request.error(), context);
         }
@@ -99,9 +99,9 @@ public final class WebSearchCommand implements IterativeCommand, Callable<Intege
         context.put("query", reply.trim());
         context.put("allowed", new ArrayList<String>());
         context.put("blocked", new ArrayList<String>());
-        context.put("maxResults", SearchRequest.DEFAULT_RESULTS);
-        // In non-interactive mode there is no human to answer the domain-filter wizard (finding
-        // websearch-2); skip prompting and proceed with the safe default of no domain filters.
+        context.put("maxResults", WebSearchRequest.DEFAULT_RESULTS);
+        // In non-interactive mode there is no human to answer the domain-filter wizard; skip
+        // prompting and proceed with the safe default of no domain filters.
         if (!InteractivePrompts.isOn()) {
             context.put("step", "perform_search");
             return advance(args, context);
@@ -134,7 +134,7 @@ public final class WebSearchCommand implements IterativeCommand, Callable<Intege
 
     /**
      * Performs the search, with the result count and the domain filters enforced on the parsed
-     * results before they reach the AI (finding 13), not merely passed as advisory prompt hints.
+     * results before they reach the AI, not merely passed as advisory prompt hints.
      */
     private StepResult performSearch(String[] args, Map<String, Object> context) {
         if (!(context.get("allowed") instanceof List && context.get("blocked") instanceof List
@@ -144,7 +144,7 @@ public final class WebSearchCommand implements IterativeCommand, Callable<Intege
         String searchQuery = (String) context.get("query");
         OutputFormatter.printInfo("Searching for: " + searchQuery);
         try {
-            SearchPage page = search.fetch(searchQuery);
+            WebSearchPage page = search.fetch(searchQuery);
             context.put("searchResults", InstantAnswers.summarised(
                     page, (int) context.get("maxResults"), filterIn(context)));
         } catch (IOException | URISyntaxException | IllegalArgumentException e) {
@@ -164,9 +164,8 @@ public final class WebSearchCommand implements IterativeCommand, Callable<Intege
         String searchQuery   = (String) context.get("query");
         String searchResults = (String) context.get("searchResults");
 
-        // Short-circuit when the search returned nothing usable (finding websearch-4): there is
-        // nothing to summarize, so report it directly instead of spending an LLM call on an
-        // empty/no-match payload.
+        // Short-circuit when the search returned nothing usable: there is nothing to summarize, so
+        // report it directly instead of spending an LLM call on an empty/no-match payload.
         if (InstantAnswers.isEmpty(searchResults)) {
             return reported("No results found for: " + searchQuery, context);
         }
@@ -175,7 +174,7 @@ public final class WebSearchCommand implements IterativeCommand, Callable<Intege
         }
         OutputFormatter.printInfo("Processing search results...");
         try {
-            return reported(SearchSummary.of(conversation.model(), searchQuery, searchResults,
+            return reported(WebSearchSummary.of(conversation.model(), searchQuery, searchResults,
                                               filterIn(context)), context);
         } catch (LLMException | IllegalStateException e) {
             return StepResult.failure("Error analyzing results: " + e.getMessage(), context);
@@ -196,8 +195,8 @@ public final class WebSearchCommand implements IterativeCommand, Callable<Intege
     }
 
     private static StepResult askRefine(Map<String, Object> context, String reply) {
-        // In non-interactive mode there is nobody to answer the refine wizard (finding
-        // websearch-2); complete with the safe default of no refinement.
+        // In non-interactive mode there is nobody to answer the refine wizard; complete with the
+        // safe default of no refinement.
         if (InteractivePrompts.isOn() && reply != null && reply.toLowerCase().contains("yes")) {
             context.put("step", "get_refinement");
             return StepResult.continuing("", context,
@@ -232,7 +231,7 @@ public final class WebSearchCommand implements IterativeCommand, Callable<Intege
 
     @Override
     public Integer call() {
-        return execute(SearchRequest.argv(queryParts, allowedDomains, blockedDomains, numResults));
+        return execute(WebSearchRequest.argv(queryParts, allowedDomains, blockedDomains, numResults));
     }
 
     @Override
@@ -244,14 +243,13 @@ public final class WebSearchCommand implements IterativeCommand, Callable<Intege
 
     @Override
     public String getUsage() {
-        // Document the filter/result-count flags so they are advertised, not just silently parsed
-        // (finding websearch-1). These options are accepted by both the picocli binding and the
-        // manual arg parser in executeStep.
+        // Documents the filter and result-count flags that WebSearchRequest#parse reads from the
+        // arguments, so they are advertised rather than silently accepted.
         return "websearch <query> [-a|--allow <domain>]... [-b|--block <domain>]... "
                 + "[-n|--num-results <num>]\n"
                 + "  -a, --allow <domain>        Only include results from this domain (repeatable)\n"
                 + "  -b, --block <domain>        Exclude results from this domain (repeatable)\n"
-                + "  -n, --num-results <num>     Number of results to fetch, or --num (1-" + SearchRequest.MAX_RESULTS
-                + ", default " + SearchRequest.DEFAULT_RESULTS + ")";
+                + "  -n, --num-results <num>     Number of results to fetch, or --num (1-" + WebSearchRequest.MAX_RESULTS
+                + ", default " + WebSearchRequest.DEFAULT_RESULTS + ")";
     }
 }

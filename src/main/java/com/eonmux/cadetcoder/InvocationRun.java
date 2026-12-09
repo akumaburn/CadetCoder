@@ -13,7 +13,6 @@ import com.eonmux.cadetcoder.ui.UnifiedOutput;
 import java.io.File;
 import java.io.IOError;
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Runs what an invocation asked for, once {@link Main} has parsed it and built its services: the
@@ -23,11 +22,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 final class InvocationRun {
 
-    /**
-     * Guards against re-entering script mode: a command that re-enters {@link Main} while a script
-     * runs fails loudly instead of starting the script again, and again, until the stack overflows.
-     */
-    private static final AtomicBoolean SCRIPT_MODE_ACTIVE = new AtomicBoolean(false);
 
     private final Services       services;
     private final CommandFactory commands;
@@ -140,15 +134,9 @@ final class InvocationRun {
         if (file == null) {
             return 1;
         }
-        if (!SCRIPT_MODE_ACTIVE.compareAndSet(false, true)) {
-            OutputFormatter.printError("A script is already running; refusing to execute '" + path
-                                       + "' recursively.");
-            return 1;
-        }
         try {
             return new ScriptRun(commands.newRegistry()).run(file);
         } finally {
-            SCRIPT_MODE_ACTIVE.set(false);
             services.session().ifMade().ifPresent(SessionStore::saveSession);
         }
     }
